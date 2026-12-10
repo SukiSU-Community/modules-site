@@ -1,4 +1,4 @@
-# 静态站自动部署：push 到 main（只改构建相关文件时）或手动触发，
+# 静态站部署：仅手动触发（配好下面的 secrets 后可按需恢复 push 触发），
 # 构建 dist/ 后发布到 Cloudflare Pages 项目 cool-module。
 #
 # 需要配置（Settings → Secrets and variables → Actions）：
@@ -12,14 +12,6 @@
 name: deploy-pages
 
 on:
-  push:
-    branches: [main]
-    paths:
-      - "public/**"
-      - "tools/**"
-      - "package.json"
-      - "package-lock.json"
-      - ".github/workflows/deploy-pages.yml"
   workflow_dispatch:
 
 permissions:
