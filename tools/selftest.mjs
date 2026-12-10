@@ -407,7 +407,150 @@ async function main() {
   check("最新版没有 repoTag → repoCoversLatest 为 false", untaggedRepo.repoCoversLatest === false);
   check("repoCoversLatest 缺省时由最新版 repoTag 推导", derivedRepo.repoCoversLatest === true);
   check("版本级的 repoTag 原样留着（证据块要用）", derivedRepo.latest.repoTag === "v4.0.0");
+  /* 点赞/评论计数是 worker 索引里带下来的两格（契约 §1）：缺省、NaN、负数一律 0。
+     这条读数的来源只有一个 —— 数据层不补这一刀，界面上的 engageOf 就恒读 undefined → 0，
+     后端算出来的数一个也到不了屏幕上。 */
+  check("模块带 likes / comments，缺省为 0 而不是 undefined", first.likes === 0 && first.comments === 0);
+  const withEngage = normalizeIndex({
+    name: "计数索引",
+    modules: [
+      { id: "e1", name: "带计数", likes: "7", comments: 3, versions: [] },
+      { id: "e2", name: "脏计数", likes: "x", comments: -3, versions: [] },
+    ],
+  });
+  check(
+    "likes / comments 一律取非负整数：字符串能读，NaN 与负数归 0",
+    withEngage.modules[0].likes === 7 &&
+      withEngage.modules[0].comments === 3 &&
+      withEngage.modules[1].likes === 0 &&
+      withEngage.modules[1].comments === 0,
+    JSON.stringify(withEngage.modules.map((m) => [m.likes, m.comments]))
+  );
 
+
+  /* 评论是本站唯一一处「任何人写、所有人读」的内容。数据层只钉类型与原样：正文一个字都不改，
+     所以在数据层测「转义」是测错了地方；这里测的是**不做**转义、以及头像那一格只放行 http(s)。 */
+  console.log("\n[7b] 评论与点赞的数据层");
+  const { COMMENT_MAX, normalizeComment, normalizeCommentPage } = await import("../public/scripts/api.js");
+  check("COMMENT_MAX 是 500（前后端同一档）", COMMENT_MAX === 500, String(COMMENT_MAX));
+  const one = normalizeComment({
+    id: 12,
+    uid: 99999999,
+    nickname: "阿酷",
+    avatar: "https://avatar.coolapk.com/a.png",
+    content: "<script>alert(1)</script>\n第二行",
+    created_at: "2026-01-02T03:04:05Z",
+    replies: [{ id: 13, nickname: "乙", content: "楼中楼", created_at: 1760000000 }],
+  });
+  check("id 一律转成字符串", one.id === "12", typeof one.id);
+  check(
+    "正文原样保留（数据层不转义、不剥离 HTML）",
+    one.content === "<script>alert(1)</script>\n第二行",
+    JSON.stringify(one.content)
+  );
+  check("ISO 时间读成毫秒", one.createdAt === Date.parse("2026-01-02T03:04:05Z"), String(one.createdAt));
+  check("秒级时间戳按秒放大", one.replies[0].createdAt === 1760000000000, String(one.replies[0].createdAt));
+  check("楼内回复逐层归一化", one.replies.length === 1 && one.replies[0].content === "楼中楼");
+  check(
+    "头像只放行 http/https：javascript: / data: / 相对路径一律变空",
+    normalizeComment({ id: "a", avatar: "javascript:alert(1)" }).avatar === "" &&
+      normalizeComment({ id: "b", avatar: "data:image/png;base64,AA" }).avatar === "" &&
+      normalizeComment({ id: "c", avatar: "/avatars/1.png" }).avatar === "",
+  );
+  check(
+    "http 头像留着（https 由渲染侧的 secureAvatarUrl 抬）",
+    normalizeComment({ id: "d", avatar: "http://x.test/a.png" }).avatar === "http://x.test/a.png"
+  );
+  check("读不懂的时间回落 0，不编一个时间", normalizeComment({ id: "e", created_at: "昨天" }).createdAt === 0);
+  check("没有 id 的条目整条丢掉", normalizeComment({ content: "x" }) === null && normalizeComment(null) === null);
+  check("replies 缺失或非数组 → 空数组", normalizeComment({ id: "f", replies: "x" }).replies.length === 0);
+  /* 已删评论服务端只回 { deleted: true, content: "" }（契约 §4）：这一格要留成布尔，
+     并且只有 true 才算已删 —— "yes" / 1 / 缺省都不许被当成删除，否则一条正常评论会凭空消失。 */
+  check(
+    "deleted 归一成布尔：只有 true 算已删",
+    normalizeComment({ id: "g", deleted: true, content: "" }).deleted === true &&
+      normalizeComment({ id: "h", deleted: "yes" }).deleted === false &&
+      normalizeComment({ id: "i" }).deleted === false
+  );
+  const page = normalizeCommentPage({ comments: [{ id: 1 }, { content: "无 id" }], next_cursor: 1770000000000 });
+  check("一页里只留能用的条目", page.comments.length === 1 && page.comments[0].id === "1", String(page.comments.length));
+  check("next_cursor 数字转字符串（页面原样回传）", page.nextCursor === "1770000000000", page.nextCursor);
+  check(
+    "next_cursor 为 null 或空串都是「没有更多」",
+    normalizeCommentPage({ next_cursor: null }).nextCursor === null && normalizeCommentPage({ next_cursor: "" }).nextCursor === null,
+  );
+  check("comments 不是数组时当空页", normalizeCommentPage(null).comments.length === 0 && normalizeCommentPage({ comments: "x" }).comments.length === 0);
+  /* 面板头部那句「共 N 条」读的是服务端给的 total（deleted=0 的总数，契约 §1）：
+     拿本页条数顶上去会在大评论区上永远显示 20。缺失就回 null，由调用方回落本页条数。 */
+  check(
+    "GET /comments 的 total 原样透传（缺失回落 null，不猜成 0）",
+    normalizeCommentPage({ comments: [{ id: 1 }], total: 8 }).total === 8 &&
+      normalizeCommentPage({ comments: [], total: "12" }).total === 12 &&
+      normalizeCommentPage({ comments: [] }).total === null &&
+      normalizeCommentPage({ comments: [], total: "x" }).total === null &&
+      normalizeCommentPage({ comments: [], total: -1 }).total === 0,
+    String(normalizeCommentPage({ comments: [] }).total)
+  );
+
+  /* 404 有两种（契约 §2 / §3）：网关兜底那句「接口不存在」= 端点还没部署，整页别再问；
+     其余 404 = 这一枚模块没收录，只跳过这张卡。两者 status 一样，只能读正文分档 ——
+     把这两种混成一档，一次「模块未收录」就会把整页点赞回填打死（V2/V3）。 */
+  {
+    const { fetchLikes, setLike } = await import("../public/scripts/api.js");
+    const realFetch = globalThis.fetch;
+    const token = "a".repeat(64);
+    const answer = async (body, status = 200) => {
+      globalThis.fetch = async () =>
+        new Response(typeof body === "string" ? body : JSON.stringify(body), {
+          status,
+          headers: { "content-type": "application/json" },
+        });
+      try {
+        return {
+          likes: await fetchLikes("com.example.mod", token),
+          like: await setLike("com.example.mod", true, token),
+        };
+      } finally {
+        globalThis.fetch = realFetch;
+      }
+    };
+    try {
+      const off = await answer({ ok: false, error: "接口不存在" }, 404);
+      const missing = await answer({ ok: false, error: "模块未收录", code: "module_not_found" }, 404);
+      const live = await answer({ ok: true, liked: true, like_count: 7 });
+      check(
+        "404 + 网关兜底文案 ⇒ off（端点没部署，整页停止回填）",
+        off.likes.code === "off" && off.like.code === "off",
+        JSON.stringify([off.likes, off.like])
+      );
+      check(
+        "404 + 模块未收录 ⇒ notfound（只跳过这一张卡）",
+        missing.likes.code === "notfound" && missing.like.code === "notfound",
+        JSON.stringify([missing.likes, missing.like])
+      );
+      check(
+        "200 读出 liked / likeCount，两个入口同口径",
+        live.likes.ok === true && live.likes.liked === true && live.likes.likeCount === 7 && live.like.likeCount === 7,
+        JSON.stringify([live.likes, live.like])
+      );
+    } catch (e) {
+      check("fetchLikes / setLike 的 404 分档能跑起来", false, String((e && e.message) || e));
+    }
+  }
+
+  /* 下列两条是源码门，不是行为门：评论区的昵称与正文百分百来自别人，写入方式只有 textContent
+     这一条。把「渲染函数里没有 innerHTML」钉进测试，改的人就没法悄悄把它换成拼字符串 ——
+     而 XSS 恰恰总是「悄悄换成拼字符串」那一下。 */
+  const engageSrc = readFileSync(resolve(dirname(fileURLToPath(import.meta.url)), "../public/scripts/app.js"), "utf8");
+  const sliceBetween = (from, to) => {
+    const a = engageSrc.indexOf(from);
+    const b = engageSrc.indexOf(to, a < 0 ? 0 : a + from.length);
+    return a < 0 || b < 0 ? "" : engageSrc.slice(a, b);
+  };
+  const cmtSrc = sliceBetween("function commentItem(", "function commentAvatar(");
+  check("评论条目渲染不拼 HTML（只用 textContent / 节点）", cmtSrc.length > 0 && !/innerHTML|outerHTML|insertAdjacentHTML/.test(cmtSrc));
+  const avSrc = sliceBetween("function commentAvatar(", "function avatarFallback(");
+  check("头像走 secureAvatarUrl，并带 no-referrer", /secureAvatarUrl\(/.test(avSrc) && /no-referrer/.test(avSrc));
   console.log("\n[8] 酷安 UID 与来源规则");
   const { isCoolapkUid, normalizeCoolapkUrl, normalizeRepoUrl, lookupCoolapkUser, USER_STATUS, fetchServiceLimits } =
     await import("../public/scripts/api.js");

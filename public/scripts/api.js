@@ -1231,6 +1231,17 @@ const FRESH = { method: "GET", cache: "no-cache" };
   return normalizeIndex(json);
 }
 
+/**
+ * 互动读数归一：缺失 / 读不成数 / 负数一律 0。
+ *
+ * 索引里的 likes / comments 由 Worker 回写注入，老索引里根本没有这两格；而卡片页脚会把这个数
+ * 念成「当前 N 个赞」—— NaN 漏到 aria-label 里，读屏听到的就是一句假话。
+ */
+function engageCount(value) {
+  const n = Math.floor(Number(value));
+  return Number.isFinite(n) && n > 0 ? n : 0;
+}
+
 export function normalizeIndex(json) {
   if (!json || typeof json !== "object" || !Array.isArray(json.modules)) {
     throw new BackendError("bad-response", "索引 JSON 里没有 modules 数组，不像 MMRL 格式。");
@@ -1275,6 +1286,10 @@ export function normalizeIndex(json) {
         // 索引给了布尔值就用它；没给就按同一条定义现场算，免得把老数据误判成「最新版未覆盖」。
         repoCoversLatest:
           typeof m.repoCoversLatest === "boolean" ? m.repoCoversLatest : Boolean(repoTag),
+        // 互动读数（契约 §1）：卡片页脚那两个数由 Worker 回写进索引 —— 缺字段就是 0，
+        // 与 app.js engageOf 的容错同一档，别让 undefined 一路漏到按钮的 aria-label 上。
+        likes: engageCount(m.likes),
+        comments: engageCount(m.comments),
       };
     }),
   };
@@ -1520,4 +1535,327 @@ export async function fetchDispositions() {
     throw new BackendError("bad-response", "处置公示不是合法 JSON，没法解析。");
   }
   return normalizeDispositions(json);
+}
+
+/* ------------------------------------------------------ 模块评论与点赞 */
+
+/**
+ * 一条评论的字数上限。
+ *
+ * 界面的实时计数与发送前校验都读这一份；真正的裁决仍在服务端（它回 400/403 就照它说的显示）。
+ * 前端不拦这一下，用户就会打完一长段才知道白打了。
+ */
+export const COMMENT_MAX = 500;
+
+// 互动请求的闸。与 SESSION_TIMEOUT_MS 分开：那两条是启动时的后台自检，可以等 8 秒；
+// 这一条背后是用户按了「发布」之后在等结果，等太久不如早点回一句「稍后再试」。
+const ENGAGE_TIMEOUT_MS = 10000;
+
+/**
+ * 服务端回的时间 → 毫秒数。
+ *
+ * 契约写的是 `created_at`，但没说单位：秒、毫秒、ISO 串三种写法在这一格都见过。
+ * 只认一种就会让另一种整列变成 1970 年或「刚刚」。读不懂的一律 0 —— 界面上宁可这一行
+ * 不显示时间，也不显示一个编出来的时间。
+ */
+function commentStampMs(value) {
+  if (typeof value === "number" && Number.isFinite(value) && value > 0) {
+    return Math.round(value < 1e12 ? value * 1000 : value);
+  }
+  if (typeof value === "string") {
+    const s = value.trim();
+    if (!s) return 0;
+    if (/^\d+$/.test(s)) return commentStampMs(Number(s));
+    const ms = Date.parse(s);
+    return Number.isFinite(ms) && ms > 0 ? ms : 0;
+  }
+  return 0;
+}
+
+/**
+ * 一条评论（含楼内回复）归一化。
+ *
+ * 这里只做三件事：钉住类型、递归回复、把头像地址过一道 http/https 闸。**正文一个字都不改** ——
+ * 它不是 HTML 也不是 Markdown，只是一段要原样显示的文本；在数据层「顺手转义」只会让页面上
+ * 多出一堆 `&lt;`。真正的防线在写入端：app.js 只用 textContent 写它。
+ *
+ * 没有 id 的条目直接丢掉：它既不能去重也不能定位，「加载更多」会翻来覆去追加同一批。
+ */
+export function normalizeComment(raw) {
+  if (!raw || typeof raw !== "object") return null;
+  const id = raw.id === undefined || raw.id === null ? "" : String(raw.id).trim();
+  if (!id) return null;
+  return {
+    id,
+    uid: raw.uid === undefined || raw.uid === null ? "" : String(raw.uid),
+    nickname: typeof raw.nickname === "string" ? raw.nickname : "",
+    // 头像可能来自任何人都能填的一格。httpUrl 只放行 http/https：`javascript:`、`data:`、
+    // 相对路径在这里就变成空串，界面退回首字占位图。
+    avatar: httpUrl(raw.avatar),
+    content: typeof raw.content === "string" ? raw.content : "",
+    // 已删评论服务端只回 { deleted: true, content: "" }（契约 §4）：正文没了，位置还在。
+    // 保留这个布尔，界面才知道该画「该评论已删除」而不是一个空盒子。
+    deleted: raw.deleted === true,
+    createdAt: commentStampMs(raw.created_at),
+    replies: Array.isArray(raw.replies) ? raw.replies.filter(Boolean).map(normalizeComment).filter(Boolean) : [],
+  };
+}
+
+/**
+ * 一页评论归一化。
+ *
+ * `next_cursor` 是 keyset 游标，页面只负责原样回传。空串与 null 都归成 null：契约里 null
+ * 表示「没有更多」，而一个空串游标要是被当成有下一页，页面上会长出一个点不动的「加载更多」。
+ */
+export function normalizeCommentPage(json) {
+  const rows = json && Array.isArray(json.comments) ? json.comments : [];
+  const cursor =
+    json && json.next_cursor !== undefined && json.next_cursor !== null ? String(json.next_cursor) : "";
+  // total 是 deleted=0 的总数（契约 §1），只用来画面板头部那句「共 N 条」。缺失就回 null，
+  // 让调用方回落到本页条数 —— 宁可少说一句，也不要替服务端猜一个自己算不对的总数。
+  const rawTotal = json ? json.total : undefined;
+  const total =
+    rawTotal === undefined || rawTotal === null || rawTotal === "" || !Number.isFinite(Number(rawTotal))
+      ? null
+      : Math.max(0, Math.floor(Number(rawTotal)));
+  return { comments: rows.map(normalizeComment).filter(Boolean), nextCursor: cursor || null, total };
+}
+
+/** 读应答正文。错误文案在 JSON 里最好，读不懂时退回纯文本（网关错误页不算文案，见 stripHtml）。 */
+async function readEngageBody(res) {
+  let text = "";
+  try {
+    text = await res.text();
+  } catch {
+    return { json: null, text: "" };
+  }
+  if (!text) return { json: null, text: "" };
+  try {
+    return { json: JSON.parse(text), text };
+  } catch {
+    return { json: null, text };
+  }
+}
+
+/**
+ * 从应答里取一句能给用户看的话：后端明确写的 error/message 优先（契约说 429 的 body 里
+ * 可能带文案），其次纯文本正文，最后才是调用方给的兜底句。
+ */
+function engageMessage(json, text, fallback) {
+  const reason = readReason(json);
+  if (reason) return reason;
+  return stripHtml(text).trim() || fallback;
+}
+
+/**
+ * `GET /comments?module_id=&limit=&cursor=` —— 只读，不带令牌。
+ *
+ * 失败分档，因为界面要分档：
+ *   · `unsupported` —— 404，端点还没部署。面板显示一句「还没上线」，不当作可重试的错误。
+ *   · `network` / `server` —— 这一次问不到，给「重试」。
+ *   · `bad` —— 应答读不懂。
+ * 不抛错：评论面板是展开之后才加载的，一次抛错会把整张卡片拖红，而卡片本身是好的。
+ */
+export async function fetchComments(moduleId, options = {}) {
+  const id = String(moduleId || "").trim();
+  if (!id) return { ok: false, code: "bad", message: "缺少模块 ID，读不了评论。" };
+  if (!IS_API_CONFIGURED) return { ok: false, code: "off", message: "评论功能还没接上后端。" };
+  const limit = Math.min(Math.max(Math.floor(Number(options.limit) || 20), 1), 50);
+  const params = new URLSearchParams({ module_id: id, limit: String(limit) });
+  const cursor = options.cursor === undefined || options.cursor === null ? "" : String(options.cursor);
+  if (cursor) params.set("cursor", cursor);
+  let res;
+  try {
+    res = await fetchWithTimeout(
+      `${url("/comments")}?${params.toString()}`,
+      { ...FRESH, headers: { Accept: "application/json" } },
+      ENGAGE_TIMEOUT_MS
+    );
+  } catch {
+    return { ok: false, code: "network", message: "网络没有回应，评论没读出来。" };
+  }
+  if (res.status === 404) return { ok: false, code: "unsupported", message: "评论功能还没上线。" };
+  const { json, text } = await readEngageBody(res);
+  if (!res.ok) {
+    return {
+      ok: false,
+      code: res.status >= 500 ? "server" : "bad",
+      status: res.status,
+      message: engageMessage(json, text, "评论没读出来，稍后再试。"),
+    };
+  }
+  if (!json || json.ok !== true) {
+    return { ok: false, code: "bad", message: engageMessage(json, text, "评论接口的应答读不懂。") };
+  }
+  return { ok: true, ...normalizeCommentPage(json) };
+}
+
+/**
+ * `POST /comments` body { module_id, content } + Bearer 会话。
+ *
+ * 成功时把服务端回的那一条归一化后返回，页面直接插到列表顶上 —— 不本地拼一条假评论：
+ * 拼出来的 id 是假的，下一次「加载更多」就会把同一条再显示一遍。
+ *
+ * 失败按状态码分档，因为每一档要在界面上说不同的话：401 要人重新验证，403 是内容被拒，
+ * 429 是发太快，400 是参数，404 是「这个模块在服务端索引里不存在」。压成一句「发布失败」，
+ * 用户就永远不知道该改内容还是该重新验证身份。
+ */
+export async function postComment(moduleId, content, token) {
+  const id = String(moduleId || "").trim();
+  const body = String(content || "").trim();
+  if (!id) return { ok: false, code: "bad", message: "缺少模块 ID，发不了评论。" };
+  if (!body) return { ok: false, code: "bad", message: "评论内容不能为空。" };
+  if (body.length > COMMENT_MAX) {
+    return { ok: false, code: "bad", message: `评论最多 ${COMMENT_MAX} 字，现在 ${body.length} 字。` };
+  }
+  const t = String(token || "").trim();
+  if (!SESSION_TOKEN_RE.test(t)) return { ok: false, code: "auth", message: "验证酷安身份后可评论。" };
+  if (!IS_API_CONFIGURED) return { ok: false, code: "off", message: "评论功能还没接上后端。" };
+  let res;
+  try {
+    res = await fetchWithTimeout(
+      url("/comments"),
+      {
+        method: "POST",
+        headers: {
+          "content-type": "application/json",
+          Accept: "application/json",
+          Authorization: `Bearer ${t}`,
+        },
+        body: JSON.stringify({ module_id: id, content: body }),
+      },
+      ENGAGE_TIMEOUT_MS
+    );
+  } catch {
+    return { ok: false, code: "network", message: "评论没发出去（断网或超时），稍后再试。" };
+  }
+  const { json, text } = await readEngageBody(res);
+  if (res.ok) {
+    // 有的实现把新评论放在 comment 里，有的直接平铺 —— 两种都认，认不出就让人刷新看一眼。
+    const comment = normalizeComment(json && json.comment && typeof json.comment === "object" ? json.comment : json);
+    if (!comment) {
+      return {
+        ok: false,
+        code: "bad",
+        message: "服务端说发布成功了，但没回评论内容；刷新一下看看是否已经发出去。",
+      };
+    }
+    return { ok: true, comment };
+  }
+  if (res.status === 401) {
+    return { ok: false, code: "auth", message: engageMessage(json, text, "身份已失效，重新验证酷安身份后再发。") };
+  }
+  if (res.status === 403) {
+    return { ok: false, code: "sensitive", message: engageMessage(json, text, "评论里有不适合发布的内容，换个说法再试。") };
+  }
+  if (res.status === 429) {
+    return { ok: false, code: "rate", message: engageMessage(json, text, "发得太频繁了：同一模块 60 秒一条，每天最多 50 条。") };
+  }
+  if (res.status === 404) {
+    // 两种 404 长得一样：端点没上线，或模块在服务端索引里不存在。前者是「功能没有」，
+    // 后者是「这一条不支持」—— 对用户是两句话，所以按应答正文分一次。
+    const reason = engageMessage(json, text, "");
+    if (reason.includes("接口不存在")) return { ok: false, code: "off", message: "评论功能还没上线。" };
+    return { ok: false, code: "unsupported", message: "该模块暂不支持评论。" };
+  }
+  if (res.status === 400) {
+    return { ok: false, code: "bad", message: engageMessage(json, text, "评论内容不合法，请修改后再发。") };
+  }
+  return { ok: false, code: "server", status: res.status, message: engageMessage(json, text, "评论没发出去，稍后再试。") };
+}
+
+/**
+ * `GET /likes?module_id=` —— 冷启动时回填真实的点赞态。
+ *
+ * 带令牌则 `liked` 是「我有没有赞过」，不带就是 false（契约明说）。所以未登录也值得打这一趟：
+ * 它能给出**真实计数**，把索引里那个可能已经过期的数字盖掉。
+ *
+ * 404 要分两档（契约 §2 / §3），因为页面对它们的态度不同：
+ *   · `off`      —— 网关兜底那句「接口不存在」：端点还没部署，整页不必再问（见 likeBackfillDown）。
+ *   · `notfound` —— 其余 404：这一条模块在服务端没收录，跳过这张卡继续问别的，别把整页打死。
+ */
+export async function fetchLikes(moduleId, token) {
+  const id = String(moduleId || "").trim();
+  if (!id) return { ok: false, code: "bad" };
+  if (!IS_API_CONFIGURED) return { ok: false, code: "off" };
+  const headers = { Accept: "application/json" };
+  const t = String(token || "").trim();
+  // 形状不对的令牌不发出去：它换不来 liked:true，只会让后端多一条无效账。
+  if (SESSION_TOKEN_RE.test(t)) headers.Authorization = `Bearer ${t}`;
+  let res;
+  try {
+    res = await fetchWithTimeout(
+      `${url("/likes")}?module_id=${encodeURIComponent(id)}`,
+      { method: "GET", headers, cache: "no-store" },
+      ENGAGE_TIMEOUT_MS
+    );
+  } catch {
+    return { ok: false, code: "network" };
+  }
+  if (res.status === 404) {
+    // 两种 404 长得一样，只能读正文分：网关兜底是 {"ok":false,"error":"接口不存在"}。
+    const { json, text } = await readEngageBody(res);
+    if (engageMessage(json, text, "").includes("接口不存在")) return { ok: false, code: "off" };
+    return { ok: false, code: "notfound", status: 404 };
+  }
+  if (!res.ok) return { ok: false, code: "server", status: res.status };
+  const { json } = await readEngageBody(res);
+  if (!json || json.ok !== true) return { ok: false, code: "bad" };
+  return {
+    ok: true,
+    liked: json.liked === true,
+    likeCount: Math.max(0, Math.floor(Number(json.like_count) || 0)),
+  };
+}
+
+/**
+ * `POST /likes` / `DELETE /likes`（body 都是 `{ module_id }`），都要 Bearer。
+ *
+ * 成功返回**服务端算出来的** liked 与 like_count：页面上的乐观更新只是过渡，真实值（以及
+ * 同时点赞的别人带来的变化）以这一次为准，否则两台设备各点一下，页面上就各是各的数。
+ */
+export async function setLike(moduleId, liked, token) {
+  const id = String(moduleId || "").trim();
+  if (!id) return { ok: false, code: "bad" };
+  const t = String(token || "").trim();
+  if (!SESSION_TOKEN_RE.test(t)) return { ok: false, code: "auth" };
+  if (!IS_API_CONFIGURED) return { ok: false, code: "off" };
+  let res;
+  try {
+    res = await fetchWithTimeout(
+      url("/likes"),
+      {
+        method: liked ? "POST" : "DELETE",
+        headers: {
+          "content-type": "application/json",
+          Accept: "application/json",
+          Authorization: `Bearer ${t}`,
+        },
+        body: JSON.stringify({ module_id: id }),
+      },
+      ENGAGE_TIMEOUT_MS
+    );
+  } catch {
+    return { ok: false, code: "network" };
+  }
+  if (res.status === 404) {
+    // 同 fetchLikes：网关兜底 = 端点没部署（整页收手），其余 = 这一条模块未收录（只这一下失败）。
+    const { json, text } = await readEngageBody(res);
+    if (engageMessage(json, text, "").includes("接口不存在")) return { ok: false, code: "off" };
+    return { ok: false, code: "notfound", status: 404 };
+  }
+  const { json, text } = await readEngageBody(res);
+  if (!res.ok) {
+    if (res.status === 401) return { ok: false, code: "auth" };
+    if (res.status === 403) return { ok: false, code: "denied", message: engageMessage(json, text, "这个身份现在不能点赞。") };
+    return { ok: false, code: "server", status: res.status, message: engageMessage(json, text, "点赞没成功，稍后再试。") };
+  }
+  if (!json || json.ok !== true) {
+    return { ok: false, code: "server", message: engageMessage(json, text, "点赞没成功，稍后再试。") };
+  }
+  return {
+    ok: true,
+    liked: json.liked === true,
+    likeCount: Math.max(0, Math.floor(Number(json.like_count) || 0)),
+  };
 }

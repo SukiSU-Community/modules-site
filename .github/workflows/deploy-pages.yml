@@ -1,0 +1,80 @@
+# 静态站自动部署：push 到 main（只改构建相关文件时）或手动触发，
+# 构建 dist/ 后发布到 Cloudflare Pages 项目 cool-module。
+#
+# 需要配置（Settings → Secrets and variables → Actions）：
+#   secret CLOUDFLARE_API_TOKEN  含 Cloudflare Pages:Edit 权限的 API Token
+#   secret CLOUDFLARE_ACCOUNT_ID 账号 ID（npx wrangler whoami 可查）
+#   var    PAGES_PROJECT         可选，覆盖 Pages 项目名，缺省 cool-module
+#
+# Node 钉 24 而不是 20：package.json 的 engines.node 是 >=22.6，且 tools/selftest.mjs
+# 跨仓库那组会直接 import worker/src/proof.ts，靠 Node 的类型擦除才能跑，20 上会红。
+
+name: deploy-pages
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "public/**"
+      - "tools/**"
+      - "package.json"
+      - "package-lock.json"
+      - ".github/workflows/deploy-pages.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# 同一分支的部署串行；新提交直接取消还在跑的那一次，避免旧产物最后落地。
+concurrency:
+  group: deploy-pages-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      PAGES_PROJECT: ${{ vars.PAGES_PROJECT || 'cool-module' }}
+      # 部署落哪个分支条目：push 一律 main（写死），只有手动触发才用当前 ref。
+      # 不交给 Cloudflare 项目里那个能随时改名的 production branch —— 改个名线上就不更新了，
+      # 而流水线自己看不出来（它照样绿）。
+      PAGES_BRANCH: ${{ github.event_name == 'workflow_dispatch' && github.ref_name || 'main' }}
+    steps:
+      - name: 检出代码
+        uses: actions/checkout@v4
+
+      - name: 安装 Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+          cache: npm
+
+      - name: 安装依赖
+        run: npm ci
+
+      # 自检放在构建之前：它读的是源码，产物不用先生成。红了就停，不发半成品上线。
+      - name: 自检
+        run: npm test
+
+      - name: 构建
+        run: node tools/build.mjs
+
+      - name: 校验构建产物
+        run: |
+          set -euo pipefail
+          test -f dist/index.html
+          echo "dist/ 文件数: $(find dist -type f | wc -l)"
+
+      - name: 发布到 Cloudflare Pages
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+        run: |
+          set -euo pipefail
+          # 显式传分支（见上面 PAGES_BRANCH）：推送一律 main，落在生产环境；
+          # 手动从别的分支跑则是预览部署，不会顶掉线上。
+          npx --yes wrangler@4 pages deploy dist \
+            --project-name="$PAGES_PROJECT" \
+            --branch="$PAGES_BRANCH" \
+            --commit-dirty=true

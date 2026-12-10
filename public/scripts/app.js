@@ -35,6 +35,11 @@ import {
   reportModule,
   fetchReportQueue,
   fetchMine,
+  fetchComments,
+  postComment,
+  fetchLikes,
+  setLike,
+  COMMENT_MAX,
   issueIdentitySession,
   checkSession,
   revokeSession,
@@ -176,6 +181,10 @@ const state = {
      「冷却 / 解锁」的指纹是 (uid, commit) 这一对，而 renderIdentityGate 是同步的、现算不了 sha256。
      它不是凭据 —— 每次验证照样从 secret 重算，这一格只是界面上那一份的投影。 */
   idCommit: "",
+  /* 02 列表的互动：展开的那一枚评论区只记一个 ID（同一时刻只开一块面板），
+     已读到的评论按模块 ID 缓存在这里，收起再展开不必重下一遍。 */
+  commentOpen: "",
+  commentCache: Object.create(null),
 };
 
 /* ------------------------------------------------------------------ 小工具 */
@@ -608,6 +617,9 @@ function renderRoute() {
   $("#dock").hidden = name !== "submit" || state.auth === "pending";
   paintAuth();
   paintWho();
+  // 离开 02 列表就收起展开的评论区：下一次回列表是「再看一遍列表」，
+  // 不该由上一次的路由替用户把一个面板打开。
+  if (name !== "index") state.commentOpen = "";
   // 状态表里有「实测状态」这种会随时间变的内容，进 about 时重画一次，别让人看到过期值
   if (name === "about") renderAbout();
   if (params.has("q")) {
@@ -708,7 +720,11 @@ function wireModerationTabs() {
   });
 }
 
-window.addEventListener("hashchange", renderRoute);
+window.addEventListener("hashchange", () => {
+  // 换一屏就重新给点赞回填一次机会：上一屏那个 404 不代表这一屏的模块也问不到。
+  armLikeBackfill();
+  renderRoute();
+});
 
 /* ------------------------------------------------------------- 日/夜主题 */
 
@@ -2775,6 +2791,8 @@ function adoptSession(res) {
   state.auth = "in";
   saveSession(state.session);
   paintSession();
+  // 登录成功：点赞回填重新开始（未登录、或上一轮撞上端点未部署时它已经收手了）。
+  armLikeBackfill();
   // 会话一到手，「我的模块」当场可以问了 —— 刚提交成功的人正是最想看见自己那几枚的人。
   loadMine();
   // 会话一到手，签名那一格当场收起（renderProof 的判据就是 sessionFor），清单也要跟着改口。
@@ -2972,6 +2990,8 @@ async function refreshSession() {
     level: res.level,
     expiresAt: res.expiresAt || saved.expiresAt,
   };
+  // 会话刚被服务端认下来：上一轮「端点没部署」的判断作废，点赞回填重新开始。
+  armLikeBackfill();
   // 把 UID 填进表单并派发 input：核实那一步会走 session 那条近路（见 runUidCheck），
   // 也就是「一次上传一份署名」那两格仍然有值可读 —— 提交载荷里的 coolapkUid 就是它。
   const el = fieldEls.coolapkUid;
@@ -3546,6 +3566,8 @@ async function submitIdentity() {
     };
     saveSession(state.session);
     state.auth = "in";
+    // 刚验证成功 = 从现在起点赞带着令牌去问，上一轮那个 404 的结论不必留着。
+    armLikeBackfill();
     // v2 的 secret 是**长期**凭据（90 天内复用的就是这一串），所以这里不清它 ——
     // 清了就等于让人每次都去酷安改一次签名。上传页那枚包绑定 nonce 与它无关，也不动。
     state.uidStatus = "verified";
@@ -4505,10 +4527,17 @@ function renderIndex() {
     list.hidden = false;
     list.setAttribute("aria-busy", "true");
     list.textContent = "";
+    state.commentOpen = "";
     for (let i = 0; i < 3; i += 1) list.append(skeletonCard(i));
     loadIndex();
     return;
   }
+
+  // 这一批行是新画的：按钮与面板的重画入口按这一批重新登记（见 engageBar / commentPanel），
+  // 旧闭包再画也只是画在已经被丢掉的节点上。清表要放在三个早退分支**之后** —— 上面那几支
+  // 一行都没重画，先清就把还挂在页面上的那批按钮的重画能力一起废了。
+  engagePainters.clear();
+  commentPainters.clear();
 
   const { lastUpdate, modules } = state.index;
   const idxReadout = $("#index-readout");
@@ -4534,6 +4563,7 @@ function renderIndex() {
 
   list.textContent = "";
   if (!shown.length) {
+    state.commentOpen = "";
     list.hidden = true;
     shell.hidden = false;
     shell.textContent = "";
@@ -4565,6 +4595,11 @@ function renderIndex() {
   list.hidden = false;
   shell.hidden = true;
   for (const m of shown) list.append(modRow(m, q));
+  // 展开的那一枚如果不在这一批里（搜索换了词），状态就作废：否则它下次回到列表时
+  // 会没人点过就自己展开。
+  if (state.commentOpen && !shown.some((m) => m.id === state.commentOpen)) state.commentOpen = "";
+  // 先按索引把数字画出来，再逐枚问一次真实点赞态（见 backfillLikes）。
+  backfillLikes(shown);
 }
 
 /**
@@ -4813,17 +4848,28 @@ function modRow(m, q) {
   if (latest && latest.time) meta.append(node("span", "mod__meta-date", fmtDate(Number(latest.time))));
   ft.append(meta);
 
+  // 赞、评论、下载都是「对这张卡做的事」，收进同一组靠右（.sp 的 margin-left:auto 挪到了
+  // 组容器上，见 .mod__act）：下载仍是主操作，两枚读数是轻量的、可以先点一下的。
+  const act = engageBar(m);
   const link = latest && safeUrl(latest.zipUrl);
   if (link) {
-    const a = node("a", "mod__dl sp", "下载 ZIP");
+    const a = node("a", "mod__dl", "下载 ZIP");
     a.href = mirrorDownloadUrl(link); // 开关打开时改走 gh-proxy，关掉就直连
     a.target = "_blank";
     a.rel = "noopener noreferrer";
-    ft.append(a);
+    act.append(a);
   }
+  ft.append(act);
   li.append(ft);
   // 源码信息与举报收进右上角「更多」：卡片只留主操作，核对类的内容点开才出现。
   li.append(modMenu(m, latest));
+  // 评论面板挂在**这一枚自己的** <li> 里：列表重画时它跟着这一行走，不会留在原地冒充
+  // 别人家的评论区（挂在 body 上的浮层就会）。
+  if (state.commentOpen === m.id) {
+    li.append(commentPanel(m));
+    // 面板挂上去之后按钮才指得到它：aria-controls 指的是文档里真有的那个元素。
+    paintEngage(m.id);
+  }
   return li;
 }
 
@@ -4853,6 +4899,737 @@ document.addEventListener("click", (e) => {
     if (!d.contains(e.target)) d.open = false;
   }
 });
+
+/* ------------------------------------------------------ 模块卡上的赞与评论 */
+
+/* 一页拉几条。与后端的默认值同档：一屏够看，翻页的念头不会来得太早。 */
+const COMMENT_PAGE = 20;
+
+/**
+ * 一张卡上的互动读数（赞数 / 评论数 / 我赞没赞）。
+ *
+ * 不挂在模块对象上、也不写回 state.index：索引是 10 分钟缓存，每次刷新整份换掉；读数挂在
+ * 它身上的话，一次静默刷新就会把刚点出来的赞抹回去。这张表按模块 ID 独立存在，索引换了、
+ * 列表重画了，读数还在。
+ *
+ *   likeCount / commentCount —— 契约里这两个字段可能整格没有。**0 一律不显示**：把「没有」
+ *                               画成「0 个赞」是在替服务端编数据，而 0 与「不知道」在屏幕上
+ *                               长得一模一样。
+ *   liked                     —— 只认两处：本地缓存的一闪、以及 GET /likes 的真相。
+ *   fresh                     —— 这个数是不是服务端刚说的。false 时它只是索引里的旧值。
+ */
+const engageData = new Map();
+
+/* 每张卡上那一组按钮的「重画」入口，以及每个展开面板的「重画」入口。
+   列表整体重画时两张表一起清空重建（见 renderIndex）—— 行都换新的了，旧闭包再画也是画在
+   已经被丢掉的那些节点上。 */
+const engagePainters = new Map();
+/* 面板那一张表存的是**当前挂在文档里的那一块**的重画函数：列表重画会把面板整个换掉，只认创建
+   时那个闭包的话，请求回来时画的是已经被丢掉的节点 —— 新面板会永远停在「正在读取评论…」。
+   所以取值一律走 paintCommentPanel(id)：它先按 data-mid 现查 DOM，再决定画不画。 */
+const commentPainters = new Map();
+
+/** 面板元素的 id：aria-controls 与 DOM 现查共用一处拼法。 */
+function commentPanelId(id) {
+  return `cmt-${String(id)}`;
+}
+
+/**
+ * 按模块 ID 现查文档里的那一块面板并重画。
+ *
+ * 元素已经不在文档里（列表重画没带上这一块、或面板已被收起）就丢掉结果、返回 false ——
+ * 请求还在飞的时候用户换了搜索词，最正常的结局就是这一次结果没人要了。
+ */
+function paintCommentPanel(id) {
+  const paint = commentPainters.get(id);
+  if (!paint) return false;
+  const root = document.getElementById("mods");
+  // data-mid 里的模块 ID 来自外部索引：先 CSS.escape 再拼选择器，别让一个引号拆掉整条选择器。
+  const el = root ? root.querySelector(`.cmt[data-mid="${CSS.escape(String(id))}"]`) : null;
+  if (!el || !el.isConnected) {
+    commentPainters.delete(id);
+    return false;
+  }
+  paint();
+  return true;
+}
+
+/* 本地缓存的那一格「我赞过」只用来**先亮起来**：服务端还没回话时，按钮不该显示成没赞
+   （那会让人以为上次点赞丢了，于是再点一下，正好取消了它）。它是闪现，不是真相 ——
+   GET /likes 回来就盖掉；也只活 7 天。 */
+const LIKE_FLASH_KEY = "sukisu-likes";
+const LIKE_FLASH_TTL = 7 * 24 * 60 * 60 * 1000;
+
+function readLikeFlash() {
+  const out = Object.create(null);
+  try {
+    const raw = JSON.parse(localStorage.getItem(LIKE_FLASH_KEY) || "{}");
+    if (!raw || typeof raw !== "object" || Array.isArray(raw)) return out;
+    const now = Date.now();
+    for (const [id, v] of Object.entries(raw)) {
+      if (v && v.liked === true && Number(v.at) > now - LIKE_FLASH_TTL) out[id] = true;
+    }
+  } catch {
+    // 读不出来就当没有：这一格只是让按钮早亮一下，丢了什么也不影响事实。
+  }
+  return out;
+}
+
+let likeFlash = readLikeFlash();
+
+function rememberLike(id, liked) {
+  if (!id) return;
+  if (liked) likeFlash[id] = true;
+  else delete likeFlash[id];
+  const out = {};
+  const now = Date.now();
+  for (const key of Object.keys(likeFlash)) out[key] = { liked: true, at: now };
+  try {
+    localStorage.setItem(LIKE_FLASH_KEY, JSON.stringify(out));
+  } catch {
+    // 写不进去就算了：缓存不是数据，真相在服务端。
+  }
+}
+
+function engageOf(m) {
+  let e = engageData.get(m.id);
+  if (!e) {
+    e = {
+      id: m.id,
+      likeCount: Math.max(0, Math.floor(Number(m.likes) || 0)),
+      commentCount: Math.max(0, Math.floor(Number(m.comments) || 0)),
+      liked: likeFlash[m.id] === true,
+      pending: false,
+      fresh: false,
+      loading: false,
+    };
+    engageData.set(m.id, e);
+  }
+  return e;
+}
+
+function paintEngage(id) {
+  const paint = engagePainters.get(id);
+  if (paint) paint();
+}
+
+/* 两个手画的图标（24 的视框、15 的实际尺寸）。不引图标字体、不引 CDN：为了两枚图标多压一个
+   请求，在这个「零依赖手写站」里不划算，形状本身几十个字节就画完了。 */
+const SVG_NS = "http://www.w3.org/2000/svg";
+
+const ICON_PATHS = {
+  // 心。赞过时由 CSS 把描边换成实心 —— 同一组路径，不用第二枚图标。
+  heart: "M12 20.4 4.9 13.3a4.9 4.9 0 0 1 0-7 4.7 4.7 0 0 1 6.7 0l.4.4.4-.4a4.7 4.7 0 0 1 6.7 0 4.9 4.9 0 0 1 0 7Z",
+  // 对话框。点它展开评论。
+  comment: "M4.2 5.6h15.6v9.8h-9.1L4.2 20Z",
+};
+
+function icon(name) {
+  const svg = document.createElementNS(SVG_NS, "svg");
+  svg.setAttribute("viewBox", "0 0 24 24");
+  svg.setAttribute("width", "15");
+  svg.setAttribute("height", "15");
+  svg.setAttribute("aria-hidden", "true");
+  svg.setAttribute("focusable", "false");
+  svg.setAttribute("class", "ic");
+  const path = document.createElementNS(SVG_NS, "path");
+  path.setAttribute("d", ICON_PATHS[name] || "");
+  path.setAttribute("fill", "none");
+  path.setAttribute("stroke", "currentColor");
+  path.setAttribute("stroke-width", "1.7");
+  path.setAttribute("stroke-linecap", "round");
+  path.setAttribute("stroke-linejoin", "round");
+  svg.append(path);
+  return svg;
+}
+
+/**
+ * 一句轻提示：底部浮一条，2.6 秒自己走。
+ *
+ * 为什么不把错误写在卡片里：点赞没成、评论被限速这类事是「这一下没成」，不是「这一页坏了」。
+ * 在卡片上留一块红字等于把一次重试能解决的事记成永久故障；下次进来它还在那儿。
+ */
+let flashTimer = 0;
+let flashBox = null;
+
+function flash(text) {
+  const msg = String(text || "").trim();
+  if (!msg) return;
+  if (!flashBox) {
+    flashBox = node("div", "flashbox");
+    flashBox.setAttribute("role", "status");
+    flashBox.setAttribute("aria-live", "polite");
+    document.body.append(flashBox);
+  }
+  flashBox.textContent = msg;
+  flashBox.classList.add("is-on");
+  clearTimeout(flashTimer);
+  flashTimer = setTimeout(() => flashBox.classList.remove("is-on"), 2600);
+}
+
+/**
+ * 卡片页脚上那一组：赞、评论、下载。
+ *
+ * 数字只在「真有一个数」时出现（0 与「没有这个字段」都不画），所以今天现网这份索引里
+ * 不会冒出「0 赞 0 评论」。返回的容器带 .sp，靠右对齐与原下载按钮的位置一致。
+ */
+function engageBar(m) {
+  const bar = node("div", "mod__act sp");
+
+  const like = node("button", "mod__ic mod__ic--like");
+  like.type = "button";
+  like.append(icon("heart"));
+  const likeN = node("span", "mod__ic-n");
+  like.append(likeN);
+
+  const cmt = node("button", "mod__ic mod__ic--cmt");
+  cmt.type = "button";
+  // 不写 title：下面 aria-label 说的就是同一句话，两个一起存在会被读屏念两遍。
+  cmt.append(icon("comment"));
+  const cmtN = node("span", "mod__ic-n");
+  cmt.append(cmtN);
+
+  const paint = () => {
+    const e = engageOf(m);
+    const on = e.liked;
+    like.classList.toggle("is-on", on);
+    like.setAttribute("aria-pressed", on ? "true" : "false");
+    like.disabled = e.pending;
+    likeN.textContent = e.likeCount > 0 ? String(e.likeCount) : "";
+    likeN.hidden = !(e.likeCount > 0);
+    // 数字为 0 时界面上不显示这个数，读屏也别替它说「0 个赞」。
+    like.setAttribute(
+      "aria-label",
+      e.likeCount > 0 ? `${on ? "取消点赞" : "点赞"}，当前 ${e.likeCount} 个赞` : on ? "取消点赞" : "点赞"
+    );
+
+    const open = state.commentOpen === m.id;
+    cmt.classList.toggle("is-on", open);
+    cmt.setAttribute("aria-expanded", open ? "true" : "false");
+    // aria-controls 只在面板真的在文档里时写：指一个不存在的 id 比不写更糟。
+    const controls = open && document.getElementById(commentPanelId(m.id)) ? commentPanelId(m.id) : "";
+    for (const btn of [like, cmt]) {
+      if (controls) btn.setAttribute("aria-controls", controls);
+      else btn.removeAttribute("aria-controls");
+    }
+    cmtN.textContent = e.commentCount > 0 ? String(e.commentCount) : "";
+    cmtN.hidden = !(e.commentCount > 0);
+    cmt.setAttribute("aria-label", e.commentCount > 0 ? `评论，共 ${e.commentCount} 条` : "查看评论");
+  };
+
+  like.addEventListener("click", () => toggleLike(m, paint));
+  // 面板要挂回这一枚自己的 <li>：按钮在页脚里，从它往上找，不要拿全局第一枚开刀。
+  cmt.addEventListener("click", () => toggleComments(m, bar.closest("li.mod"), paint));
+
+  engagePainters.set(m.id, paint);
+  paint();
+  bar.append(like, cmt);
+  return bar;
+}
+
+async function toggleLike(m, repaint) {
+  const e = engageOf(m);
+  if (e.pending) return; // 连点：请求没回来之前第二下不算数，否则两次 POST 会在服务端打架。
+  const token = state.session && state.auth === "in" ? state.session.token : "";
+  if (!token) {
+    flash("验证酷安身份后可点赞");
+    location.hash = "#/identity";
+    return;
+  }
+  const before = { liked: e.liked, count: e.likeCount };
+  const next = !before.liked;
+  // 乐观更新：点下去立刻变，失败再按 before 回滚。从 0 开始点时显示 1，正是该有的反馈。
+  e.liked = next;
+  e.likeCount = Math.max(0, before.count + (next ? 1 : -1));
+  e.pending = true;
+  repaint();
+  const res = await setLike(m.id, next, token);
+  e.pending = false;
+  if (res.ok) {
+    // 以服务端算的为准：同时点赞的别人也在改这个数，本地的加减只是过渡。
+    e.liked = res.liked;
+    e.likeCount = res.likeCount;
+    e.fresh = true;
+    rememberLike(m.id, res.liked);
+    repaint();
+    return;
+  }
+  e.liked = before.liked;
+  e.likeCount = before.count;
+  repaint();
+  if (res.code === "auth") {
+    sessionLost();
+    flash("身份已失效，重新验证后可点赞");
+    return;
+  }
+  if (res.code === "off") {
+    flash("点赞功能还没上线");
+    return;
+  }
+  if (res.code === "notfound") {
+    flash("这个模块还没收录，暂时点不了赞");
+    return;
+  }
+  flash(res.message || "点赞没成功，稍后再试");
+}
+
+/**
+ * 冷启动回填：卡片画出来之后逐枚问一次 `GET /likes`。
+ *
+ * 为什么非问不可：索引里的 likes 是上游快照（还可能是几分钟前的），而「我赞过没有」索引里
+ * 根本没有。不补这一趟，刚点过的赞一进站就显示成没点。做法是先拿索引的数把页面画出来，
+ * 服务端一回就覆盖 —— 首屏不等网络，真相也不靠猜。
+ *
+ * 并发 4：一枚一枚问，二十张卡就是二十个往返；一次全发出去会占满浏览器对同域的连接数，
+ * 连索引和头像都排队。404 记一笔就不再问（Worker 还没升级时整批都问不到，见 likeBackfillDown）。
+ */
+const LIKE_BACKFILL_CONCURRENCY = 4;
+
+/* 「这个端点还不存在」整页只判一次：否则每画一次列表都要为一个不存在的接口白打一轮。 */
+let likeBackfillDown = false;
+
+/** 重新允许回填：登录成功、身份失效、换路由之后，上一轮「端点没部署」的判断不一定还成立。 */
+function armLikeBackfill() {
+  likeBackfillDown = false;
+}
+
+async function backfillLikes(list) {
+  if (!IS_API_CONFIGURED || likeBackfillDown) return;
+  const queue = [];
+  for (const m of list) {
+    const e = engageOf(m);
+    if (!e.fresh && !e.loading) queue.push(e);
+  }
+  if (!queue.length) return;
+  const token = state.session && state.auth === "in" ? state.session.token : "";
+  let cursor = 0;
+  // 本轮有没有失手。只有一次都没失手时才会去清那面「端点没部署」的旗子（见收尾那一段）。
+  let trouble = false;
+  const run = async () => {
+    while (cursor < queue.length && !likeBackfillDown) {
+      const e = queue[cursor];
+      cursor += 1;
+      e.loading = true;
+      const res = await fetchLikes(e.id, token);
+      e.loading = false;
+      if (!res.ok) {
+        // 只有 `off`（网关兜底那句「接口不存在」）才是「这一批都问不到」：记住它，本轮不再重试。
+        // 计数按索引留着 —— 不打红条，一个后端还没上的功能不该像坏了一样叫。
+        if (res.code === "off") {
+          likeBackfillDown = true;
+          return;
+        }
+        // `notfound` 只说明这一条模块没收录，别的卡照问；network / server 同理，都是这一张的事。
+        trouble = true;
+        continue;
+      }
+      e.liked = res.liked;
+      e.likeCount = res.likeCount;
+      e.fresh = true;
+      rememberLike(e.id, res.liked);
+      paintEngage(e.id);
+    }
+  };
+  const lanes = Math.min(LIKE_BACKFILL_CONCURRENCY, queue.length);
+  await Promise.all(Array.from({ length: lanes }, run));
+  // 整轮一次都没失手 = 端点确实在：把可能残留的那面旗子放下来（上一次也许只是还没预热完）。
+  if (!trouble) likeBackfillDown = false;
+}
+
+/**
+ * 服务端明确说这串会话不认了（401）。与 refreshSession 同一条口径：只有服务端拒了才清本地，
+ * 网络抖一下不算。清完把顶栏、身份闸、以及展开着的评论区一起按「没会话」重画 ——
+ * 面板里的发表格当场退回只读，而不是等用户打完字再告诉他发不出去。
+ */
+function sessionLost() {
+  clearSession();
+  state.auth = "out";
+  // 身份一换，上一轮「端点没部署」的判断不该继续拦着回填。
+  armLikeBackfill();
+  paintSession();
+  paintAuth();
+  for (const paint of engagePainters.values()) paint();
+  // 面板一律按 id 现查再画：列表重画过的面板早就不是这一圈闭包里的那块了。
+  for (const id of [...commentPainters.keys()]) paintCommentPanel(id);
+}
+
+/**
+ * 展开 / 收起这一行下面的评论区。
+ *
+ * 同一时刻只开一枚：两枚同时开着，页面像有两个「当前位置」，也看不出刚收起的是哪一块。
+ * 面板挂在这一枚自己的 <li> 里，所以列表重画（搜索、排序、换视图）时它跟着这一行走；
+ * 挂在 body 上的浮层过一会儿就会对着别人家的卡片。
+ */
+function toggleComments(m, li, repaint) {
+  if (!li) return;
+  const wasOpen = state.commentOpen === m.id;
+  closeComments();
+  if (!wasOpen) {
+    state.commentOpen = m.id;
+    const panel = commentPanel(m);
+    li.append(panel);
+    // 刚展开的内容不一定在视野里（卡片贴着屏幕下沿时尤其明显）：滚到最近处，再把焦点放进去。
+    // preventScroll 是因为滚动已经做了，焦点不该按自己的规矩再跳一次。
+    panel.scrollIntoView({ block: "nearest" });
+    panel.focus({ preventScroll: true });
+  }
+  repaint();
+}
+
+/** 收起当前展开的那一枚。面板自己记着模块 ID，不用再猜是谁的。 */
+function closeComments() {
+  const panel = document.querySelector("#mods > li.mod > .cmt");
+  state.commentOpen = "";
+  if (!panel) return;
+  const id = panel.dataset.mid || "";
+  panel.remove();
+  // 面板没了，它的重画入口也跟着作废：留着只会在下一次请求回来时指向一个游离节点。
+  if (id) commentPainters.delete(id);
+  if (id) paintEngage(id);
+}
+
+function commentCacheOf(id) {
+  let c = state.commentCache[id];
+  if (!c) {
+    // 两处错误分开存：首页失败整块换成错误行，翻页失败只在列表尾部加一行（V5）。
+    // total 缺失时是 null（头部回落本页条数），0 是服务端真说的 0 —— 两者不能混。
+    c = {
+      items: [],
+      nextCursor: null,
+      loaded: false,
+      loading: false,
+      error: "",
+      moreError: "",
+      total: null,
+      busy: false,
+    };
+    state.commentCache[id] = c;
+  }
+  return c;
+}
+
+/**
+ * 一张卡下面的评论面板。
+ *
+ * 三件事都在这里是本地状态、不发请求：已加载的页、下一页的游标、有没有在加载。
+ * 反复展开同一枚时直接拿缓存重画，不再打一次 GET —— 评论是别人才会改的东西，
+ * 一秒内展开两次不该看见两份不一样的内容。
+ */
+function commentPanel(m) {
+  const e = engageOf(m);
+  const c = commentCacheOf(m.id);
+  const panel = node("section", "cmt");
+  panel.dataset.mid = m.id;
+  panel.id = commentPanelId(m.id);
+  // -1 只让它可聚焦（展开后焦点落进来），不占 Tab 序。
+  panel.tabIndex = -1;
+  panel.setAttribute("aria-label", `${m.name || m.id} 的评论`);
+
+  const head = node("div", "cmt__hd");
+  const headN = node("span", "cmt__n");
+  // 「回复请在 App 内进行」写在这里而不是每条下面：楼内回复只读是这一版的边界，
+  // 每个回复旁边都写一遍会把说明变成噪音。
+  head.append(node("span", "cmt__t", "评论"), headN, node("span", "cmt__tip", "回复请在 App 内进行"));
+  panel.append(head);
+
+  // 发表格与未登录提示是同两个节点轮流显示，不整块重建 —— 重建会把已经打了一半的字清掉，
+  // 那正是用户最不想丢的东西。
+  const composer = node("div", "cmt__composer");
+  const box = node("div", "cmt__box");
+  const ta = node("textarea", "cmt__ta");
+  ta.placeholder = `说点什么…（${COMMENT_MAX} 字以内）`;
+  ta.maxLength = COMMENT_MAX;
+  ta.rows = 3;
+  ta.setAttribute("aria-label", "评论内容");
+  const bar = node("div", "cmt__bar");
+  const cnt = node("span", "cmt__cnt");
+  const send = node("button", "btn btn--go btn--sm", "发布");
+  send.type = "button";
+  bar.append(cnt, send);
+  box.append(ta, bar);
+
+  const guest = node("div", "cmt__guest");
+  guest.append(node("span", null, "验证酷安身份后可以在这里评论。"));
+  const guestGo = node("a", "btn btn--ghost btn--sm", "验证酷安身份后可评论");
+  guestGo.href = "#/identity";
+  guest.append(guestGo);
+  composer.append(box, guest);
+  panel.append(composer);
+
+  const list = node("div", "cmt__list");
+  panel.append(list);
+
+  // 播报只挂在一条独立的状态行上（视觉上隐藏）：整块列表带 aria-live，翻一页会把十几条一起重读一遍。
+  const status = node("div", "cmt__state sr-only");
+  status.setAttribute("role", "status");
+  status.setAttribute("aria-live", "polite");
+  panel.append(status);
+
+  const more = node("button", "btn btn--ghost btn--sm cmt__more", "加载更多");
+  more.type = "button";
+  panel.append(more);
+
+  const hasSession = () => Boolean(state.auth === "in" && state.session && state.session.token);
+
+  const paintHead = () => {
+    // 这个数优先用接口给的 total（deleted=0 的总数）；e.commentCount 只是索引里那份快照，
+    // 而 items.length 是「翻到哪儿了」。两样都没有才回落到本页条数。
+    const n = c.total === null ? c.items.length : c.total;
+    headN.textContent = n > 0 ? `${n} 条` : "";
+    headN.hidden = !(n > 0);
+  };
+
+  const syncComposer = () => {
+    const on = hasSession();
+    box.hidden = !on;
+    guest.hidden = on;
+    const n = ta.value.length;
+    cnt.textContent = `${n} / ${COMMENT_MAX}`;
+    cnt.classList.toggle("is-near", n >= COMMENT_MAX * 0.9 && n < COMMENT_MAX);
+    cnt.classList.toggle("is-full", n >= COMMENT_MAX);
+    send.disabled = c.busy || !ta.value.trim() || n > COMMENT_MAX;
+    send.textContent = c.busy ? "发布中…" : "发布";
+  };
+
+  const paintList = () => {
+    const announce = (text) => {
+      // 文本真变了才写：aria-live 只在变化时播报，重复赋值只会让读屏听到两遍。
+      if (status.textContent !== text) status.textContent = text;
+    };
+    if (c.loading && !c.items.length) {
+      list.replaceChildren(node("div", "cmt__state", "正在读取评论…"));
+      more.hidden = true;
+      announce("正在读取评论…");
+      return;
+    }
+    if (c.error && !c.items.length) {
+      const state = node("div", "cmt__state is-bad");
+      state.append(node("span", null, c.error));
+      const retry = node("button", "btn btn--ghost btn--sm", "重试");
+      retry.type = "button";
+      retry.addEventListener("click", () => loadComments(m, "reset"));
+      state.append(retry);
+      list.replaceChildren(state);
+      more.hidden = true;
+      announce(c.error);
+      return;
+    }
+    if (!c.items.length) {
+      const empty = hasSession() ? "还没有评论，来说第一句吧。" : "还没有评论。";
+      list.replaceChildren(node("div", "cmt__state", empty));
+      more.hidden = true;
+      announce(empty);
+      return;
+    }
+    const frag = document.createDocumentFragment();
+    for (const it of c.items) frag.append(commentItem(it, false));
+    // 翻页失败单独一行：下面的按钮不会变红、上面那些已经读到的也不该整块消失，
+    // 这一行是唯一说得出「这一页丢了、可以再试一次」的地方。
+    if (c.moreError) {
+      const tail = node("div", "cmt__state is-bad cmt__more-err");
+      tail.append(node("span", null, c.moreError));
+      const retry = node("button", "btn btn--ghost btn--sm", "重试这一页");
+      retry.type = "button";
+      retry.addEventListener("click", () => loadComments(m, "more"));
+      tail.append(retry);
+      frag.append(tail);
+    }
+    list.replaceChildren(frag);
+    // 有翻页错误时那枚「加载更多」让位给上面那一行：两个按钮说的是同一件事。
+    more.hidden = !c.nextCursor || Boolean(c.moreError);
+    more.disabled = c.loading;
+    more.textContent = c.loading ? "加载中…" : "加载更多";
+    announce(c.moreError || `已加载 ${c.items.length} 条评论。`);
+  };
+
+  const submit = async () => {
+    if (c.busy) return;
+    const text = ta.value.trim();
+    if (!text) return;
+    if (text.length > COMMENT_MAX) {
+      flash(`评论最多 ${COMMENT_MAX} 字`);
+      return;
+    }
+    const token = state.session && state.auth === "in" ? state.session.token : "";
+    if (!token) {
+      syncComposer();
+      return;
+    }
+    c.busy = true;
+    syncComposer();
+    const res = await postComment(m.id, text, token);
+    c.busy = false;
+    if (!res.ok) {
+      syncComposer();
+      if (res.code === "auth") {
+        sessionLost();
+        syncComposer();
+        flash("身份已失效，重新验证后可评论");
+        return;
+      }
+      flash(res.message || "评论没发出去，稍后再试");
+      return;
+    }
+    // 成功：插到顶上，并把这一枚的评论数 +1。面板里多了一条而卡片上还是旧数，
+    // 下一次有人看见的就是同一个谎。
+    c.items.unshift(res.comment);
+    c.loaded = true;
+    c.error = "";
+    c.moreError = "";
+    // 头部那个总数是服务端给的：这里多了一条，本地跟着 +1（缺失时保持 null，头部回落本页条数）。
+    if (c.total !== null) c.total += 1;
+    e.commentCount += 1;
+    ta.value = "";
+    syncComposer();
+    paintHead();
+    paintList();
+    paintEngage(m.id);
+    flash("评论已发布");
+  };
+
+  ta.addEventListener("input", syncComposer);
+  send.addEventListener("click", submit);
+  // Ctrl/⌘ + Enter 发送：评论框里回车是换行，发送得另给一条不别扭的键。
+  ta.addEventListener("keydown", (ev) => {
+    if ((ev.metaKey || ev.ctrlKey) && ev.key === "Enter") {
+      ev.preventDefault();
+      submit();
+    }
+  });
+  more.addEventListener("click", () => loadComments(m, "more"));
+
+  panel.paint = () => {
+    paintHead();
+    syncComposer();
+    paintList();
+  };
+  commentPainters.set(m.id, panel.paint);
+  panel.paint();
+  if (!c.loaded) loadComments(m, "reset");
+  return panel;
+}
+
+/**
+ * 读一页评论 / 续一页。
+ *
+ * mode = "reset" 时从头（不带游标）；"more" 时按缓存里的 next_cursor 追加，按 id 去重 ——
+ * 翻页期间有人发了新评论，游标分页会把边界那条重复给我们一次，不去重就会看见两条一样的。
+ */
+async function loadComments(m, mode) {
+  const c = commentCacheOf(m.id);
+  if (c.loading) return;
+  const cursor = mode === "more" ? c.nextCursor : null;
+  if (mode === "more" && !cursor) return;
+  c.loading = true;
+  c.error = "";
+  if (mode !== "more") c.moreError = "";
+  // 画的是「现在挂在文档里的那一块」：请求在飞的时候列表可能已经重画过一轮了。
+  paintCommentPanel(m.id);
+  try {
+    const res = await fetchComments(m.id, { limit: COMMENT_PAGE, cursor });
+    if (!res.ok) {
+      // 第一页失败整块换成错误行；翻页失败只在列表尾部加一行 —— 已经读到的那些不该跟着消失。
+      if (mode === "more") c.moreError = res.message || "这一页没读出来，再试一次。";
+      else c.error = res.message || "评论加载失败，稍后再试。";
+      return;
+    }
+    if (mode !== "more") c.items = [];
+    const seen = new Set(c.items.map((it) => it.id));
+    for (const it of res.comments) {
+      if (seen.has(it.id)) continue;
+      seen.add(it.id);
+      c.items.push(it);
+    }
+    c.nextCursor = res.nextCursor;
+    c.total = res.total === undefined ? null : res.total;
+    c.moreError = "";
+    c.loaded = true;
+  } finally {
+    // 无论成败都收尾：loading 不复位，面板就永远停在「正在读取评论…」，「加载更多」也永远 disabled。
+    c.loading = false;
+    paintCommentPanel(m.id);
+  }
+}
+
+/**
+ * 一条评论。服务端的昵称、正文、时间**只用 textContent / 属性**写进去，一律不拼 HTML ——
+ * 这段文本来自任何能发评论的人，把它当 HTML 用就是把这个站交给他们。头像同理：
+ * 只认 http/https（normalizeComment 已经过过一道闸，这里再用 secureAvatarUrl 抬一次 https），
+ * 加载失败就退回首字占位，不把破图标留在版面上。
+ */
+function commentItem(c, reply) {
+  const art = reply ? node("article", "cmt__it cmt__it--rep") : node("article", "cmt__it");
+  // 已删评论：服务端只回 { deleted: true, content: "" }，正文与作者都没了。画一行占位就够，
+  // 既不对着空串撑一个盒子，也不给一条已经不存在的评论挂作者信息。
+  if (c.deleted) {
+    art.classList.add("cmt__it--del");
+    const body = node("div", "cmt__body");
+    body.append(node("p", "cmt__text cmt__text--del", "该评论已删除"));
+    art.append(body);
+    return art;
+  }
+  art.append(commentAvatar(c));
+
+  const body = node("div", "cmt__body");
+  const meta = node("div", "cmt__meta");
+  meta.append(node("span", "cmt__nick", (c.nickname || "").trim() || "酷安用户"));
+  if (c.createdAt > 0) {
+    const t = node("time", "cmt__time", fmtDate(c.createdAt));
+    const iso = new Date(c.createdAt);
+    if (Number.isFinite(iso.getTime())) t.dateTime = iso.toISOString();
+    meta.append(t);
+  }
+  body.append(meta);
+
+  const p = node("p", "cmt__text");
+  p.textContent = c.content;
+  body.append(p);
+
+  if (Array.isArray(c.replies) && c.replies.length) {
+    const reps = node("div", "cmt__reps");
+    for (const r of c.replies) reps.append(commentItem(r, true));
+    body.append(reps);
+  }
+  art.append(body);
+  return art;
+}
+
+function commentAvatar(c) {
+  const src = secureAvatarUrl(c.avatar || "");
+  if (!src || !avatarOnWhitelist(src)) return avatarFallback(c.nickname);
+  const img = node("img", "cmt__av");
+  img.src = src;
+  // 昵称就在旁边，头像不再重复播报一次；referrerpolicy 不给图片站点留来源。
+  img.alt = "";
+  img.loading = "lazy";
+  img.decoding = "async";
+  img.referrerPolicy = "no-referrer";
+  img.addEventListener("error", () => img.replaceWith(avatarFallback(c.nickname)), { once: true });
+  return img;
+}
+
+/**
+ * 评论头像的域名白名单：与身份页那一条同源（SECURE_AVATAR_HOSTS）。
+ *
+ * 这枚地址来自任何能发评论的人。不在名单里就退回首字占位 —— 否则等于替发评论的人
+ * 向他的域名发一次请求，把每个访客的 IP 都送过去。
+ */
+function avatarOnWhitelist(src) {
+  try {
+    const u = new URL(src);
+    if (u.protocol !== "https:") return false;
+    const host = u.hostname.toLowerCase();
+    return SECURE_AVATAR_HOSTS.some((h) => host === h || host.endsWith("." + h));
+  } catch {
+    return false;
+  }
+}
+
+/** 头像缺席时的占位：昵称首字。它也是「头像地址不合法」的终点，所以样式与 <img> 同一枚。 */
+function avatarFallback(nickname) {
+  const ch = String(nickname || "").trim().slice(0, 1).toUpperCase() || "?";
+  return node("span", "cmt__av cmt__av--ph", ch);
+}
 
 /** 索引缓存：模块库一天也改不了几次，同一份 JSON 不必每次进站都重下一遍。
     缓存只负责「先画出来」，随后仍会静默刷新；10 分钟内不再重复请求。 */

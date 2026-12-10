@@ -311,6 +311,28 @@ npx wrangler pages deploy dist --project-name=cool-module --commit-dirty=true
 
 **注意**：站点与后端不同源，所以上面第 2 节的 CORS 响应头在哪个托管商下都必须有。
 
+### CI 自动部署（GitHub Actions）
+
+`.github/workflows/deploy-pages.yml`：push 到 `main` 且改动落在 `public/**`、`tools/**`、
+`package.json`、`package-lock.json`（或这个 workflow 自身）时，自动跑 `node tools/build.mjs`
+并把 `dist/` 发布到 Pages 项目 `cool-module`；也可以在 Actions 页面手动 **Run workflow**。
+
+首次使用要在 GitHub 仓库 **Settings → Secrets and variables → Actions** 配好这些：
+
+| 类型 | 名称 | 说明 |
+| --- | --- | --- |
+| Secret | `CLOUDFLARE_API_TOKEN` | API Token，权限组至少给 `Cloudflare Pages:Edit` |
+| Secret | `CLOUDFLARE_ACCOUNT_ID` | 账号 ID，`npx wrangler whoami` 里能看到 |
+| Variable（可选） | `PAGES_PROJECT` | 覆盖 Pages 项目名，不配就用 `cool-module` |
+
+Node 版本在 workflow 里钉的是 **24**，别照着别的仓库改成 20：`package.json` 的 `engines.node`
+是 `>=22.6`，`tools/selftest.mjs` 里跨仓库那组还要直接 import `contrib/worker/src/proof.ts`，
+靠 Node ≥ 22.6 的类型擦除才能跑。
+
+部署命令是 `npx --yes wrangler@4 pages deploy`（本仓库没有 wrangler 依赖，只能现抓）；
+`--branch` 取 `GITHUB_REF_NAME`，所以 push `main` 是生产部署，手动从别的分支跑只会产生预览部署，
+不会顶掉线上。
+
 ## 6. 技术选型与理由
 
 - **零框架、零依赖的原生 ES Module**。需求是纯静态站，而且面向国内手机用户：

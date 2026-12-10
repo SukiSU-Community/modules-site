@@ -2110,6 +2110,293 @@ textarea:focus {
   margin: 6px 0 0;
   color: var(--ink-3);
 }
+
+/* ---------------------------------------------------------------- 卡片上的赞与评论 */
+
+/* 页脚右侧这一组：两枚读数 + 下载。间距比页脚小一档 —— 它们是同一件事的三个入口，
+   不该按「三列信息」铺开。 */
+.mod__act {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+
+/* 一枚读数：图标 + 数字。数字为 0 时 JS 把数字藏起来，只剩图标 —— 0 与「不知道」
+   在屏幕上一样，但说成「0 个赞」是在替服务端编数据。 */
+.mod__ic {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 26px;
+  padding: 0 7px;
+  border: 1px solid transparent;
+  border-radius: var(--r);
+  background: none;
+  color: var(--ink-3);
+  font-family: var(--mono);
+  font-size: 11.5px;
+  line-height: 1;
+  cursor: pointer;
+  transition: color 0.15s var(--ease), background-color 0.15s var(--ease),
+    border-color 0.15s var(--ease);
+}
+.mod__ic:hover {
+  color: var(--ink);
+  background: var(--panel-3);
+}
+.mod__ic:focus-visible {
+  outline: 2px solid var(--amber);
+  outline-offset: 1px;
+}
+/* 请求还在路上：按钮禁用（连点会在服务端打架），光标提示「在办」。 */
+.mod__ic[disabled] {
+  cursor: progress;
+  opacity: 0.6;
+}
+.mod__ic .ic {
+  flex: none;
+  display: block;
+}
+/* 赞过：琥珀色，并且把同一个心换成实心 —— 只换 fill，不用第二枚图标。 */
+.mod__ic--like.is-on {
+  color: var(--amber);
+}
+.mod__ic--like.is-on .ic path {
+  fill: currentColor;
+}
+/* 展开着的那一枚给一块浅底：让眼睛知道下面那块面板是它的。 */
+.mod__ic--cmt.is-on {
+  color: var(--ink);
+  background: var(--panel-3);
+  border-color: var(--line-2);
+}
+.mod__ic-n {
+  font-variant-numeric: tabular-nums;
+}
+.mod__act .mod__dl {
+  margin-left: 8px;
+}
+
+/* 轻提示：一次「这一下没成」，不是「这一页坏了」。浮在底部，2.6 秒自己走，不挡点击。 */
+.flashbox {
+  position: fixed;
+  left: 50%;
+  bottom: 28px;
+  z-index: 95;
+  max-width: min(90vw, 420px);
+  padding: 9px 15px;
+  border: 1px solid var(--line-2);
+  border-radius: var(--r);
+  background: var(--panel-2);
+  color: var(--ink);
+  font-size: 12.5px;
+  line-height: 1.5;
+  text-align: center;
+  box-shadow: 0 10px 28px rgb(0 0 0 / 30%);
+  opacity: 0;
+  transform: translate(-50%, 8px);
+  transition: opacity 0.18s var(--ease), transform 0.18s var(--ease);
+  pointer-events: none;
+}
+.flashbox.is-on {
+  opacity: 1;
+  transform: translate(-50%, 0);
+}
+
+/* ---------------------------------------------------------------- 行内评论面板 */
+
+/* 面板挂在 li.mod 里、页脚之后：一条虚线把它和卡片本体分开 —— 它属于这张卡，
+   但不是这张卡的信息。 */
+.cmt {
+  margin-top: 12px;
+  padding-top: 12px;
+  border-top: 1px dashed var(--line);
+}
+.cmt__hd {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.cmt__t {
+  font-size: 12.5px;
+  letter-spacing: 0.04em;
+  color: var(--ink);
+}
+.cmt__n {
+  font-family: var(--mono);
+  font-size: 11.5px;
+  color: var(--ink-3);
+}
+/* 楼内回复只读是这一版的边界，写在这里一次就够：每条回复旁边都写一遍会变成噪音。 */
+.cmt__tip {
+  margin-left: auto;
+  font-size: 11.5px;
+  color: var(--ink-3);
+}
+
+.cmt__box {
+  margin-top: 10px;
+}
+.cmt__ta {
+  min-height: 64px;
+  resize: vertical;
+}
+.cmt__bar {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin-top: 8px;
+}
+.cmt__bar .btn {
+  margin-left: auto;
+}
+.cmt__cnt {
+  font-family: var(--mono);
+  font-size: 11.5px;
+  color: var(--ink-3);
+  font-variant-numeric: tabular-nums;
+}
+.cmt__cnt.is-near {
+  color: var(--amber);
+}
+.cmt__cnt.is-full {
+  color: var(--red);
+}
+
+/* 未登录时顶上的那一条：一句说明 + 一个直达身份页的入口。 */
+.cmt__guest {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+  margin-top: 10px;
+  padding: 10px 12px;
+  border: 1px dashed var(--line);
+  border-radius: var(--r);
+  color: var(--ink-3);
+  font-size: 12.5px;
+}
+
+.cmt__list {
+  margin-top: 4px;
+}
+.cmt__state {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+  padding: 14px 0;
+  color: var(--ink-3);
+  font-size: 12.5px;
+}
+.cmt__state.is-bad {
+  color: var(--red);
+}
+
+.cmt__it {
+  display: flex;
+  gap: 10px;
+  padding: 10px 0;
+  border-top: 1px solid var(--line);
+}
+.cmt__list > .cmt__it:first-child {
+  border-top: 0;
+}
+/* 楼内回复：缩进 + 一根竖线。它只读，尺寸也收一档，不跟顶层评论抢。 */
+.cmt__it--rep {
+  padding: 7px 0;
+  border-top: 0;
+}
+.cmt__reps {
+  margin-top: 8px;
+  padding-left: 12px;
+  border-left: 2px solid var(--line-2);
+}
+.cmt__reps .cmt__it--rep + .cmt__it--rep {
+  border-top: 1px dashed var(--line);
+}
+
+.cmt__av {
+  flex: none;
+  width: 26px;
+  height: 26px;
+  border-radius: 50%;
+  border: 1px solid var(--line);
+  background: var(--panel-3);
+  object-fit: cover;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--ink-2);
+  font-family: var(--mono);
+  font-size: 12px;
+  line-height: 1;
+}
+.cmt__body {
+  min-width: 0;
+  flex: 1 1 auto;
+}
+.cmt__meta {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.cmt__nick {
+  color: var(--ink);
+  font-size: 12.5px;
+}
+.cmt__time {
+  font-family: var(--mono);
+  font-size: 11px;
+  color: var(--ink-3);
+}
+/* 正文原样显示：用户打的换行留着（pre-wrap），长串字符强制断行（anywhere），
+   不给「一行 300 字把卡片撑出屏幕」留活口。 */
+.cmt__text {
+  margin: 4px 0 0;
+  color: var(--ink-2);
+  font-size: 13px;
+  line-height: 1.6;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.cmt__more {
+  margin-top: 10px;
+}
+/* 已删评论：位置还在、字没了，所以它既不该长得像一条正常评论，也不许留着旧头像。 */
+.cmt__it--del {
+  opacity: 0.72;
+}
+.cmt__text--del {
+  color: var(--ink-3);
+  font-style: italic;
+}
+/* 翻页失败那一行：它和列表尾部的「加载更多」说的是同一件事，贴在同一块地方。 */
+.cmt__more-err {
+  justify-content: flex-start;
+  border-top: 1px dashed var(--line);
+  padding-top: 8px;
+}
+
+/* 手机档：这一组按钮要收窄，
+   但保持 34 的可点高度 —— 手指不是鼠标。 */
+@media (max-width: 760px) {
+  .mod__act {
+    gap: 2px;
+  }
+  .mod__ic {
+    height: 34px;
+    padding: 0 6px;
+  }
+  .mod__act .mod__dl {
+    margin-left: 6px;
+  }
+  .cmt__tip {
+    margin-left: 0;
+  }
+}
 mark {
   background: var(--amber-wash);
   color: var(--amber);
@@ -5338,7 +5625,9 @@ html.kb-open .dock {
     border-top: 0;
     gap: 4px 12px;
     align-items: stretch;
-    flex-wrap: nowrap;
+    /* 窄屏允许换行：点赞/评论读数一长，nowrap 会把按钮挤出卡片右边缘（横向滚动条就是这么来的）。
+       换行后按钮组整体掉到下一行，仍然是从右往左排。 */
+    flex-wrap: wrap;
   }
   /* 读数两行：版本/大小顶到按钮上边，日期底到按钮下边，中间用 space-between 撑开。 */
   .mod__meta {
@@ -5377,5 +5666,3 @@ html.kb-open .dock {
     height: 34px;
   }
 }
-
-
