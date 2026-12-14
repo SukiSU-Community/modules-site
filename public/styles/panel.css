@@ -825,6 +825,13 @@ textarea:focus {
 .field.is-pre input {
   background: linear-gradient(0deg, var(--amber-wash), var(--amber-wash)), var(--void-2);
 }
+/* 索引键（模块 ID / 版本代号）从包内读出来之后是只读的：底色压平、光标换成默认，
+   让「这格不能改」在点进去之前就看得出来，而不是等敲了字没反应再猜。 */
+.field.is-locked input {
+  cursor: default;
+  color: var(--ink-2);
+  background: var(--void-2);
+}
 
 .grid2 {
   display: grid;

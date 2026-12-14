@@ -311,7 +311,7 @@
             <p class="panel__note" id="meta-note">
               此处为当前编辑的模块，可用左右箭头切换。信息通常从包内的
               <code>module.prop</code> 读取；修改只影响本次提交，不会改动 ZIP 文件。
-              所有必填项均需填写；任一项为空都无法提交。
+              模块 ID 与版本代号通常取自包内、不可修改（包解析失败时才放开手填）；名称、版本名、作者、描述可以改，其中作者与描述留空也合法。
             </p>
 
             <div class="stage" id="stage">
@@ -349,7 +349,7 @@
                   <div class="field">
                     <div class="field__lab"><label for="f-versionCode">版本代号<span class="req">*</span></label></div>
                     <input class="mono" type="number" id="f-versionCode" data-k="versionCode" placeholder="12" step="1" min="0" inputmode="numeric" required />
-                    <p class="field__help">整数，用于比较版本新旧；每次更新加 1。</p>
+                    <p class="field__help" id="vc-help">整数，用于比较版本新旧；每次更新加 1。</p>
                     <p class="field__err" data-err="versionCode">必须是整数</p>
                   </div>
                   <div class="field span2">
@@ -757,7 +757,7 @@
       <!-- ====================== 05 身份验证（前置步骤：不在顶栏里，只能从上传页被送进来） ====================== -->
       <section class="view" id="view-identity" aria-labelledby="h-identity">
         <div class="hero rise">
-          <h1 id="h-identity">确认<span class="hi">上传者身份</span></h1>
+          <h1 id="h-identity">验证<span class="hi">身份</span></h1>
           <p class="hero__lede" id="identity-lede">
             完成身份核实与自动检查后，模块包会进入模块库与公开仓库。
             模块在他人设备上以 <b>root 权限</b>运行，恶意模块包可能造成严重影响，
@@ -818,7 +818,7 @@
           <section class="panel" aria-labelledby="pid2t">
             <div class="panel__hd">
               <span class="panel__no">02</span>
-              <h2 id="pid2t">将酷安签名临时改为以下内容</h2>
+              <h2 id="pid2t">酷安签名临时改成下面这串</h2>
               <span class="panel__tag">签名</span>
             </div>
             <p class="panel__note">用于证明所填 UID 归你所有。</p>

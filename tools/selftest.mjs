@@ -1671,10 +1671,13 @@ async function main() {
      而不是看这一段说明）。所以门槛统一成「需要酷安等级 Lv2 及以上」，旧写法整页不许残留。
      举报那半的「换一串签名」**留着**：那是用过即废的举报 nonce，必须能再生成。
      于是这条正反两侧都钉：身份段里没有「换一串」；整页也不再有不带「签名」二字的「换一串」，
-     而「换一串签名」那一处还在 —— 少任何一侧，都等于悄悄把一半的入口换了名。 */
+     而「换一串签名」那一处还在 —— 少任何一侧，都等于悄悄把一半的入口换了名。
+     标题在 2026-12 与 App 端对齐：App 的 module_upload_identity_commit_title 逐字就是这一句，
+     以前两边各写各的（网页「将酷安签名临时改为以下内容」/ App「酷安签名临时改成下面这串」）。 */
+  const commitTitle = "酷安签名临时改成下面这串";
   check(
-    "身份页文案与 App 端同一句话：标题「将酷安签名临时改为以下内容」、门槛「酷安账号需达到 Lv2 以上」，且这一段里不再有「换一串」",
-    identitySlice.includes("将酷安签名临时改为以下内容") &&
+    `身份页文案与 App 端同一句话：标题「${commitTitle}」、门槛「酷安账号需达到 Lv2 以上」，且这一段里不再有「换一串」`,
+    identitySlice.includes(commitTitle) &&
       identitySlice.includes("酷安账号需达到") &&
       identitySlice.includes("Lv2 以上") &&
       !identitySlice.includes("换一串") &&
@@ -1682,7 +1685,7 @@ async function main() {
       // 旧版举报页那颗按钮叫「换一串签名」，这一版叫「更换签名串」：名字换了，入口还在。
       formHtml.includes("更换签名串") &&
       !formHtml.includes("上传人酷安等级"),
-    `身份段：有标题=${identitySlice.includes("将酷安签名临时改为以下内容")}、有 Lv2 门槛=${identitySlice.includes("Lv2 以上")}、含「换一串」=${identitySlice.includes("换一串")}；整页残留的无「签名」二字「换一串」=${/换一串(?!签名)/.test(formHtml)}`
+    `身份段：有标题=${identitySlice.includes(commitTitle)}、有 Lv2 门槛=${identitySlice.includes("Lv2 以上")}、含「换一串」=${identitySlice.includes("换一串")}；整页残留的无「签名」二字「换一串」=${/换一串(?!签名)/.test(formHtml)}`
   );
   /* 冷却门控：同一指纹（uid + commit）连续失败 30s / 60s / 120s / 之后 300s 封顶，成功清零。
      三件事必须同时钉住，少一条这道门都是装饰品：

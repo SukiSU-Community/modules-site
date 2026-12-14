@@ -83,6 +83,15 @@ const CARD_REQUIRED_KEYS = ["id", "name", "version", "versionCode"];
 const REQUIRED_KEYS = [...CARD_REQUIRED_KEYS, ...SHARED_KEYS];
 
 /**
+ * 索引键：id 与 versionCode。服务端会拿包内 module.prop 逐字比对（`prop.id !== id` 直接退回），
+ * 所以这两格**一旦是从包里读出来的就锁上** —— 让用户改只会换一个抄完签名才出现的 400。
+ *
+ * 唯一的例外是「包读不出来」：浏览器解不开、或解析失败时，这两格必须留一条手填的出路，
+ * 否则一个本来能提交的包会变成死路。锁与不锁都由 [syncIdentityLock] 一处决定。
+ */
+const IDENTITY_KEYS = ["id", "versionCode"];
+
+/**
  * 预填时先归一的两格（作者主页）。来源与源码仓库沿用旧行为：原样抄进输入框 ——
  * 那两格本来就是用户自己粘的，抄原文更好对照；作者主页那两格抄的是**别人登记的值**，
  * 脏数据原样落进输入框会变成用户从没写过的一条红字，所以只抄能归一的形状。
@@ -407,6 +416,32 @@ function applyView(card) {
   // 切卡时这两句提示跟着这一枚的 ID 走：上一枚的仓库绑定 / 作者主页不能挂到下一枚头上
   paintRepoHint(card);
   paintAuthorHint(card);
+  // id / versionCode 的锁跟着这一枚的解析状态走：从包里读出来的锁上，读不出来的放开。
+  syncIdentityLock(card);
+}
+
+/**
+ * id / versionCode 的只读状态 + 那句解释。
+ *
+ * 判据只有「这一枚的包里到底有没有解析出 module.prop」一件事：有就锁（服务端会逐字核对，
+ * 改了必然被退回），没有就放开（那是唯一真的需要手填的场合）。
+ * 顺带把版本代号下面那句换掉：锁着的时候再说「每次更新加 1」等于教人去做一件做不到的事。
+ */
+function syncIdentityLock(card) {
+  const locked = Boolean(card && card.zip && card.zip.prop);
+  for (const key of IDENTITY_KEYS) {
+    const el = fieldEls[key];
+    if (!el) continue;
+    el.readOnly = locked;
+    const field = el.closest(".field");
+    if (field) field.classList.toggle("is-locked", locked);
+  }
+  const help = $("#vc-help");
+  if (help) {
+    help.textContent = locked
+      ? "取自包内 module.prop，服务端会与包内逐字核对，因此不可修改。"
+      : "整数，用于比较版本新旧；每次更新加 1。";
+  }
 }
 
 function renderTerm() {
@@ -1024,6 +1059,8 @@ async function intake(file) {
     state.zip.prop = prop;
     const { filled, kept } = applyProp(prop);
     commitView(); // 预填的结果写进了视图，而这一刻视图就是这一枚的：立刻归它，别等下一次切换
+    // 包里读出了 module.prop：id / versionCode 从这一刻起就是只读的（与包内逐字一致）。
+    syncIdentityLock(card);
     // module.prop 给出了 id：顺手把索引里登记过的来源 / 源码仓库 / 作者主页补进还空着的那几格
     inheritOrigin(card);
     paintRepoHint(card);
@@ -1059,7 +1096,11 @@ function applyProp(prop) {
     const value = prop[key];
     if (!value || !el) continue;
     const wasAuto = el.dataset.auto === "1";
-    if (el.value.trim() && !wasAuto) {
+    // 索引键（id / versionCode）不受「用户已经填过」保护：这两格现在是只读的，
+    // 值一旦与包不一致，服务端逐字比对必然退回 —— 让旧值留在屏幕上等于留一次必然失败的提交。
+    // 其余四项（名称 / 版本名 / 作者 / 描述）仍然尊重用户已写下的字。
+    const forced = IDENTITY_KEYS.includes(key);
+    if (!forced && el.value.trim() && !wasAuto) {
       kept++;
       continue;
     }
