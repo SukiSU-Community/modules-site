@@ -113,13 +113,12 @@ GH_PROXY_PREFIX: "https://gh-proxy.org/",
   // 问不到时页面明说「后端没自报这一条」，不拿一个猜出来的数顶上去。
   //
   // --- 管理器加源地址 ---------------------------------------------------------
-  // 说明页「怎么加源」用它生成一键加源链接；留空则只显示文字说明。
-  //   KernelSU 形如：kernelsu://mmrl?url=<INDEX_URL>
-  // 这里给 url 参数做了百分号编码（嵌套 URL 不编码，`//` 会被不少解析器吃掉）。
+  // 说明页「怎么加源」用它生成一键加源链接；留空则不显示该按钮。
+  // 值是 scheme + host + 空的 url 参数前缀，形如 `kernelsu://mmrl?url=`；
+  // 渲染时再把编码后的 INDEX_URL 拼在后面（订阅地址只认 INDEX_URL 一处来源）。
   // ⚠️ 这一条**没在真机的管理器上验过**：编码形式是按惯例写的，装了 KernelSU 的人点一下
   //    才知道加源对话框里拿到的是什么。没验过就当没验过，别照着它宣传「一键加源」。
-  SCHEME_ADD_SOURCE:
-    "kernelsu://mmrl?url=https%3A%2F%2Fcdn.jsdelivr.net%2Fgh%2FSukiSU-Community%2Fmodules-repo%40main%2Fjson%2Fmodules.json",
+  SCHEME_ADD_SOURCE: "kernelsu://mmrl?url=",
 
   // --- 站点名称（只影响标题、导航与页脚铭牌）--------------------------------
   // 中文名在上、英文名在下。中文是主名（更亮更大），英文只作副行。

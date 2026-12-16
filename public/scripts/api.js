@@ -57,6 +57,13 @@ export const CHECK_STATUS = {
 const NETWORK_HINT =
   "无法连接服务端：可能是网络异常，也可能是服务端暂时不可用。请稍后重试。";
 
+// 只读 GET / JSON 请求的统一超时：后台读取与互动请求分档，这里给 10 秒。
+// 上传走 XHR，单独在 submitContribution 里设超时。
+const READ_TIMEOUT_MS = 10000;
+
+// 上传整套包的超时：大包 + 后端多次 GitHub API 往返，留 180 秒；到点 abort，不让界面永久转圈。
+const SUBMIT_TIMEOUT_MS = 180000;
+
 /**
  * 单枚查重：`GET /check?id=&versionCode=&uid=` —— §17.6 明写「一字不改」，因为 App 在读它，
  * 而这个端点任何情况都回 HTTP 200、客户端只读 status。批量那一头见下面的 checkModulesBatch。
@@ -79,10 +86,11 @@ export async function checkModule(id, versionCode, uid) {
   if (who) qs.set("uid", who);
   let res;
   try {
-    res = await fetch(`${url("/check")}?${qs.toString()}`, {
-      method: "GET",
-      headers: { Accept: "application/json" },
-    });
+    res = await fetchWithTimeout(
+      `${url("/check")}?${qs.toString()}`,
+      { method: "GET", headers: { Accept: "application/json" } },
+      READ_TIMEOUT_MS
+    );
   } catch {
     throw new BackendError("network", NETWORK_HINT);
   }
@@ -181,6 +189,7 @@ export function submitContribution(batch, { onProgress } = {}) {
     const xhr = new XMLHttpRequest();
     xhr.open("POST", url("/submit"));
     xhr.responseType = "text";
+    xhr.timeout = SUBMIT_TIMEOUT_MS;
     // 进度按**这一整套**的字节数走（xhr.upload 给的就是整个请求体的进度），
     // 所以那根条现在说的是这一批，不再假装是一枚。
     xhr.upload.addEventListener("progress", (event) => {
@@ -215,6 +224,7 @@ export function submitContribution(batch, { onProgress } = {}) {
     });
     xhr.addEventListener("error", () => reject(new BackendError("network", NETWORK_HINT)));
   xhr.addEventListener("abort", () => reject(new BackendError("network", "上传已中断。")));
+  xhr.addEventListener("timeout", () => reject(new BackendError("network", "上传超时：服务端在限定时间内没有响应，请稍后重试。")));
     xhr.send(form);
   });
 }
@@ -225,6 +235,14 @@ export function submitContribution(batch, { onProgress } = {}) {
  * 带 `?` 的两格是作者主页（契约 §2）：选填，没值就不出现（理由见下面那段注释）。
  */
 export function buildManifest(modules) {
+  // versionCode 必须是非负整数：Number("")/非数字会得到 NaN，JSON 序列化成 null，
+  // 到后端才被拒。API 层先把形状兜住，错误归到「你填的包」这一档。
+  for (const m of modules) {
+    const vc = Number(m.versionCode);
+    if (!Number.isInteger(vc) || vc < 0) {
+      throw new BackendError("rejected", `模块 ${String(m.id || "?")} 的 versionCode 不是非负整数`);
+    }
+  }
   return JSON.stringify({
     version: "batch-v1",
     modules: modules.map((m) => ({
@@ -299,6 +317,10 @@ export const SUBMIT_ERROR_TEXT = {
   version_conflict: {
     owner: "you",
     text: "该模块的这个版本代号已被另一份包体占用（索引里的校验值与本次不同）：同一个版本号只能对应一份字节。本次未写入 GitHub，签名串也没有失效；请升一个版本代号后重新提交。",
+  },
+  submit_in_progress: {
+    owner: "you",
+    text: "同一模块的这个版本正在另一次提交中（服务端短锁用于防止并发重复投稿）。安装包与签名均无问题：请稍等片刻再重试；若多次出现，请把服务端原始提示反馈给站点。",
   },
   /* ── POST /report（举报入口，下架侧第一步）那九条 ──────────────────────────
      同一条规矩（§17.7）：后端加一个 code，这张表必须同轮加一条，否则页面只能拿一句通用
@@ -455,7 +477,7 @@ export async function fetchReportQueue() {
   if (!IS_API_CONFIGURED) return null;
   let json = null;
   try {
-    const res = await fetch(url("/reports"), { method: "GET", headers: { Accept: "application/json" } });
+    const res = await fetchWithTimeout(url("/reports"), { method: "GET", headers: { Accept: "application/json" } }, READ_TIMEOUT_MS);
     if (!res.ok) return null;
     json = await res.json();
   } catch {
@@ -498,11 +520,15 @@ export async function reportModule(body) {
   let res;
   let text = "";
   try {
-    res = await fetch(url("/report"), {
-      method: "POST",
-      headers: { "content-type": "application/json" },
-      body: JSON.stringify(body),
-    });
+    res = await fetchWithTimeout(
+      url("/report"),
+      {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify(body),
+      },
+      READ_TIMEOUT_MS
+    );
     text = await res.text();
   } catch {
     throw new BackendError("network", NETWORK_HINT);
@@ -556,11 +582,15 @@ export async function checkModulesBatch(modules) {
   };
   if (!payload.modules.length) return { statuses: new Map(), why: "", via: "single" };
   try {
-    const res = await fetch(url("/check"), {
-      method: "POST",
-      headers: { "Content-Type": "application/json", Accept: "application/json" },
-      body: JSON.stringify(payload),
-    });
+    const res = await fetchWithTimeout(
+      url("/check"),
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json", Accept: "application/json" },
+        body: JSON.stringify(payload),
+      },
+      READ_TIMEOUT_MS
+    );
     if (!res.ok) {
       // 404/405 最常见的原因是后端还没上这一条路 ⇒ 交回逐枚那条，不是「查不到」。
     return { statuses: new Map(), why: `批量查重返回 HTTP ${res.status}`, via: "single" };
@@ -796,9 +826,11 @@ export async function lookupCoolapkUser(uid) {
   if (!isCoolapkUid(uid)) return { status: "invalid" };
   let res;
   try {
-    res = await fetch(`${url(CONFIG.COOLAPK_USER_PATH)}?uid=${encodeURIComponent(uid)}`, {
-      headers: { Accept: "application/json" },
-    });
+    res = await fetchWithTimeout(
+      `${url(CONFIG.COOLAPK_USER_PATH)}?uid=${encodeURIComponent(uid)}`,
+      { headers: { Accept: "application/json" } },
+      READ_TIMEOUT_MS
+    );
   } catch {
     return { status: "unavailable" };
   }
@@ -1135,7 +1167,7 @@ export async function fetchServiceLimits() {
   if (!IS_API_CONFIGURED) return empty;
   let res;
   try {
-    res = await fetch(url("/"), { method: "GET", headers: { Accept: "application/json" } });
+    res = await fetchWithTimeout(url("/"), { method: "GET", headers: { Accept: "application/json" } }, READ_TIMEOUT_MS);
   } catch {
     return { ...empty, from: "unreachable" };
   }
@@ -1214,7 +1246,7 @@ const FRESH = { method: "GET", cache: "no-cache" };
   }
   let res;
   try {
-    res = await fetch(CONFIG.INDEX_URL, FRESH);
+    res = await fetchWithTimeout(CONFIG.INDEX_URL, FRESH, READ_TIMEOUT_MS);
   } catch {
     throw new BackendError(
       "network",
@@ -1477,6 +1509,16 @@ export function evidenceUrlFor(file) {
 }
 
 const evidenceCache = new Map();
+// 证据缓存上限：一份几十 KB，遍历大量处置卡片后不能只增不减。超限时淘汰最早插入的一条。
+const EVIDENCE_CACHE_MAX = 50;
+
+function evidenceCacheSet(key, value) {
+  evidenceCache.delete(key); // 命中后重写以刷新位置（Map 按插入序遍历）
+  evidenceCache.set(key, value);
+  if (evidenceCache.size > EVIDENCE_CACHE_MAX) {
+    evidenceCache.delete(evidenceCache.keys().next().value);
+  }
+}
 
 /**
  * 取一份固化证据。**只在真的要看的时候取**（点开某个人卡的那一层），
@@ -1492,12 +1534,12 @@ export async function fetchEvidence(file) {
   const url = evidenceUrlFor(f);
   if (!url) {
     const r = { ok: false, reason: "处置公示的地址还没确定，证据文件也就没有可推的目录。" };
-    evidenceCache.set(f, r);
+    evidenceCacheSet(f, r);
     return r;
   }
   let out;
   try {
-    const res = await fetch(url, FRESH);
+    const res = await fetchWithTimeout(url, FRESH, READ_TIMEOUT_MS);
     if (!res.ok) {
       out = { ok: false, reason: `取不到 ${f}（HTTP ${res.status}）。可能是那条处置的证据还没合进默认分支，或镜像端点还没有这一条路。`, url };
     } else {
@@ -1506,7 +1548,7 @@ export async function fetchEvidence(file) {
   } catch {
     out = { ok: false, reason: `取 ${f} 时请求没成功（网络或跨域）。`, url };
   }
-  evidenceCache.set(f, out);
+  evidenceCacheSet(f, out);
   return out;
 }
 
@@ -1520,7 +1562,7 @@ export async function fetchDispositions() {
   }
   let res;
   try {
-    res = await fetch(target, FRESH);
+    res = await fetchWithTimeout(target, FRESH, READ_TIMEOUT_MS);
   } catch {
     throw new BackendError(
       "network",

@@ -96,11 +96,25 @@ export async function buildProofStringV2(items, nonce) {
   return `${await proofPrefixV2(items)}-${nonce}`;
 }
 
+/**
+ * 取字母表里一个无偏置随机字符。256 不是 36 的整数倍（256 = 7×36 + 4），直接 `b % 36`
+ * 会让前 4 个字符概率略高；这里用拒绝采样：落在拒绝区 [36×7, 256) 的字节重新取。
+ * 理论上极小概率循环，WebCrypto 取值在实践中一轮即落区。
+ */
+function randomAlphabetChar() {
+  const limit = Math.floor(256 / ALPHABET.length) * ALPHABET.length;
+  const buf = new Uint8Array(1);
+  let x;
+  do {
+    crypto.getRandomValues(buf);
+    x = buf[0];
+  } while (x >= limit);
+  return ALPHABET[x % ALPHABET.length];
+}
+
 export function makeNonce() {
-  const bytes = new Uint8Array(6);
-  crypto.getRandomValues(bytes);
   let out = "";
-  for (const b of bytes) out += ALPHABET[b % ALPHABET.length];
+  for (let i = 0; i < 6; i++) out += randomAlphabetChar();
   return out;
 }
 

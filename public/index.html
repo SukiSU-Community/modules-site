@@ -105,26 +105,9 @@
     <link rel="modulepreload" href="./scripts/moduleprop.js" />
     <link rel="modulepreload" href="./scripts/proof.js" />
     <script type="module" src="./scripts/app.js"></script>
-    <!-- 模块库索引：app.js 一解析完就会拉它，提前按 fetch 语义预取，省掉一次「等脚本」的往返。
-         必须带 crossorigin，否则预取按 no-cors 发、与实际请求对不上，等于白预取。
-         本地已有 10 分钟内的缓存时不预取：预取不看 localStorage，硬写一个 link 会让复访也重下一遍，
-         把缓存省下的那次请求又还回去。缓存键与 TTL 与 app.js 的 INDEX_CACHE_KEY 保持一致。 -->
-    <script>
-      (function () {
-        try {
-          var raw = JSON.parse(localStorage.getItem("sukisu-index") || "null");
-          if (raw && Date.now() - (Number(raw.at) || 0) < 10 * 60 * 1000) return;
-        } catch (e) {
-          /* 读不到就当没有缓存，照常预取。 */
-        }
-        var link = document.createElement("link");
-        link.rel = "preload";
-        link.as = "fetch";
-        link.crossOrigin = "anonymous";
-        link.href = "https://sukisu-module-api.pages.dev/index.json";
-        document.head.appendChild(link);
-      })();
-    </script>
+    <!-- 模块库索引的预取由 app.js 在启动时按 CONFIG.INDEX_URL 发出（单一配置来源，避免这里
+         再抄一遍地址导致漂移）；本地 10 分钟内有缓存时不预取，判据与 app.js 的
+         INDEX_CACHE_KEY / INDEX_CACHE_TTL 保持一致。 -->
   </head>
   <body>
     <div class="grain" aria-hidden="true"></div>

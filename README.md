@@ -22,8 +22,8 @@
 | **反机器人校验** | `config.js` `TURNSTILE_SITEKEY` / `TURNSTILE_FIELD` | 留空 = 界面显示「待接入」说明，提交时只随表带一个空的 token 字段。填入 sitekey 后自动加载 Turnstile 脚本并渲染部件，token 用 `TURNSTILE_FIELD` 的字段名发出（后端字段名不同就只改这一行）。 |
 | **酷安 UID 字段名** | `config.js` `COOLAPK_UID_FIELD` | 投稿人身份发两个字段：`uploader` = 昵称（索引里公开显示），`coolapkUid` = 酷安 UID 数字。后端约定的名字不同就改这一行。 |
 | **酷安核实端点** | `config.js` `COOLAPK_USER_PATH` | 见下面第 2 节。路径留空 = 不核实，界面显示「未经核实」，**投稿口令也就生成不了** —— 口令是清单里硬拦的一条，于是「上传前确认」按钮一直按死：这条端点没接上之前投稿通道是不开放的（口令是这套流程的硬要求，不是可关的旁路）。核实这条**没有前端开关**：能在浏览器里改到的开关就能被绕过，判定在 Worker。**四种状态**：`verified`（真反查到昵称，口令到这一步才生成）/ `self_reported`（后端只回显，这次没核实）/ `not_found`（这一条拦住）/ `unavailable`（想核实但没核实成；这一条本身只提示，可口令同样不会生成，按钮也就不会亮）。前两种在界面上文案不同，不许混。 |
-| 一键加源 scheme | `config.js` `SCHEME_ADD_SOURCE` | 例 `kernelsu://mmrl?url=<编码后的 INDEX_URL>`，说明页会用它渲染加源按钮。⚠️ 这条**没在真机管理器上验过**（编码形式是按惯例写的），所以别照着它宣传「一键加源」。 |
-| **大小上限** | `config.js` `MAX_UPLOAD_BYTES` | **这里不是上限的定义处，只是问不到时的兜底值。** 真实上限由 Worker 通过 `GET ${API_BASE}/` 的 `maxBytes` 字段自报，页面启动时问一次（`api.js` 的 `fetchServiceLimits()`），问到就重画拖放区提示、投稿规格与说明页状态。以前在这里抄一份的结果是抄出 8MB、后端实际 2MB：用户按页面写的数字传到一半被 400 拒，而页面还写着允许 8MB。 |
+| 一键加源 scheme | `config.js` `SCHEME_ADD_SOURCE` | 值是 scheme 前缀，如 `kernelsu://mmrl?url=`；说明页渲染时把编码后的 `INDEX_URL` 拼在后面生成加源按钮。⚠️ 这条**没在真机管理器上验过**（编码形式是按惯例写的），所以别照着它宣传「一键加源」。 |
+| **大小上限** | 无前端配置项 | **前端不抄任何上限数字。** 真实上限由 Worker 通过 `GET ${API_BASE}/` 的 `maxBytes` / `maxTotalBytes` / `maxModules` 字段自报，页面启动时问一次（`api.js` 的 `fetchServiceLimits()`），问到就重画拖放区提示、投稿规格与说明页状态。以前在这里抄一份兜底值的结果是抄出 8MB、后端实际 2MB：用户按页面写的数字传到一半被 400 拒，而页面还写着允许 8MB。 |
 | 站名 | `config.js` `SITE_NAME` / `SITE_SUBTITLE` | 只影响标题、导航铭牌与 `<title>`。 |
 
 > 这张表以前还带 `config.js:22` 这样的行号，已经去掉：每改一次 config.js 就要重数一遍，

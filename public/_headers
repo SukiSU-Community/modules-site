@@ -12,6 +12,15 @@
 # JS / CSS 的文件名不带内容哈希，继续走 ETag 协商（304 只有 ~300 B，比缓存错版本便宜得多）。
 # HTML 不走 ETag —— Pages 对 .html 直出 `max-age=0, must-revalidate`，本来就不缓存。
 
+# 全站安全响应头。CSP 里 script-src 暂带 'unsafe-inline'：index.html 还有两枚首屏
+# 内联脚本（主题预绘、身份档预绘）尚未外置；把它们移成外部脚本后即可去掉该关键字。
+# connect-src / img-src 放开 https: 是因为后端地址、索引地址、头像主机均可配置。
+
+/*
+  Content-Security-Policy: default-src 'self'; object-src 'none'; script-src 'self' 'unsafe-inline' https://challenges.cloudflare.com; style-src 'self' 'unsafe-inline'; img-src 'self' https: data:; font-src 'self' data:; connect-src 'self' https:; frame-src https://challenges.cloudflare.com; base-uri 'self'; form-action 'self'
+  X-Frame-Options: DENY
+  Referrer-Policy: no-referrer
+
 /fonts/chakrapetch-600.woff2
   Cache-Control: public, max-age=31536000, immutable
 

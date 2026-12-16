@@ -17,7 +17,15 @@ const EOCD_SIG = 0x06054b50;
 const EOCD64_LOCATOR_SIG = 0x07064b50;
 const EOCD64_SIG = 0x06064b50;
 const CD_SIG = 0x02014b50;
+const LOCAL_SIG = 0x04034b50;
 const MAX_COMMENT = 65535;
+
+// 前端只解压根目录的 module.prop，正常只有几百字节。给解压后字节数一道上界，
+// 防一条高压缩比条目在浏览器端把内存撑爆；后端另有流内大小闸，这只是前端预填路径的兜底。
+const MAX_ENTRY_BYTES = 1024 * 1024;
+
+// 通用标志位 bit 11：条目名/注释是 UTF-8（ZIP 规范 4.4.4）。
+const FLAG_UTF8 = 0x0800;
 
 export function canInflateRaw() {
   return (
@@ -61,51 +69,150 @@ function readEocd(view) {
   return { total, cdOffset };
 }
 
-/** 列出所有条目：{ name, method, compSize, uncompSize, dataOffset } */
+/**
+ * 解析条目级 ZIP64 extra field（tag 0x0001）。
+ * 字段是否出现取决于中央目录里对应字段是不是哨兵值；顺序固定为
+ * 原始大小 → 压缩大小 → 本地头偏移 → 磁盘号。
+ */
+function parseZip64Extra(extra, { uncomp, comp, offset }) {
+  const out = {};
+  let p = 0;
+  while (p + 4 <= extra.length) {
+    const tag = extra.getUint16(p, true);
+    const size = extra.getUint16(p + 2, true);
+    p += 4;
+    if (tag === 0x0001) {
+      let q = p;
+      if (uncomp) {
+        out.uncompSize = Number(extra.getBigUint64(q, true));
+        q += 8;
+      }
+      if (comp) {
+        out.compSize = Number(extra.getBigUint64(q, true));
+        q += 8;
+      }
+      if (offset) {
+        out.localOffset = Number(extra.getBigUint64(q, true));
+        q += 8;
+      }
+      break;
+    }
+    p += size;
+  }
+  return out;
+}
+
+function decodeName(bytes, flags) {
+  if (flags & FLAG_UTF8) return new TextDecoder("utf-8").decode(bytes);
+  // 非 UTF-8 标志位的旧包常见为 GBK/GB2312；引擎不支持该编码时退回 UTF-8 兜底。
+  try {
+    return new TextDecoder("gbk").decode(bytes);
+  } catch {
+    return new TextDecoder("utf-8").decode(bytes);
+  }
+}
+
+/** 列出所有条目：{ name, method, crc, compSize, uncompSize, dataOffset, flags } */
 export function listEntries(arrayBuffer) {
   const view = new DataView(arrayBuffer);
   const { total, cdOffset } = readEocd(view);
-  const decoder = new TextDecoder("utf-8");
   const entries = [];
   let p = cdOffset;
 
   for (let i = 0; i < total; i++) {
-    if (p + 46 > view.byteLength) break;
-    if (view.getUint32(p, true) !== CD_SIG) break;
+    if (p + 46 > view.byteLength) {
+      throw new ZipError("truncated", "中央目录在文件尾部被截断，前端读不了，请重新打包后再上传");
+    }
+    if (view.getUint32(p, true) !== CD_SIG) {
+      throw new ZipError("corrupt", `中央目录第 ${i + 1} 条记录签名不符，包可能已损坏`);
+    }
 
+    const flags = view.getUint16(p + 8, true);
     const method = view.getUint16(p + 10, true);
-    // 中央目录里 crc 占 16..19，压缩后大小在 20、原始大小在 24（跟本地文件头差 2 字节）
-    const compSize = view.getUint32(p + 20, true);
-    const uncompSize = view.getUint32(p + 24, true);
+    const crc = view.getUint32(p + 16, true);
+    let compSize = view.getUint32(p + 20, true);
+    let uncompSize = view.getUint32(p + 24, true);
     const nameLen = view.getUint16(p + 28, true);
     const extraLen = view.getUint16(p + 30, true);
     const commentLen = view.getUint16(p + 32, true);
-    const localOffset = view.getUint32(p + 42, true);
-    const name = decoder.decode(new Uint8Array(arrayBuffer, p + 46, nameLen));
+    let localOffset = view.getUint32(p + 42, true);
+
+    // 条目级 ZIP64：哨兵值在 extra field 里取真实 64 位值。
+    const extra = new DataView(arrayBuffer, p + 46 + nameLen, extraLen);
+    const z64 = parseZip64Extra(extra, {
+      uncomp: uncompSize === 0xffffffff,
+      comp: compSize === 0xffffffff,
+      offset: localOffset === 0xffffffff,
+    });
+    if (z64.uncompSize !== undefined) uncompSize = z64.uncompSize;
+    if (z64.compSize !== undefined) compSize = z64.compSize;
+    if (z64.localOffset !== undefined) localOffset = z64.localOffset;
+
+    const name = decodeName(new Uint8Array(arrayBuffer, p + 46, nameLen), flags);
     const isDir = name.endsWith("/") || name.endsWith("\\");
 
     // 数据真正的位置由「本地文件头」决定，它的名字/扩展长度可以和中央目录不同。
     let dataOffset = -1;
     if (!isDir) {
+      if (localOffset < 0 || localOffset + 30 > view.byteLength) {
+        throw new ZipError("corrupt", `条目 ${name} 的本地文件头偏移损坏`);
+      }
       const sig = view.getUint32(localOffset, true);
-      if (sig !== 0x04034b50) throw new ZipError("corrupt", `条目 ${name} 的本地文件头损坏`);
+      if (sig !== LOCAL_SIG) throw new ZipError("corrupt", `条目 ${name} 的本地文件头损坏`);
       const lName = view.getUint16(localOffset + 26, true);
       const lExtra = view.getUint16(localOffset + 28, true);
       dataOffset = localOffset + 30 + lName + lExtra;
     }
 
-    entries.push({ name, method, compSize, uncompSize, dataOffset, isDir });
+    entries.push({ name, method, crc, compSize, uncompSize, dataOffset, flags, isDir });
     p += 46 + nameLen + extraLen + commentLen;
   }
   return entries;
 }
 
+// ── CRC32（与 ZIP 中央目录里存的校验值比对用）─────────────────────────────────────
+const CRC_TABLE = (() => {
+  const table = new Uint32Array(256);
+  for (let n = 0; n < 256; n++) {
+    let c = n;
+    for (let k = 0; k < 8; k++) c = c & 1 ? 0xedb88320 ^ (c >>> 1) : c >>> 1;
+    table[n] = c;
+  }
+  return table;
+})();
+
+function crc32(bytes) {
+  let c = ~0;
+  for (let i = 0; i < bytes.length; i++) c = CRC_TABLE[(c ^ bytes[i]) & 0xff] ^ (c >>> 8);
+  return (c ^ ~0) >>> 0;
+}
+
+/** 按条目自己的标志位解码文本（module.prop 内容同理）。 */
+export function decodeEntryText(entry, bytes) {
+  if (entry.flags & FLAG_UTF8) return new TextDecoder("utf-8").decode(bytes);
+  try {
+    return new TextDecoder("gbk").decode(bytes);
+  } catch {
+    return new TextDecoder("utf-8").decode(bytes);
+  }
+}
+
 /** 取出一个条目的字节；method 8 走原生 raw-deflate 解压。 */
 export async function readEntry(arrayBuffer, entry) {
   if (entry.isDir) return new Uint8Array(0);
+  if (entry.dataOffset < 0 || entry.dataOffset + entry.compSize > arrayBuffer.byteLength) {
+    throw new ZipError("corrupt", `条目 ${entry.name} 的数据区间越界`);
+  }
   const bytes = new Uint8Array(arrayBuffer, entry.dataOffset, entry.compSize);
 
-  if (entry.method === 0) return bytes; // stored，没压缩，直接给
+  if (entry.method === 0) {
+    // stored：未压缩，先过一道解压后大小上界。
+    if (bytes.byteLength > MAX_ENTRY_BYTES) {
+      throw new ZipError("entry-too-large", `条目 ${entry.name} 超过前端预填大小上限`);
+    }
+    verifyCrc(entry, bytes);
+    return bytes;
+  }
   if (entry.method !== 8) {
     throw new ZipError(
       "unsupported-method",
@@ -116,11 +223,51 @@ export async function readEntry(arrayBuffer, entry) {
     throw new ZipError("no-inflate", "这个浏览器不支持 zip 解压，请手动填写模块信息");
   }
 
-  // 注意传视图本身而不是 bytes.buffer：后者是整个 zip 的 ArrayBuffer。
+  // 流式解压并累计字节数：超过上界即中止，不让整段炸弹先落进内存。
   const stream = new Blob([bytes])
     .stream()
     .pipeThrough(new DecompressionStream("deflate-raw"));
-  return new Uint8Array(await new Response(stream).arrayBuffer());
+  const reader = stream.getReader();
+  const chunks = [];
+  let total = 0;
+  try {
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      total += value.byteLength;
+      if (total > MAX_ENTRY_BYTES) {
+        await reader.cancel();
+        throw new ZipError("entry-too-large", `条目 ${entry.name} 解压后超过前端预填大小上限`);
+      }
+      chunks.push(value);
+    }
+  } catch (err) {
+    if (err instanceof ZipError) throw err;
+    throw new ZipError("corrupt", `条目 ${entry.name} 解压失败，包可能已损坏`);
+  }
+
+  const out = concatChunks(chunks);
+  verifyCrc(entry, out);
+  return out;
+}
+
+function concatChunks(chunks) {
+  if (chunks.length === 1) return chunks[0];
+  const total = chunks.reduce((n, c) => n + c.byteLength, 0);
+  const out = new Uint8Array(total);
+  let p = 0;
+  for (const c of chunks) {
+    out.set(c, p);
+    p += c.byteLength;
+  }
+  return out;
+}
+
+function verifyCrc(entry, bytes) {
+  // CRC 为 0 视为包内未提供校验值（部分打包工具留空），不做强比对；正常包都带 CRC。
+  if (entry.crc !== 0 && crc32(bytes) !== entry.crc) {
+    throw new ZipError("crc", `条目 ${entry.name} 校验值不符，包可能已损坏`);
+  }
 }
 
 /**

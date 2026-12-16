@@ -44,7 +44,7 @@ import {
   checkSession,
   revokeSession,
 } from "./api.js";
-import { canInflateRaw, listEntries, readEntry, inspectEntries } from "./zipread.js";
+import { canInflateRaw, listEntries, readEntry, inspectEntries, decodeEntryText } from "./zipread.js";
 import { parseModuleProp } from "./moduleprop.js";
 import {
   buildProofString,
@@ -221,6 +221,17 @@ function safeUrl(href) {
   } catch {
     return "";
   }
+}
+
+/**
+ * 自定义 scheme 加源链接的窄白名单出口：safeUrl 只放行 http/https，这里单独给
+ * `kernelsu://` 一类管理器 scheme 开一条缝。前缀必须是 `kernelsu://<主机>?url=` 形状，
+ * 订阅地址本身再按 http/https 校验；任一不满足就返回空串，不画按钮。
+ */
+function safeSchemeAddSource(base, indexUrl) {
+  if (typeof base !== "string" || !/^kernelsu:\/\/[^/?#]+\/?\?url=$/.test(base)) return "";
+  if (!/^https?:\/\//.test(indexUrl)) return "";
+  return base + encodeURIComponent(indexUrl);
 }
 
 /**
@@ -1055,7 +1066,7 @@ async function intake(file) {
     // 「旧包的 id + 新包的整包哈希」这一串真算出来、画上屏幕、装进载荷。id 是签名的三个来源之一，
     // 来源换掉的那一刻这一串就得死，不能等下一回重画。
     if (state.file !== file) return;
-    const prop = parseModuleProp(new TextDecoder("utf-8").decode(bytes));
+    const prop = parseModuleProp(decodeEntryText(inspect.rootEntry, bytes));
     state.zip.prop = prop;
     const { filled, kept } = applyProp(prop);
     commitView(); // 预填的结果写进了视图，而这一刻视图就是这一枚的：立刻归它，别等下一次切换
@@ -3284,6 +3295,10 @@ function bindMine() {
  * 前 24 位）。secret 一丢，commit 就变成另一串，用户得到酷安再改一次签名 —— 而我们承诺的是
  * 「验过之后 90 天内不用再碰签名」。存储只在这一台浏览器里，别处没有副本。
  * （清站点数据、换设备、换浏览器仍会换一串：那是本机凭据的边界，这一屏补不了，也不该假装能补。）
+ *
+ * 口径说明：worker 侧 proof.ts 注释里「不落任何存储」指的是**服务端不把 secret 落库**；
+ * 前端把 v2 长效 secret 留在本机 localStorage 是有意设计（否则 90 天免改签名不成立），
+ * 两边说的不是一层。若改这边的持久化策略，需同步改 proof.ts 那段注释。
  */
 const IDENTITY_SECRET_KEY = "sukisu.identity.secret";
 
@@ -4547,13 +4562,28 @@ function renderIndex() {
   }
 
   if (state.indexError) {
-    list.textContent = "";
-    $("#index-readout").textContent = "无法读取模块库";
+    const stale = Boolean(state.index);
+    if (!stale) {
+      list.textContent = "";
+      $("#index-readout").textContent = "无法读取模块库";
+      $("#index-readout").classList.add("bad");
+      shell.hidden = false;
+      shell.textContent = "";
+      shell.append(node("div", "empty__t", "模块库加载失败"));
+      shell.append(node("p", null, state.indexError));
+      const retry = node("button", "btn btn--ghost btn--sm", "重试");
+      retry.type = "button";
+      retry.addEventListener("click", loadIndex);
+      shell.append(retry);
+      return;
+    }
+    // 回源失败但本地还有旧缓存：保留旧列表，明确标注「缓存数据，可能不是最新」，
+    // 不把过期索引当成当前实况展示。
+    $("#index-readout").textContent = "无法刷新模块库 · 展示本地缓存，可能不是最新";
     $("#index-readout").classList.add("bad");
     shell.hidden = false;
     shell.textContent = "";
-    shell.append(node("div", "empty__t", "模块库加载失败"));
-    shell.append(node("p", null, state.indexError));
+    shell.append(node("p", null, `${state.indexError}（以下为本地缓存数据，可能不是最新）`));
     const retry = node("button", "btn btn--ghost btn--sm", "重试");
     retry.type = "button";
     retry.addEventListener("click", loadIndex);
@@ -5698,6 +5728,26 @@ function writeIndexCache(data) {
   }
 }
 
+/**
+ * 启动时按配置地址预取索引。地址只认 CONFIG.INDEX_URL 这一处来源（不再在 HTML 里抄第二份）；
+ * 本地 10 分钟内有缓存就不预取，判据与 loadIndex 读缓存同一套 TTL。
+ */
+function preloadIndex() {
+  if (!IS_INDEX_CONFIGURED) return;
+  try {
+    const raw = JSON.parse(localStorage.getItem(INDEX_CACHE_KEY) || "null");
+    if (raw && Date.now() - (Number(raw.at) || 0) < INDEX_CACHE_TTL) return;
+  } catch (e) {
+    /* 读不到缓存照常预取。 */
+  }
+  const link = document.createElement("link");
+  link.rel = "preload";
+  link.as = "fetch";
+  link.crossOrigin = "anonymous";
+  link.href = CONFIG.INDEX_URL;
+  document.head.appendChild(link);
+}
+
 async function loadIndex() {
   if (indexLoad) return indexLoad;
   const cached = state.index ? null : readIndexCache();
@@ -6619,7 +6669,7 @@ function sealBlock(ref, ev, url) {
   }
   if (ref.pr) {
     const b = node("a", "es__link", `来自第 #${ref.pr}`);
-    b.href = ev && ev.pr && ev.pr.url ? ev.pr.url : `https://github.com/SukiSU-Community/modules-repo/pull/${ref.pr}`;
+    b.href = safeUrl(ev && ev.pr && ev.pr.url) || `https://github.com/SukiSU-Community/modules-repo/pull/${ref.pr}`;
     b.target = "_blank";
     b.rel = "noopener noreferrer";
     links.append(b);
@@ -6628,11 +6678,14 @@ function sealBlock(ref, ev, url) {
     links.append(node("span", "es__sha", `pending 落在提交 ${String(ev.pending.commitSha).slice(0, 9)}`));
   }
   if (ev && ev.report && ev.report.commentUrl) {
-    const c = node("a", "es__link", "审核评论");
-    c.href = ev.report.commentUrl;
-    c.target = "_blank";
-    c.rel = "noopener noreferrer";
-    links.append(c);
+    const commentUrl = safeUrl(ev.report.commentUrl);
+    if (commentUrl) {
+      const c = node("a", "es__link", "审核评论");
+      c.href = commentUrl;
+      c.target = "_blank";
+      c.rel = "noopener noreferrer";
+      links.append(c);
+    }
   }
   box.append(links);
   if (ev && ev.integrity && ev.integrity.note) box.append(node("p", "es__note", ev.integrity.note));
@@ -7165,6 +7218,15 @@ function renderAbout() {
     });
     row.append(copy, tip);
     add.append(row);
+
+    // 一键加源（实验，未真机验证）：scheme 前缀来自 config，订阅地址由 INDEX_URL 现拼。
+    const schemeHref = safeSchemeAddSource(String(CONFIG.SCHEME_ADD_SOURCE || ""), CONFIG.INDEX_URL);
+    if (schemeHref) {
+      const schemeLink = node("a", "btn btn--ghost btn--sm", "在管理器中一键添加（实验功能）");
+      schemeLink.href = schemeHref;
+      schemeLink.title = "未在真机管理器上验证，点击后请确认加源对话框拿到的地址正确";
+      add.append(schemeLink);
+    }
   } else {
     add.append(
       node(
@@ -7294,6 +7356,7 @@ function init() {
   renderQueue(); // 一开始是空队列：整条收起，上传页与今天一模一样
   // 先把「还不知道」那一档画出来（表单藏起、露出一行字），免得身份区先闪一下再消失。
   paintAuth();
+  preloadIndex();
   // 会话刷新是异步的，不 await：本地那串令牌有没有效，不该拦住首屏。
   refreshSession();
   renderAbout();

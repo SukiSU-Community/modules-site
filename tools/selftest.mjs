@@ -199,7 +199,7 @@ function makeZip(files, { comment = "" } = {}) {
     const raw = Buffer.from(file.content, "utf8");
     const stored = file.stored === true;
     const comp = stored ? raw : zlib.deflateRawSync(raw);
-    const sum = crc32(raw);
+    const sum = file.crcOverride ?? crc32(raw);
 
     const local = Buffer.alloc(30);
     local.writeUInt32LE(0x04034b50, 0);
@@ -307,6 +307,23 @@ async function main() {
   const storedLook = inspectEntries(listEntries(storedBuf));
   const storedText = new TextDecoder().decode(await readEntry(storedBuf, storedLook.rootEntry));
   check("stored 条目原样读出", storedText === PROP);
+
+  console.log("\n[3b] CRC32 不符的条目必须在解压后被拦下");
+  const badCrcBuf = toArrayBuffer(
+    makeZip([{ name: "module.prop", content: PROP, crcOverride: 1 }])
+  );
+  let crcThrew = null;
+  try {
+    const badLook = inspectEntries(listEntries(badCrcBuf));
+    await readEntry(badCrcBuf, badLook.rootEntry);
+  } catch (err) {
+    crcThrew = err;
+  }
+  check(
+    "CRC 不符抛 ZipError/crc，而不是把损坏文本交给表单",
+    crcThrew instanceof ZipError && crcThrew.code === "crc",
+    String(crcThrew && crcThrew.code)
+  );
 
   console.log("\n[4] 带尾部注释的 zip（EOCD 要往回扫）");
   const cmtBuf = toArrayBuffer(makeZip([{ name: "module.prop", content: PROP }], { comment: "made by 7-Zip, plus a comment" }));
@@ -780,8 +797,8 @@ async function main() {
   check(
     "索引与公示两处读取都带 cache: no-cache（不吃那七天的本地缓存）",
     /const FRESH = \{ method: "GET", cache: "no-cache" \};/.test(apiSrc) &&
-      /fetch\(CONFIG\.INDEX_URL, FRESH\)/.test(apiSrc) &&
-      /fetch\(target, FRESH\)/.test(apiSrc)
+      /fetchWithTimeout\(CONFIG\.INDEX_URL, FRESH/.test(apiSrc) &&
+      /fetchWithTimeout\(target, FRESH/.test(apiSrc)
   );
   check("浏览页搜不到时会去查公示，命中就说明是被处置了", /ledgerHitFor\(q\)/.test(appSrc) && /该模块并非未被上传，而是已被下架或拒收/.test(appSrc));
 
@@ -938,7 +955,7 @@ async function main() {
   );
   check(
     "举报只 POST /report，失败一律过那张码表；「不成立」留在 200 里当结论而不是当请求失败",
-    /fetch\(url\("\/report"\)/.test(apiSrc) &&
+    /fetchWithTimeout\(\s*url\("\/report"\)/.test(apiSrc) &&
       /if \(!res\.ok\) throw backendFailure\(res\.status, json, text\);/.test(apiSrc) &&
       !/established === false[\s\S]{0,120}throw new BackendError/.test(apiSrc),
     "把「没有成立」做成 4xx 会让人以为没提交成功，而它其实是这条路上最常见、也最该被如实展示的那一条结论"
@@ -1284,6 +1301,19 @@ async function main() {
     "makeNonce 产出合法形状且不是定值",
     [...nonceSamples].every((n) => /^[a-z0-9]{6}$/.test(n)) && nonceSamples.size > 150,
     `${nonceSamples.size}/200 个不同，首个 ${[...nonceSamples][0]}`
+  );
+  // 拒绝采样后字符集仍必须是 36 个小写字母数字，长度恒 6；多采一些字符，杜绝跑出表外字符。
+  const nonceChars = new Set();
+  let nonceShapeOk = true;
+  for (let i = 0; i < 2000; i++) {
+    const n = makeNonce();
+    if (!/^[a-z0-9]{6}$/.test(n)) nonceShapeOk = false;
+    for (const ch of n) nonceChars.add(ch);
+  }
+  check(
+    "makeNonce 拒绝采样后字符仍全部落在 [a-z0-9]、长度恒 6，不跑出字符表",
+    nonceShapeOk && [...nonceChars].every((ch) => /^[a-z0-9]$/.test(ch)) && nonceChars.size > 20,
+    `字符表大小=${nonceChars.size} 形状合法=${nonceShapeOk}`
   );
 
   /* ---------------------------------------------- 身份承诺：签名的只有哈希，没有原像（§1.1 / §2）
@@ -2348,7 +2378,7 @@ async function main() {
   check(
     "三个上限都只从 GET / 取（maxBytes / maxTotalBytes / maxModules），config.js 里一个数字都不留",
     /export async function fetchServiceLimits\(\)/.test(apiSrc) &&
-      /fetch\(url\("\/"\), \{ method: "GET"/.test(apiSrc) &&
+      /fetchWithTimeout\(url\("\/"\), \{ method: "GET"/.test(apiSrc) &&
       /maxBytes: pick\("maxBytes"\)/.test(apiSrc) &&
       /maxTotalBytes: pick\("maxTotalBytes"\)/.test(apiSrc) &&
       /maxModules: pick\("maxModules"\)/.test(apiSrc) &&
@@ -2549,20 +2579,24 @@ async function main() {
     check("后端自己校验来源主机名", /coolapk\.com\.evil\.tld|endsWith\(["']\.coolapk\.com["']\)/.test(worker));
     // ⑤-a：包内 module.prop 与表单的一致性只能在提交阶段判（索引的键取自表单，安装器读的是包内文件）。
     // 前端故意不重复这条规则，所以这里必须钉住「后端真的在判」，否则两边就都没人了。
+    // 判据对应两条路径：单枚 `zipReadRootFile(zipBytes, size, 'module.prop')`；批量
+    // `zipReadRootFile(bytes, len, 'module.prop')`。id 与 versionCode 各有一道比较。
     check(
       "后端在提交阶段核对包内 module.prop 的 id 与 versionCode（⑤-a）",
-      /zipReadRootFile\(zipBytes, size, ['"]module\.prop['"]\)/.test(worker) &&
+      /zipReadRootFile\([^,]+,\s*[^,]+,\s*['"]module\.prop['"]\)/.test(worker) &&
         /prop\.id !== id/.test(worker) &&
-        /prop\.versionCode && Number\(prop\.versionCode\) !== versionCode/.test(worker),
+        /parseVersionCode\(prop\.versionCode\)/.test(worker) &&
+        /propVcParsed\.value !== versionCode/.test(worker),
     );
     // ⑤-e：下架 / 拉黑的 intake 那道。前端不判公示（公示在索引仓库，前端也不该有第二份判据），
     // 所以这里钉两件事：后端真的在判，以及它的失效方向必须是**放行** ——
     // 取不到公示就拒投稿，等于 raw 抖一下所有人都投不了稿。
     check(
       "后端在提交阶段核对处置公示（⑤-e），且取不到公示时放行而不是挡",
-      /loadDispositions\(env, deps\)/.test(worker) &&
-        /matchAny\(ledger, \{ id, versionCode, sha256, coolapkUid \}\)/.test(worker) &&
-        /if \(!res\.ok\) return null;/.test(worker),
+      /loadDispositions\(env,\s*deps\)/.test(worker) &&
+        /matchAny\(ledger, \{[^}]*coolapkUid/.test(worker) &&
+        /if \(ledger\)/.test(worker) &&
+        /if \(!res\.ok\)[\s\S]{0,400}return null/.test(worker),
     );
     // INDEX_URL 现在指着后端的镜像端点。这条钉的是「那个端点真的在，而且头是短的」——
     // 它一旦被删掉或把 max-age 抄回别人 CDN 的七天，浏览页与公示页就会静默吃到过期索引。
@@ -3210,7 +3244,7 @@ async function main() {
     }
     check(
       "队列只打 GET /reports：路径由 url() 拼，不抄第二本 API_BASE",
-      /fetch\(url\("\/reports"\), \{ method: "GET"/.test(apiSrc),
+      /fetchWithTimeout\(url\("\/reports"\), \{ method: "GET"/.test(apiSrc),
       apiSrc.split("\n").filter((l) => l.includes('"/reports"')).join(" ⏎ ")
     );
     const paintBody = (/function paintReportQueue\(\) \{([\s\S]*?)\n\}/.exec(appSrc) || [, ""])[1];
