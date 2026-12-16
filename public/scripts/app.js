@@ -3089,10 +3089,12 @@ function bindManagerDownload() {
 }
 
 /* —— 窄屏溢出折叠 ——
-   顶栏是一条不许换行的横线（390px 上尤其紧）。导航项摊不开时，
-   把末尾放不下的几项收进「⋯」按钮，点开是一个浮层菜单，列出被收起的项。
-   桌面宽屏放得下就什么都不动，按钮保持 hidden —— 不是靠写死断点一刀切，
-   而是按当时的实际宽度量出来的。 */
+   只在手机档（≤760px，顶栏被锁成不许换行的一条横线）才折叠：
+   导航项摊不开时把末尾放不下的几项收进「⋯」按钮，点开是浮层菜单。
+   桌面档（>760px）宽度够用，一律全部平铺、绝不出现三个点；窗口再窄也交给
+   顶栏既有的 flex-wrap 换行行为。折叠与否按当时的实际宽度量出来，不写死断点。 */
+
+const NAV_COLLAPSE_MQ = "(max-width: 760px)";
 
 function closeNavMenu() {
   const menu = $("#nav-menu");
@@ -3165,8 +3167,17 @@ function layoutNav() {
   if (!nav || !more || !menu) return;
   const links = $$(".nav > a");
   if (!links.length) return;
-  const wrap = nav.closest(".nav-wrap");
   closeNavMenu();
+  // 桌面档不折叠：全部平铺，按钮收起（桌面顶栏宽度足够，也不该出现三个点）。
+  if (!window.matchMedia(NAV_COLLAPSE_MQ).matches) {
+    links.forEach((a) => {
+      a.hidden = false;
+    });
+    more.hidden = true;
+    renderNavMenu([]);
+    return;
+  }
+  const wrap = nav.closest(".nav-wrap");
   // 先把所有项摊开、按钮收起，并临时放开 .nav-wrap 的收缩：
   // 此时 flex 把导航压到的宽度，就是顶栏（扣掉品牌、主题开关、登录胶囊）留给导航的预算。
   if (wrap) wrap.classList.add("is-measuring");
@@ -3243,6 +3254,10 @@ function bindNavOverflow() {
     });
   };
   window.addEventListener("resize", queue);
+  // 跨过 760px 这条档位线（手机 ↔ 桌面）也要立刻重排：桌面不能残留三个点。
+  const collapseMq = window.matchMedia(NAV_COLLAPSE_MQ);
+  if (collapseMq.addEventListener) collapseMq.addEventListener("change", queue);
+  else if (collapseMq.addListener) collapseMq.addListener(queue); // 老 WebView 兜底
   if (document.fonts && document.fonts.ready) document.fonts.ready.then(queue);
   if (typeof ResizeObserver !== "undefined") {
     const header = document.querySelector(".bezel__in");

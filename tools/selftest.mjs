@@ -1111,6 +1111,12 @@ async function main() {
       /function syncManagerLinks\(\)/.test(appSrc)
   );
   check(
+    "「⋯」只在手机档（≤760px）折叠，桌面档一律平铺、不出三个点，跨档位线立即重排",
+    /const NAV_COLLAPSE_MQ = "\(max-width: 760px\)";/.test(appSrc) &&
+      /if \(!window\.matchMedia\(NAV_COLLAPSE_MQ\)\.matches\)/.test(appSrc) &&
+      /collapseMq\.addEventListener\("change", queue\)/.test(appSrc)
+  );
+  check(
     "⋯ 浮层展开后按视口夹取，不伸出屏幕左边；导航常态 flex:none 不压 ⋯，拥挤时由昵称胶囊收缩让位",
     /function clampNavMenuToViewport\(\)/.test(appSrc) &&
       /if \(rect\.left < margin\) dx = margin - rect\.left;/.test(appSrc) &&
