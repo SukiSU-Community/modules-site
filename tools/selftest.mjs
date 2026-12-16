@@ -1075,6 +1075,42 @@ async function main() {
     /\.bezel__in\s*\{[^}]*flex-wrap: nowrap/.test(panelCss)
   );
   check(
+    "顶栏导航五项按定好的顺序排：上传模块 → 模块库 → 举报与处置 → 管理器下载 → 说明",
+    (() => {
+      const nav = (formHtml.match(/<nav class="nav" id="nav"[\s\S]*?<\/nav>/) || [""])[0];
+      const labels = [...nav.matchAll(/<a\b[^>]*>([^<]+)<\/a>/g)].map((m) => m[1].trim());
+      return labels.join("→") === "上传模块→模块库→举报与处置→管理器下载→说明";
+    })()
+  );
+  check(
+    "管理器下载指向本仓库最新 Release：HTML 兜底链接 + config 的仓库与 Release 页都在",
+    /<a href="https:\/\/github\.com\/yufeng-liang\/TsukiSU\/releases\/latest" data-manager-download>管理器下载<\/a>/.test(formHtml) &&
+      CONFIG.MANAGER_REPO === "yufeng-liang/TsukiSU" &&
+      CONFIG.MANAGER_RELEASE_PAGE === "https://github.com/yufeng-liang/TsukiSU/releases/latest"
+  );
+  check(
+    "导航溢出收进「⋯」：按钮带 aria-haspopup/aria-controls、默认 hidden，菜单是浮层容器",
+    /<button class="nav__more" id="nav-more"[^>]*aria-haspopup="menu"[^>]*aria-expanded="false"[^>]*aria-controls="nav-menu"[^>]*hidden>/.test(formHtml) &&
+      /<div class="nav__menu" id="nav-menu" role="menu"[^>]*hidden><\/div>/.test(formHtml) &&
+      /\.nav__menu\s*\{[^}]*position: absolute/.test(panelCss) &&
+      /\.nav__more\[hidden\][^{]*\{[^}]*display: none/.test(panelCss)
+  );
+  check(
+    "折叠按实测宽度贪心收尾项（不写死断点），被收起的项克隆进浮层并同步当前页高亮",
+    /function layoutNav\(\)/.test(appSrc) &&
+      /const budget = nav\.getBoundingClientRect\(\)\.width;/.test(appSrc) &&
+      /renderNavMenu\(links\.slice\(k\)\)/.test(appSrc) &&
+      /\$\$\("\.nav > a, #nav-menu a"\)/.test(appSrc) &&
+      /if \(src\.hasAttribute\("aria-current"\)\) item\.setAttribute\("aria-current"/.test(appSrc)
+  );
+  check(
+    "管理器下载先问 releases/latest 找 .apk 资产，失败退回 Release 页（不伪造直链）",
+    /api\.github\.com\/repos\/\$\{repo\}\/releases\/latest/.test(appSrc) &&
+      /\/\\\.apk\$\/i\.test\(a\.name\)/.test(appSrc) &&
+      /raw \? mirrorDownloadUrl\(raw\) : managerReleaseFallback\(\)/.test(appSrc) &&
+      /function syncManagerLinks\(\)/.test(appSrc)
+  );
+  check(
     "标语字号只由 clamp 决定，没有任何媒体查询再用固定 px 把它压回去",
     // 34 是这一版的下限（设计稿从 36 收到 34）；媒体查询那一档也必须自己写 clamp，不许换回 px。
     /h1 \{[^}]*font-size: clamp\((3[4-9]|[4-9][0-9])px/.test(panelCss) &&

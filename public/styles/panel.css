@@ -390,6 +390,96 @@ code {
   outline-offset: -2px;
 }
 
+/* —— 导航放不下时收进「⋯」浮层菜单 ——
+   包一层 .nav-wrap 只为给浮层菜单一个定位锚点：.nav 自己是横向滚动容器（无 JS 兜底），
+   absolute 的浮层挂在它里面会被滚动裁掉。按钮与菜单项都默认 hidden，
+   只有 JS 实测放不下（layoutNav）时才露出，所以桌面宽屏观感与以前一模一样。 */
+.nav-wrap {
+  position: relative;
+  display: flex;
+  min-width: 0;
+}
+.nav a[hidden],
+.nav__more[hidden],
+.nav__menu[hidden],
+.nav__menu:empty {
+  display: none !important;
+}
+.nav__more {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 7px 9px;
+  border: 1px solid transparent;
+  border-radius: var(--r);
+  background: transparent;
+  color: var(--ink-2);
+  cursor: pointer;
+  transition: color 0.16s var(--ease), border-color 0.16s var(--ease),
+    background 0.16s var(--ease);
+}
+.nav__more svg {
+  display: block;
+  width: 18px;
+  height: 18px;
+}
+.nav__more:hover,
+.nav__more[aria-expanded="true"] {
+  color: var(--ink);
+  border-color: var(--amber-line);
+  background: var(--amber-wash);
+}
+.nav__more:focus-visible {
+  outline: 2px solid var(--amber);
+  outline-offset: -2px;
+}
+/* 浮层：贴着导航右下角弹出，配色与 .who__menu 同一套。 */
+.nav__menu {
+  position: absolute;
+  top: calc(100% + 8px);
+  right: 0;
+  z-index: 60;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  width: min(220px, calc(100vw - 24px));
+  padding: 8px;
+  border: 1px solid var(--line-2);
+  border-radius: var(--r);
+  background: var(--panel);
+  box-shadow: 0 20px 44px var(--shadow);
+}
+.nav__menu-item {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 40px;
+  padding: 9px 10px;
+  border: 1px solid transparent;
+  border-radius: var(--r);
+  color: var(--ink-2);
+  font: 600 13px/1.2 var(--sans);
+  text-decoration: none;
+  white-space: nowrap;
+  transition: color 0.16s var(--ease), border-color 0.16s var(--ease),
+    background 0.16s var(--ease);
+}
+.nav__menu-item:hover {
+  color: var(--ink);
+  border-color: var(--line-2);
+  background: var(--btn-hover);
+}
+.nav__menu-item:focus-visible {
+  outline: 2px solid var(--amber);
+  outline-offset: 1px;
+}
+.nav__menu-item[aria-current="page"] {
+  color: var(--amber);
+  border-color: var(--amber-line);
+  background: var(--amber-wash);
+}
+
 /* 日/夜切换：太阳与月亮两枚图标拼成的分段开关，琥珀色圆底是滑块，
    切主题时滑到另一枚下面去。整颗是一个按钮，点哪半边都切 ——
    与 aria-label 说的是同一件事，不做两段各自可点。 */
@@ -2890,6 +2980,9 @@ mark {
   .nav a::before {
     inset: 0;
   }
+  .nav__more {
+    padding: 9px 7px;
+  }
   /* 手机档只留当前主题那一枚图标：两枚并排要 60px，会把 390px 顶栏挤断行。
      另一枚直接 display:none；可读名字仍由 .theme__txt 与 aria-label 提供。
      只剩一枚时滑块就停在它正下方，不跟着 translate 走。 */
@@ -3536,6 +3629,10 @@ mark {
     min-height: 44px;
   }
   .nav a {
+    min-height: 44px;
+  }
+  .nav__more,
+  .nav__menu-item {
     min-height: 44px;
   }
   /* 主题开关桌面档 34×34、手机档 34×34（单枚 24 + 4 边 + 1 边线），

@@ -145,12 +145,21 @@
           <!-- 英文另起一行，两端分别贴住 logo 左边和中文名右边（对齐规则见 .plate__lat）。 -->
           <span class="plate__lat" id="brand-lat"><span data-w>COOL</span><span data-w>MODULE</span></span>
         </div>
-        <nav class="nav" aria-label="站点导航">
-          <a href="#/submit">上传模块</a>
-          <a href="#/index">模块库</a>
-          <a href="#/moderation?tab=ledger">举报与处置</a>
-          <a href="#/about">说明</a>
-        </nav>
+        <!-- 顶栏导航：窄屏放不下时，末尾的项由 JS（layoutNav）收进「⋯」浮层菜单。
+             顺序固定为 上传模块 → 模块库 → 举报与处置 → 管理器下载 → 说明。 -->
+        <div class="nav-wrap">
+          <nav class="nav" id="nav" aria-label="站点导航">
+            <a href="#/submit">上传模块</a>
+            <a href="#/index">模块库</a>
+            <a href="#/moderation?tab=ledger">举报与处置</a>
+            <a href="https://github.com/yufeng-liang/TsukiSU/releases/latest" data-manager-download>管理器下载</a>
+            <a href="#/about">说明</a>
+            <button class="nav__more" id="nav-more" type="button" aria-haspopup="menu" aria-expanded="false" aria-controls="nav-menu" aria-label="更多导航" hidden>
+              <svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><circle cx="5" cy="12" r="1.8" /><circle cx="12" cy="12" r="1.8" /><circle cx="19" cy="12" r="1.8" /></svg>
+            </button>
+          </nav>
+          <div class="nav__menu" id="nav-menu" role="menu" aria-label="更多导航" hidden></div>
+        </div>
         <!-- 日/夜切换：太阳与月亮两枚图标组成的分段开关，当前主题那一枚点亮。
              整颗仍是一个按钮，点哪儿都切；文字只留给读屏（视觉上收在 .theme__txt 里）。 -->
         <button class="theme" id="theme" type="button" title="切换深色 / 浅色">

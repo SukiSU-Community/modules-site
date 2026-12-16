@@ -651,7 +651,8 @@ function renderRoute() {
   for (const [key, view] of Object.entries(VIEWS)) {
     $(view.el).classList.toggle("is-active", key === name);
   }
-  $$(".nav a").forEach((a) => {
+  // 顶栏导航项与「⋯」浮层菜单里的镜像项一起标：折叠后当前页仍要看得见高亮。
+  $$(".nav > a, #nav-menu a").forEach((a) => {
     // 导航上那条写的是 `#/moderation?tab=ledger`，比对时只看路径那一半。
     const href = a.getAttribute("href") || "";
     const isNow = href.split("?")[0] === `#/${name}`;
@@ -2879,6 +2880,8 @@ function paintWho() {
   // pending 时不露：此刻还不知道这串令牌算不算数，先露头像等于替后端答应了。
   const on = state.auth === "in" && Boolean(s && s.token);
   box.hidden = !on;
+  // 登录胶囊（头像 + 昵称）出现或消失会改变顶栏留给导航的宽度：立刻重排一次。
+  layoutNav();
   if (!on) {
     closeWhoMenu();
     return;
@@ -2952,6 +2955,259 @@ function bindWho() {
   // 「上传记录」点了就收起浮层（跳转本身由 hash 完成）。
   const records = $("#who-records");
   if (records) records.addEventListener("click", () => closeWhoMenu());
+}
+
+/* ----------------------------------------- 顶栏导航：管理器下载 + 「⋯」溢出折叠 */
+
+/* —— 管理器下载 ——
+   顶栏的「管理器下载」要直达本仓库最新 Release 里的管理器 APK。
+   Release 的资产名带着版本号（如 SukiSU_mod_41151-release.apk），写死不了直链，
+   所以这里向 GitHub API 问一次 releases/latest，取其中第一个 .apk 资产；
+   问不到（限流、断网）就老老实实退回 Release 页面，由用户自己点，不伪造直链。 */
+
+const MANAGER_APK_CACHE_KEY = "sukisu-manager-apk";
+const MANAGER_APK_CACHE_TTL = 10 * 60 * 1000;
+const MANAGER_API_TIMEOUT_MS = 4000;
+
+// 原始 GitHub 资产地址（不裹镜像）；链接上屏时再按「国内镜像」开关决定是否走镜像。
+let managerApkRaw = "";
+let managerApkLookup = null;
+
+function readRememberedManagerApk() {
+  try {
+    const raw = sessionStorage.getItem(MANAGER_APK_CACHE_KEY);
+    if (!raw) return "";
+    const saved = JSON.parse(raw);
+    if (!saved || typeof saved.url !== "string" || !saved.url) return "";
+    if (Date.now() - Number(saved.at) > MANAGER_APK_CACHE_TTL) return "";
+    return saved.url;
+  } catch {
+    return ""; // 隐私模式下 sessionStorage 会抛，当作没缓存
+  }
+}
+
+function rememberManagerApk(url) {
+  try {
+    sessionStorage.setItem(MANAGER_APK_CACHE_KEY, JSON.stringify({ url, at: Date.now() }));
+  } catch {
+    /* 存不下只影响下一次点击要不要再问 API */
+  }
+}
+
+/** 解析最新 Release 里的 APK 直链；一次会话里只问一次，失败返回空串。 */
+function lookupManagerApk() {
+  if (managerApkLookup) return managerApkLookup;
+  managerApkLookup = (async () => {
+    const remembered = readRememberedManagerApk();
+    if (remembered) {
+      managerApkRaw = remembered;
+      return managerApkRaw;
+    }
+    const repo = String(CONFIG.MANAGER_REPO || "").trim();
+    if (!repo) return "";
+    const ctrl = new AbortController();
+    const timer = setTimeout(() => ctrl.abort(), MANAGER_API_TIMEOUT_MS);
+    try {
+      const res = await fetch(`https://api.github.com/repos/${repo}/releases/latest`, {
+        headers: { Accept: "application/vnd.github+json" },
+        signal: ctrl.signal,
+      });
+      if (!res.ok) return "";
+      const data = await res.json();
+      const assets = data && Array.isArray(data.assets) ? data.assets : [];
+      const apk = assets.find(
+        (a) =>
+          a &&
+          typeof a.name === "string" &&
+          /\.apk$/i.test(a.name) &&
+          typeof a.browser_download_url === "string" &&
+          a.browser_download_url
+      );
+      if (!apk) return "";
+      managerApkRaw = apk.browser_download_url;
+      rememberManagerApk(managerApkRaw);
+      return managerApkRaw;
+    } catch {
+      return "";
+    } finally {
+      clearTimeout(timer);
+    }
+  })();
+  return managerApkLookup;
+}
+
+function managerReleaseFallback() {
+  return (
+    String(CONFIG.MANAGER_RELEASE_PAGE || "").trim() ||
+    "https://github.com/yufeng-liang/TsukiSU/releases/latest"
+  );
+}
+
+/** 把解析结果（或 Release 页兜底）写到每一枚「管理器下载」链接上（含浮层菜单里的镜像项）。 */
+function syncManagerLinks() {
+  const target = managerApkRaw ? mirrorDownloadUrl(managerApkRaw) : managerReleaseFallback();
+  if (!target) return;
+  $$("a[data-manager-download]").forEach((a) => {
+    if (a.getAttribute("href") !== target) a.setAttribute("href", target);
+  });
+}
+
+function bindManagerDownload() {
+  syncManagerLinks();
+  // 链接解析不阻塞首屏：解析到了把 href 换成 APK 直链，没解析到就继续指向 Release 页。
+  lookupManagerApk().then(() => syncManagerLinks());
+  document.addEventListener("click", (e) => {
+    const target = e.target instanceof Element ? e.target.closest("a[data-manager-download]") : null;
+    if (!target) return;
+    // 已经拿到直链：链接的 href 就是它，让浏览器按普通链接走。
+    if (managerApkRaw) {
+      syncManagerLinks();
+      return;
+    }
+    // 带修饰键 / 中键的点击照浏览器默认行为（新标签打开 Release 页）。
+    if (e.defaultPrevented || e.button !== 0 || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey)
+      return;
+    // 还在解析（或解析失败）：等它一下，拿到直链就跳直链，拿不到就跳 Release 页。
+    e.preventDefault();
+    closeNavMenu();
+    lookupManagerApk().then((raw) => {
+      window.location.href = raw ? mirrorDownloadUrl(raw) : managerReleaseFallback();
+    });
+  });
+}
+
+/* —— 窄屏溢出折叠 ——
+   顶栏是一条不许换行的横线（390px 上尤其紧）。导航项摊不开时，
+   把末尾放不下的几项收进「⋯」按钮，点开是一个浮层菜单，列出被收起的项。
+   桌面宽屏放得下就什么都不动，按钮保持 hidden —— 不是靠写死断点一刀切，
+   而是按当时的实际宽度量出来的。 */
+
+function closeNavMenu() {
+  const menu = $("#nav-menu");
+  const btn = $("#nav-more");
+  if (menu) menu.hidden = true;
+  if (btn) btn.setAttribute("aria-expanded", "false");
+}
+
+function toggleNavMenu(open) {
+  const menu = $("#nav-menu");
+  const btn = $("#nav-more");
+  if (!menu || !btn) return;
+  const want = open === undefined ? menu.hidden : Boolean(open);
+  if (want && !menu.querySelector(".nav__menu-item")) return; // 没有可收起的项就别弹空壳
+  menu.hidden = !want;
+  btn.setAttribute("aria-expanded", want ? "true" : "false");
+  if (want) {
+    const first = menu.querySelector(".nav__menu-item");
+    if (first) first.focus();
+  }
+}
+
+function renderNavMenu(collapsed) {
+  const menu = $("#nav-menu");
+  if (!menu) return;
+  menu.textContent = "";
+  // 被收起的项逐个克隆成菜单项：href / 文本 / 当前页高亮都从原项照抄，
+  // 「管理器下载」那条带上 data-manager-download，下载点击处理器对两者一视同仁。
+  collapsed.forEach((src) => {
+    const item = document.createElement("a");
+    item.className = "nav__menu-item";
+    item.setAttribute("role", "menuitem");
+    const href = src.getAttribute("href");
+    if (href) item.setAttribute("href", href);
+    if (src.hasAttribute("data-manager-download")) item.setAttribute("data-manager-download", "");
+    if (src.hasAttribute("aria-current")) item.setAttribute("aria-current", src.getAttribute("aria-current"));
+    item.textContent = src.textContent;
+    menu.append(item);
+  });
+  menu.hidden = true;
+}
+
+function layoutNav() {
+  const nav = $("#nav");
+  const more = $("#nav-more");
+  const menu = $("#nav-menu");
+  if (!nav || !more || !menu) return;
+  const links = $$(".nav > a");
+  if (!links.length) return;
+  closeNavMenu();
+  // 先把所有项摊开、按钮收起，量它们自然排成一行要多宽。
+  links.forEach((a) => {
+    a.hidden = false;
+  });
+  more.hidden = true;
+  const cs = getComputedStyle(nav);
+  const gap = parseFloat(cs.columnGap || cs.gap) || 0;
+  const widths = links.map((a) => a.getBoundingClientRect().width);
+  const full = widths.reduce((sum, w) => sum + w, 0) + gap * (links.length - 1);
+  // flex 压出来的这个宽度就是导航当前能拿到的预算：全摊开还溢出时，它等于被分到的可用宽度。
+  const budget = nav.getBoundingClientRect().width;
+  if (full <= budget + 0.5) {
+    renderNavMenu([]);
+    return;
+  }
+  more.hidden = false;
+  const moreW = more.getBoundingClientRect().width;
+  // 从头贪心保留尽量多的前缀：前 k 项 + 「⋯」 = 前 k 项宽度 + k 个间距 + 按钮宽度。
+  let k = 0;
+  let used = 0;
+  for (let i = 0; i < links.length; i++) {
+    const need = used + widths[i] + (i + 1) * gap + moreW;
+    if (need > budget + 0.5) break;
+    used += widths[i];
+    k = i + 1;
+  }
+  links.forEach((a, i) => {
+    a.hidden = i >= k;
+  });
+  renderNavMenu(links.slice(k));
+}
+
+function bindNavOverflow() {
+  const more = $("#nav-more");
+  if (more) {
+    more.addEventListener("click", (e) => {
+      e.stopPropagation();
+      toggleNavMenu();
+    });
+  }
+  document.addEventListener("click", (e) => {
+    const menu = $("#nav-menu");
+    if (!menu || menu.hidden) return;
+    if (!(e.target instanceof Element)) return;
+    // 点在浮层里（菜单项自身）或「⋯」按钮上：交给各自的处理器，不在这里提前收
+    if (menu.contains(e.target)) return;
+    if (more && more.contains(e.target)) return;
+    closeNavMenu();
+  });
+  document.addEventListener("keydown", (e) => {
+    if (e.key !== "Escape") return;
+    const menu = $("#nav-menu");
+    if (!menu || menu.hidden) return;
+    closeNavMenu();
+    if (more && !more.hidden) more.focus();
+  });
+  // 菜单项点了就收起浮层（跳转本身由 href / 下载处理器完成）。
+  document.addEventListener("click", (e) => {
+    const menu = $("#nav-menu");
+    if (!menu || menu.hidden || !(e.target instanceof Element)) return;
+    if (menu.contains(e.target)) closeNavMenu();
+  });
+  // 窗口变宽变窄、字体加载完、滚动条出现都可能改变可用宽度：合并到一帧里重排。
+  let raf = 0;
+  const queue = () => {
+    if (raf) return;
+    raf = requestAnimationFrame(() => {
+      raf = 0;
+      layoutNav();
+    });
+  };
+  window.addEventListener("resize", queue);
+  if (document.fonts && document.fonts.ready) document.fonts.ready.then(queue);
+  if (typeof ResizeObserver !== "undefined") {
+    const header = document.querySelector(".bezel__in");
+    if (header) new ResizeObserver(queue).observe(header);
+  }
 }
 
 /** 身份闸的加载态：pending 时把上传表单整个藏起来，只留那一行字。 */
@@ -6074,6 +6330,8 @@ function bindMirror() {
   box.addEventListener("change", () => {
     state.mirror = box.checked;
     writeMirrorEnabled(state.mirror);
+    // 管理器下载也走同一个镜像开关：切一下，链接当场跟着换。
+    syncManagerLinks();
     // 重画卡片，让下载地址当场换过来；重画不动工具条，复选框状态不会被重置
     if (parseHash().name === "index") renderIndex();
   });
@@ -7350,6 +7608,8 @@ function init() {
   bindSession();
   bindMine();
   bindWho();
+  bindManagerDownload(); // 顶栏「管理器下载」：直达最新 Release 的 APK，失败退回 Release 页
+  bindNavOverflow(); // 顶栏导航放不下时收进「⋯」浮层菜单
   bindIdentity();
   bindRecords();
   wireModerationTabs(); // 切换器是静态的两枚，绑一次就够，不随路由重绑
@@ -7360,6 +7620,7 @@ function init() {
   // 会话刷新是异步的，不 await：本地那串令牌有没有效，不该拦住首屏。
   refreshSession();
   renderAbout();
+  layoutNav(); // 首帧就按当前宽度决定哪些导航项收进「⋯」
   renderRoute();
 
   $("#form").addEventListener("submit", (e) => e.preventDefault());

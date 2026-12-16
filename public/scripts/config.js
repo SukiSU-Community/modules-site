@@ -120,6 +120,15 @@ GH_PROXY_PREFIX: "https://gh-proxy.org/",
   //    才知道加源对话框里拿到的是什么。没验过就当没验过，别照着它宣传「一键加源」。
   SCHEME_ADD_SOURCE: "kernelsu://mmrl?url=",
 
+  // --- 管理器下载（顶栏「管理器下载」）----------------------------------------
+  // 顶栏的「管理器下载」指向本仓库最新 Release 里的管理器 APK：
+  // 运行时先用 GitHub API 查最新 release，取其中第一个 .apk 资产的下载地址；
+  // 查不到（限流、断网、还没发过 release）就退回 MANAGER_RELEASE_PAGE 这一页，
+  // 由用户自己点下载，不假装已经拿到文件。
+  // MANAGER_REPO 是 owner/repo 形式，改了它 API 地址跟着变。
+  MANAGER_REPO: "yufeng-liang/TsukiSU",
+  MANAGER_RELEASE_PAGE: "https://github.com/yufeng-liang/TsukiSU/releases/latest",
+
   // --- 站点名称（只影响标题、导航与页脚铭牌）--------------------------------
   // 中文名在上、英文名在下。中文是主名（更亮更大），英文只作副行。
   // 取名「酷模」的寓意：这个索引主要收的就是从酷安来的模块。
