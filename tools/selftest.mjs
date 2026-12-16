@@ -1111,6 +1111,23 @@ async function main() {
       /function syncManagerLinks\(\)/.test(appSrc)
   );
   check(
+    "⋯ 浮层展开后按视口夹取，不伸出屏幕左边；导航常态 flex:none 不压 ⋯，拥挤时由昵称胶囊收缩让位",
+    /function clampNavMenuToViewport\(\)/.test(appSrc) &&
+      /if \(rect\.left < margin\) dx = margin - rect\.left;/.test(appSrc) &&
+      /menu\.style\.transform = `translateX\(\$\{Math\.round\(dx\)\}px\)`/.test(appSrc) &&
+      /\.nav-wrap \{[\s\S]{0,320}?flex: none;/.test(panelCss) &&
+      /\.nav-wrap\.is-measuring \{[\s\S]{0,80}?flex: 0 1 auto;/.test(panelCss) &&
+      /wrap\.classList\.add\("is-measuring"\);/.test(appSrc) &&
+      /\.who \{[\s\S]{0,160}?min-width: 0;/.test(panelCss)
+  );
+  check(
+    "管理器下载解析期间有忙碌态：加 is-busy / aria-busy，结束后清除再跳转",
+    /a\.classList\.add\("is-busy"\)/.test(appSrc) &&
+      /a\.setAttribute\("aria-busy", "true"\)/.test(appSrc) &&
+      /a\.classList\.remove\("is-busy"\)/.test(appSrc) &&
+      /\.nav a\[data-manager-download\]\.is-busy/.test(panelCss)
+  );
+  check(
     "标语字号只由 clamp 决定，没有任何媒体查询再用固定 px 把它压回去",
     // 34 是这一版的下限（设计稿从 36 收到 34）；媒体查询那一档也必须自己写 clamp，不许换回 px。
     /h1 \{[^}]*font-size: clamp\((3[4-9]|[4-9][0-9])px/.test(panelCss) &&

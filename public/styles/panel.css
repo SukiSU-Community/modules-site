@@ -397,6 +397,13 @@ code {
 .nav-wrap {
   position: relative;
   display: flex;
+  /* 平时不参与收缩，宽度就是「当前留在栏上的项 + ⋯」的内容宽：
+     折叠完不会反过来被 flex 压窄、把 ⋯ 挤到主题开关上（顶栏拥挤时由 .who 收缩让位）。
+     量宽那一瞬由 JS 挂上 .is-measuring 放开收缩，量完立刻摘掉。 */
+  flex: none;
+}
+.nav-wrap.is-measuring {
+  flex: 0 1 auto;
   min-width: 0;
 }
 .nav a[hidden],
@@ -478,6 +485,12 @@ code {
   color: var(--amber);
   border-color: var(--amber-line);
   background: var(--amber-wash);
+}
+/* 等待解析最新 Release 时的忙碌态：给一次可见的反馈，别让点击看起来没反应。 */
+.nav a[data-manager-download].is-busy,
+.nav__menu-item.is-busy {
+  opacity: 0.6;
+  cursor: progress;
 }
 
 /* 日/夜切换：太阳与月亮两枚图标拼成的分段开关，琥珀色圆底是滑块，
@@ -4315,7 +4328,9 @@ mark {
    不读输入框里的草稿。没会话时整块 hidden（不是禁用、也不是画成灰的）。 */
 .who {
   position: relative;
-  flex: none;
+  /* 顶栏拥挤时昵称胶囊可以收缩（名字自己截断），别把导航挤到没有立足之地。 */
+  flex: 0 1 auto;
+  min-width: 0;
   display: flex;
   align-items: center;
 }
@@ -4324,7 +4339,8 @@ mark {
   display: inline-flex;
   align-items: center;
   gap: 8px;
-  max-width: 15rem;
+  min-width: 0;
+  max-width: min(15rem, 100%);
   padding: 5px 10px 5px 6px;
   border: 1px solid var(--line-2);
   border-radius: 999px;
@@ -4371,6 +4387,7 @@ mark {
   display: none;
 }
 .who__name {
+  min-width: 0;
   font: 600 12.5px/1 var(--sans);
   overflow: hidden;
   text-overflow: ellipsis;

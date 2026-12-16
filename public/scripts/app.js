@@ -3069,8 +3069,20 @@ function bindManagerDownload() {
       return;
     // 还在解析（或解析失败）：等它一下，拿到直链就跳直链，拿不到就跳 Release 页。
     e.preventDefault();
+    if (document.querySelector("a[data-manager-download].is-busy")) return; // 连点不重复排队
     closeNavMenu();
+    // 解析期间给个忙碌态：不然被墙的 api.github.com 超时前这几秒看起来像点不动。
+    const links = $$("a[data-manager-download]");
+    links.forEach((a) => {
+      a.classList.add("is-busy");
+      a.setAttribute("aria-busy", "true");
+    });
     lookupManagerApk().then((raw) => {
+      links.forEach((a) => {
+        a.classList.remove("is-busy");
+        a.removeAttribute("aria-busy");
+      });
+      syncManagerLinks();
       window.location.href = raw ? mirrorDownloadUrl(raw) : managerReleaseFallback();
     });
   });
@@ -3085,8 +3097,27 @@ function bindManagerDownload() {
 function closeNavMenu() {
   const menu = $("#nav-menu");
   const btn = $("#nav-more");
-  if (menu) menu.hidden = true;
+  if (menu) {
+    menu.hidden = true;
+    menu.style.transform = "";
+  }
   if (btn) btn.setAttribute("aria-expanded", "false");
+}
+
+/**
+ * 浮层按 .nav-wrap 右对齐；顶栏窄（或登录胶囊把导航挤到左边）时它会伸出视口左侧。
+ * 展开后按视口再夹一次：左/右至少留 8px，用 transform 平移，不改定位基准。
+ */
+function clampNavMenuToViewport() {
+  const menu = $("#nav-menu");
+  if (!menu || menu.hidden) return;
+  menu.style.transform = "";
+  const rect = menu.getBoundingClientRect();
+  const margin = 8;
+  let dx = 0;
+  if (rect.left < margin) dx = margin - rect.left;
+  else if (rect.right > window.innerWidth - margin) dx = window.innerWidth - margin - rect.right;
+  if (dx) menu.style.transform = `translateX(${Math.round(dx)}px)`;
 }
 
 function toggleNavMenu(open) {
@@ -3098,8 +3129,11 @@ function toggleNavMenu(open) {
   menu.hidden = !want;
   btn.setAttribute("aria-expanded", want ? "true" : "false");
   if (want) {
+    clampNavMenuToViewport();
     const first = menu.querySelector(".nav__menu-item");
     if (first) first.focus();
+  } else {
+    menu.style.transform = "";
   }
 }
 
@@ -3107,6 +3141,7 @@ function renderNavMenu(collapsed) {
   const menu = $("#nav-menu");
   if (!menu) return;
   menu.textContent = "";
+  menu.style.transform = "";
   // 被收起的项逐个克隆成菜单项：href / 文本 / 当前页高亮都从原项照抄，
   // 「管理器下载」那条带上 data-manager-download，下载点击处理器对两者一视同仁。
   collapsed.forEach((src) => {
@@ -3130,8 +3165,11 @@ function layoutNav() {
   if (!nav || !more || !menu) return;
   const links = $$(".nav > a");
   if (!links.length) return;
+  const wrap = nav.closest(".nav-wrap");
   closeNavMenu();
-  // 先把所有项摊开、按钮收起，量它们自然排成一行要多宽。
+  // 先把所有项摊开、按钮收起，并临时放开 .nav-wrap 的收缩：
+  // 此时 flex 把导航压到的宽度，就是顶栏（扣掉品牌、主题开关、登录胶囊）留给导航的预算。
+  if (wrap) wrap.classList.add("is-measuring");
   links.forEach((a) => {
     a.hidden = false;
   });
@@ -3140,20 +3178,22 @@ function layoutNav() {
   const gap = parseFloat(cs.columnGap || cs.gap) || 0;
   const widths = links.map((a) => a.getBoundingClientRect().width);
   const full = widths.reduce((sum, w) => sum + w, 0) + gap * (links.length - 1);
-  // flex 压出来的这个宽度就是导航当前能拿到的预算：全摊开还溢出时，它等于被分到的可用宽度。
   const budget = nav.getBoundingClientRect().width;
-  if (full <= budget + 0.5) {
+  // 去掉量宽状态：之后 .nav-wrap 按内容宽（flex: none）排版，不再被压窄。
+  if (wrap) wrap.classList.remove("is-measuring");
+  if (full <= budget - 0.5) {
     renderNavMenu([]);
     return;
   }
   more.hidden = false;
   const moreW = more.getBoundingClientRect().width;
   // 从头贪心保留尽量多的前缀：前 k 项 + 「⋯」 = 前 k 项宽度 + k 个间距 + 按钮宽度。
+  // 留 0.5px 余量，避免四舍五入后刚好顶出顶栏。
   let k = 0;
   let used = 0;
   for (let i = 0; i < links.length; i++) {
     const need = used + widths[i] + (i + 1) * gap + moreW;
-    if (need > budget + 0.5) break;
+    if (need > budget - 0.5) break;
     used += widths[i];
     k = i + 1;
   }
