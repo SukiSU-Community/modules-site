@@ -2998,7 +2998,7 @@ function rememberManagerApk(url) {
 function lookupManagerApk() {
   if (managerApkLookup) return managerApkLookup;
   managerApkLookup = (async () => {
-    const remembered = readRememberedManagerApk();
+    const remembered = safeUrl(readRememberedManagerApk());
     if (remembered) {
       managerApkRaw = remembered;
       return managerApkRaw;
@@ -3024,7 +3024,9 @@ function lookupManagerApk() {
           a.browser_download_url
       );
       if (!apk) return "";
-      managerApkRaw = apk.browser_download_url;
+      const raw = safeUrl(apk.browser_download_url);
+      if (!raw) return "";
+      managerApkRaw = raw;
       rememberManagerApk(managerApkRaw);
       return managerApkRaw;
     } catch {
@@ -3037,15 +3039,15 @@ function lookupManagerApk() {
 }
 
 function managerReleaseFallback() {
-  return (
+  return safeUrl(
     String(CONFIG.MANAGER_RELEASE_PAGE || "").trim() ||
-    "https://github.com/yufeng-liang/TsukiSU/releases/latest"
+      "https://github.com/yufeng-liang/TsukiSU/releases/latest"
   );
 }
 
 /** 把解析结果（或 Release 页兜底）写到每一枚「管理器下载」链接上（含浮层菜单里的镜像项）。 */
 function syncManagerLinks() {
-  const target = managerApkRaw ? mirrorDownloadUrl(managerApkRaw) : managerReleaseFallback();
+  const target = (managerApkRaw && mirrorDownloadUrl(managerApkRaw)) || managerReleaseFallback();
   if (!target) return;
   $$("a[data-manager-download]").forEach((a) => {
     if (a.getAttribute("href") !== target) a.setAttribute("href", target);
@@ -3083,7 +3085,8 @@ function bindManagerDownload() {
         a.removeAttribute("aria-busy");
       });
       syncManagerLinks();
-      window.location.href = raw ? mirrorDownloadUrl(raw) : managerReleaseFallback();
+      const target = (raw && mirrorDownloadUrl(raw)) || managerReleaseFallback();
+      if (target) window.location.href = target;
     });
   });
 }
@@ -5083,18 +5086,19 @@ function writeMirrorEnabled(on) {
 
 /** 把 GitHub 下载地址换成镜像地址；不适用（开关关、前缀空、非 GitHub、已是镜像）就原样返回。 */
 function mirrorDownloadUrl(href) {
+  const clean = safeUrl(href);
+  if (!clean) return "";
   const prefix = String(CONFIG.GH_PROXY_PREFIX || "");
-  if (!state.mirror || !prefix || !href) return href;
-  if (href.startsWith(prefix)) return href;
+  if (!state.mirror || !prefix || clean.startsWith(prefix)) return clean;
   let u;
   try {
-    u = new URL(href);
+    u = new URL(clean);
   } catch {
-    return href;
+    return clean;
   }
-  if (u.protocol !== "https:" && u.protocol !== "http:") return href;
-  if (!GITHUB_ASSET_HOSTS.has(u.hostname.toLowerCase())) return href;
-  return prefix + href;
+  if (u.protocol !== "https:" && u.protocol !== "http:") return clean;
+  if (!GITHUB_ASSET_HOSTS.has(u.hostname.toLowerCase())) return clean;
+  return safeUrl(prefix + clean) || clean;
 }
 
 /**
@@ -6051,11 +6055,13 @@ function preloadIndex() {
   } catch (e) {
     /* 读不到缓存照常预取。 */
   }
+  const href = safeUrl(CONFIG.INDEX_URL);
+  if (!href) return;
   const link = document.createElement("link");
   link.rel = "preload";
   link.as = "fetch";
   link.crossOrigin = "anonymous";
-  link.href = CONFIG.INDEX_URL;
+  link.href = href;
   document.head.appendChild(link);
 }
 
@@ -6483,7 +6489,7 @@ function renderIncAppeal() {
   const host = $("#inc-appeal-where");
   // 和图例一样只填一次：这一段是静态文案，只有地址来自 config。
   if (!host || host.childElementCount) return;
-  const u = (CONFIG.ISSUES_URL || "").trim();
+  const u = safeUrl((CONFIG.ISSUES_URL || "").trim());
   host.append(node("span", "inc__k", "申诉渠道："));
   if (!u) {
     // 不假装有一条走不通的路。每条记录自己的「证据」链接仍然点得开，所以不配也不瞎。
@@ -7620,7 +7626,29 @@ async function syncLimits() {
   renderAbout();
 }
 
+/** 按配置提前建连：后端地址与索引地址都只认 config.js，不在 HTML 里再抄一份写死的域名。 */
+function injectPreconnects() {
+  const origins = new Set();
+  for (const raw of [CONFIG.API_BASE, CONFIG.INDEX_URL]) {
+    const href = safeUrl((raw || "").trim());
+    if (!href) continue;
+    try {
+      origins.add(new URL(href).origin);
+    } catch {
+      /* safeUrl 已校验，理论上不会到这里 */
+    }
+  }
+  for (const origin of origins) {
+    const link = document.createElement("link");
+    link.rel = "preconnect";
+    link.href = origin;
+    link.crossOrigin = "";
+    document.head.appendChild(link);
+  }
+}
+
 function init() {
+  injectPreconnects();
   $("#brand-zh").textContent = CONFIG.SITE_NAME;
   // 英文名可选：老配置里没有这个字段时保留 HTML 里的兜底文案，不要写成 undefined。
   // 它要两端分别贴住 logo 左边和中文名右边，所以按词拆进两个槽位：第一个词靠左，

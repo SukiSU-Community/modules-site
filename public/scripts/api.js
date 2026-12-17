@@ -1077,7 +1077,7 @@ export async function issueIdentitySession(body) {
 }
 
 /**
- * 「我的模块」：`GET /mine?token=` —— 契约 §3.2。
+ * 「我的模块」：`GET /mine`（令牌走 `Authorization: Bearer`，不再放进查询串）—— 契约 §3.2。
  *
  * 三档结果，页面上的处理完全不同，所以这里不许把它们压成同一个 false：
  *   · `{ ok: true, modules, degraded }` —— 服务端认这串令牌，给了清单。
@@ -1097,8 +1097,8 @@ export async function fetchMine(token) {
   let res;
   try {
     res = await fetchWithTimeout(
-      `${url("/mine")}?token=${encodeURIComponent(t)}`,
-      { method: "GET", headers: { Accept: "application/json" } },
+      url("/mine"),
+      { method: "GET", headers: { Accept: "application/json", Authorization: `Bearer ${t}` } },
       SESSION_TIMEOUT_MS
     );
   } catch {

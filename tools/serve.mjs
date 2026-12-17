@@ -1,5 +1,5 @@
 // 本地预览服务器：只监听 127.0.0.1，把 public/ 当静态根目录。
-// 站点没有构建步骤，这个脚本唯一的额外价值是给出正确的 MIME ——
+// 源码可直接静态托管；这个脚本唯一的额外价值是给出正确的 MIME ——
 // .js 必须是 text/javascript，否则浏览器会以 classic script 解析 ES module 而报错。
 import { createServer } from "node:http";
 import { readFile, stat } from "node:fs/promises";
@@ -23,7 +23,13 @@ const TYPES = {
 };
 
 const server = createServer(async (req, res) => {
-  const path = decodeURIComponent((req.url || "/").split("?")[0]);
+  let path;
+  try {
+    path = decodeURIComponent((req.url || "/").split("?")[0]);
+  } catch {
+    res.writeHead(400, { "Content-Type": "text/plain; charset=utf-8" }).end("400 bad request");
+    return;
+  }
   const rel = normalize(path === "/" ? "/index.html" : path).replace(/^([/\\])+/, "");
   const file = join(ROOT, rel);
 

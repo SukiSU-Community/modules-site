@@ -55,9 +55,8 @@
       rel="icon"
       href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='6' fill='%23ffb020'/%3E%3Cpath d='M7 25V7L16 18.4L25 7V25' fill='none' stroke='%231a1000' stroke-width='3.6' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E"
     />
-    <!-- 首屏一定会打一次后端 GET /（取服务端自报的上限），提前把连接建起来。
+    <!-- 首屏预连由 app.js 按 CONFIG.API_BASE / CONFIG.INDEX_URL 动态注入，避免这里再抄一份写死的域名。
          人机校验那个第三方域**故意不**预连：它按需加载，预连等于又把懒加载省下的时间还回去。 -->
-    <link rel="preconnect" href="https://sukisu-module-api.pages.dev" crossorigin />
     <!-- 字体声明直接内联：819 B 的 fonts.css 多一次请求就是多一个 RTT，而这段永远只有 5 条 @font-face。 -->
     <style>
       @font-face {

@@ -12,7 +12,7 @@
 
 ## 1. 你只需要改一个文件
 
-**`public/scripts/config.js`** —— 改完直接托管就生效，没有构建步骤。
+**`public/scripts/config.js`** —— 改完直接静态托管 `public/` 即可生效（源码本身可直接托管）；`node tools/build.mjs` 会复制到 `dist/` 并用 esbuild 压缩 JS/CSS，CI 发布使用的是这份构建产物。
 
 | 待填 | 位置 | 说明 |
 |---|---|---|
@@ -268,7 +268,7 @@ node tools/build.mjs        # 复制 public/ -> dist/ ，供静态托管商当�
 node tools/fetch-fonts.mjs  # 换字体时才需要：重新下载 woff2 子集
 ```
 
-只要 Node 18+，**零依赖**（没有 package 安装步骤，`package.json` 只用来声明 ESM 和脚本）。
+需要 **Node ≥22.6**（CI 钉 Node 24；`package.json` 的 `engines.node` 同此下限，跨仓库自检要直接 import `worker/src/proof.ts`，靠类型擦除）。站点**运行时零依赖、零框架**，但构建期有一个 devDependency `esbuild`：先跑一次 `npm ci`（仅 `npm test` / `serve.mjs` 本身不依赖它，`node tools/build.mjs` 和 CI 需要）。
 
 `selftest.mjs` 会手搓真实字节（本地头 + 中央目录 + EOCD）喂给浏览器端同一份解析代码，覆盖：
 deflate 与 stored 两种压缩、UTF-8 中文内容、`description` 里再出现 `=`、目录条目、
@@ -311,11 +311,9 @@ npx wrangler pages deploy dist --project-name=cool-module --commit-dirty=true
 
 **注意**：站点与后端不同源，所以上面第 2 节的 CORS 响应头在哪个托管商下都必须有。
 
-### CI 自动部署（GitHub Actions）
+### CI 部署（GitHub Actions，手动触发）
 
-`.github/workflows/deploy-pages.yml`：push 到 `main` 且改动落在 `public/**`、`tools/**`、
-`package.json`、`package-lock.json`（或这个 workflow 自身）时，自动跑 `node tools/build.mjs`
-并把 `dist/` 发布到 Pages 项目 `cool-module`；也可以在 Actions 页面手动 **Run workflow**。
+`.github/workflows/deploy-pages.yml` **仅支持 `workflow_dispatch` 手动触发**，没有 push 自动部署；合入 `main` 不会自动更新线上，需要在 Actions 页面手动 **Run workflow**（或按上面的本地 wrangler 命令手动部署）。工作流会先 `npm ci`，再跑 `npm test` / `node tools/build.mjs`，最后把 `dist/` 发布到 Pages 项目 `cool-module`。触发前需要在仓库配置好下列 Secret；未配置时工作流会在部署步失败。
 
 首次使用要在 GitHub 仓库 **Settings → Secrets and variables → Actions** 配好这些：
 
@@ -335,9 +333,9 @@ Node 版本在 workflow 里钉的是 **24**，别照着别的仓库改成 20：`
 
 ## 6. 技术选型与理由
 
-- **零框架、零依赖的原生 ES Module**。需求是纯静态站，而且面向国内手机用户：
-  不引入 React/打包器，产物就是 200 KB 出头的 HTML+CSS+JS+字体，源码可以直接读懂，
-  以后你自己或者别人接手不需要装任何东西。
+- **零框架、零运行时依赖的原生 ES Module**。需求是纯静态站，而且面向国内手机用户：
+  不引入 React/打包器，产物就是 200 KB 出头的 HTML+CSS+JS+字体，源码可以直接读懂；
+  只有构建期用 esbuild 做一次 JS/CSS 压缩（`tools/build.mjs`），源码目录本身可直接静态托管。
 - **zip 前端解析自己写（`zipread.js`）而不是引 JSZip**。只用浏览器原生
   `DecompressionStream('deflate-raw')`（Chrome 80+ / Edge 84+ / Firefox 113+ / Safari 16.4+），
   少一个约 100 KB 的第三方包，也没有 CDN 依赖。不支持这个 API 的浏览器不会报错中断，
@@ -347,7 +345,8 @@ Node 版本在 workflow 里钉的是 **24**，别照着别的仓库改成 20：`
   `fonts.googleapis.com` 在大陆不可达，如果依赖 CDN，整套视觉会在目标用户手机上直接塌成默认字体，
   而中文 webfont 动辄几 MB，不适合手机流量场景。
 - **`/submit` 用 XMLHttpRequest 而不是 fetch**：只有这一个原因 —— fetch 拿不到上传进度，
-  而这里最大要传 8 MB，没有进度条用户会以为页面卡死。`/check` 与索引仍用 fetch。
+  而单包 / 整套上限以后端启动时自报为准（可能达数 MB），没有进度条用户会以为页面卡死。
+  `/check` 与索引仍用 fetch。
 - **日/夜双主题**：全部颜色走 CSS 变量，`[data-theme="light"]` 只换色与氛围层，版式一套到底。
   默认跟随系统 `prefers-color-scheme`，用户点过右上角开关后写进 `localStorage`（键名 `panel-theme`）并固定下来；
   没手动选过时，系统换主题页面会跟着换。首帧不闪黑底靠 `index.html` 里那段 inline 脚本先设 `data-theme`

@@ -1,5 +1,5 @@
 // zip 解析与 module.prop 预填的自检：手搓真实字节喂给浏览器端的解析代码。
-// Node 18+ 也有 DecompressionStream / Blob / Response，所以 public/scripts 里的
+// Node ≥22.6（package.json engines.node）有 DecompressionStream / Blob / Response，并有类型擦除，所以 public/scripts 里的
 // 实现可以原样在这里跑，不需要为测试另写一份。
 // 用法：node tools/selftest.mjs [--require-backend]
 //   --require-backend 把「找不到后端源码」从跳过升级为失败，CI 用这个。
@@ -325,6 +325,72 @@ async function main() {
     String(crcThrew && crcThrew.code)
   );
 
+  console.log("\n[3c] 中央目录越界 / 不支持算法 / 零长 extra 不挂死");
+  const oneZip = () => Buffer.from(makeZip([{ name: "module.prop", content: PROP }]));
+  const cdInfo = (buf) => {
+    const eocd = buf.lastIndexOf(Buffer.from([0x50, 0x4b, 0x05, 0x06]));
+    return { cd: buf.readUInt32LE(eocd + 16), nameLen: buf.readUInt16LE(buf.readUInt32LE(eocd + 16) + 28) };
+  };
+  const truncBuf = oneZip();
+  {
+    const { cd } = cdInfo(truncBuf);
+    truncBuf.writeUInt16LE(0xffff, cd + 28);
+  }
+  let truncThrew = null;
+  try {
+    listEntries(toArrayBuffer(truncBuf));
+  } catch (err) {
+    truncThrew = err;
+  }
+  check(
+    "中央目录 nameLen 越界抛 ZipError/truncated（不抛原生 RangeError）",
+    truncThrew instanceof ZipError && truncThrew.code === "truncated",
+    `${truncThrew && truncThrew.name}/${truncThrew && truncThrew.code}`
+  );
+
+  const methodBuf = oneZip();
+  {
+    const { cd } = cdInfo(methodBuf);
+    methodBuf.writeUInt16LE(12, cd + 10);
+  }
+  let methodThrew = null;
+  try {
+    const list = listEntries(toArrayBuffer(methodBuf));
+    await readEntry(toArrayBuffer(methodBuf), list[0]);
+  } catch (err) {
+    methodThrew = err;
+  }
+  check(
+    "不支持的压缩算法抛 ZipError/unsupported-method",
+    methodThrew instanceof ZipError && methodThrew.code === "unsupported-method",
+    String(methodThrew && methodThrew.code)
+  );
+
+  const extraBase = oneZip();
+  let extraBuf;
+  {
+    const { cd, nameLen } = cdInfo(extraBase);
+    extraBase.writeUInt16LE(4, cd + 30);
+    const insertAt = cd + 46 + nameLen;
+    extraBuf = Buffer.concat([
+      extraBase.subarray(0, insertAt),
+      Buffer.from([0x99, 0x99, 0x00, 0x00]),
+      extraBase.subarray(insertAt),
+    ]);
+  }
+  let extraEntries = null;
+  let extraThrew = null;
+  try {
+    extraEntries = listEntries(toArrayBuffer(extraBuf));
+  } catch (err) {
+    extraThrew = err;
+  }
+  check(
+    "extra field 里混入 size=0 的畸形 tag 时解析会前进并返回条目（不死循环）",
+    extraEntries && extraEntries.length === 1,
+    extraThrew ? String(extraThrew.message) : JSON.stringify(extraEntries)
+  );
+
   console.log("\n[4] 带尾部注释的 zip（EOCD 要往回扫）");
   const cmtBuf = toArrayBuffer(makeZip([{ name: "module.prop", content: PROP }], { comment: "made by 7-Zip, plus a comment" }));
   check("仍然找到条目", listEntries(cmtBuf).length === 1);
@@ -343,6 +409,14 @@ async function main() {
   console.log("\n[6] 空的 module.prop（缺必填）");
   const sparse = parseModuleProp("id=only-id\n");
   check("缺失必填项被点名", missingRequired(sparse).join(",") === "name,version,versionCode", missingRequired(sparse).join(","));
+  const dupEmpty = parseModuleProp("id=first\nname=N\nversion=v1\nversionCode=1\nid=\n");
+  check(
+    "重复键以后出现者为准（空值同样覆盖前值，与后端同口径）",
+    dupEmpty.id === "" && missingRequired(dupEmpty).includes("id"),
+    JSON.stringify(dupEmpty)
+  );
+  const commentOnly = parseModuleProp("\uFEFF# only comments\n\n  # x\n");
+  check("纯注释/空行/BOM 解析为空对象", Object.keys(commentOnly).length === 0, JSON.stringify(commentOnly));
 
   console.log("\n[7] MMRL 索引归一化（浏览页的数据层）");
   const { normalizeIndex, BackendError } = await import("../public/scripts/api.js");
@@ -1104,10 +1178,11 @@ async function main() {
       /if \(src\.hasAttribute\("aria-current"\)\) item\.setAttribute\("aria-current"/.test(appSrc)
   );
   check(
-    "管理器下载先问 releases/latest 找 .apk 资产，失败退回 Release 页（不伪造直链）",
+    "管理器下载先问 releases/latest 找 .apk 资产，失败退回 Release 页（直链统一过 safeUrl 白名单）",
     /api\.github\.com\/repos\/\$\{repo\}\/releases\/latest/.test(appSrc) &&
       /\/\\\.apk\$\/i\.test\(a\.name\)/.test(appSrc) &&
-      /raw \? mirrorDownloadUrl\(raw\) : managerReleaseFallback\(\)/.test(appSrc) &&
+      /safeUrl\(apk\.browser_download_url\)/.test(appSrc) &&
+      /\(raw && mirrorDownloadUrl\(raw\)\) \|\| managerReleaseFallback\(\)/.test(appSrc) &&
       /function syncManagerLinks\(\)/.test(appSrc)
   );
   check(
@@ -2568,16 +2643,24 @@ async function main() {
     "../contrib/worker/src/index.ts",
   ].filter(Boolean);
   const workerPath = workerCandidates.map((p) => resolve(here, p)).find((p) => existsSync(p));
+  // skip 口令（「这组本来会跑几条」）按 else 分支的正常路径拆开数，不把互斥的失败分支混进底数：
+  //   无条件 12 条（:2659…:2743）
+  //   + 网关存在时的 2 条（:2783、:2799）
+  //   = 14 条。
+  // 静态 grep 会数到 15 个 check() 调用点，多出来的 :2761 只在网关文件缺失时执行、与 :2783/:2799 互斥，
+  // 不是「本来会跑」的一条；网关缺失时整组实际执行 12 + 1 = 13 条（自身报红，不走 skip）。
+  const BACKEND_CONTRACT_BASE_CHECKS = 12;
+  const BACKEND_CONTRACT_GATEWAY_CHECKS = 2;
   if (!workerPath) {
     const msg = `找不到后端源码（试过：${workerCandidates.join(" / ")}）`;
     if (REQUIRE_BACKEND) {
       check("后端源码必须存在（--require-backend）", false, msg);
     } else {
-      // 这个数要等于 else 分支里 check() 的**调用点总数**，不许沿用旧值：整组跳过时报「跳了 4 条」
-      // 而实际有 19 条判据没跑，就是把「这台机器没验到」说得比真实情况更轻。
-      // 口径与复算：`grep -c "check(" ` 数这个块，或把整个仓拷到没有同级 contrib 的目录里跑一遍看总数。
-      // 13 = 原来那 11 条 + §17.6 的三个上限 + §17.4 的错误码配对（本轮批量契约加的两条）。
-      skip("后端源码那组跨仓库契约校验", msg, 13);
+      skip(
+        "后端源码那组跨仓库契约校验",
+        msg,
+        BACKEND_CONTRACT_BASE_CHECKS + BACKEND_CONTRACT_GATEWAY_CHECKS
+      );
     }
   } else {
     console.log(`  后端契约另一端：${workerPath}`);
@@ -2738,15 +2821,19 @@ async function main() {
      「同值」钉的只是字符串长得像。proof.ts 就放在 index.ts 同目录，路径从上面那条已经解析
      成功的 workerPath 推 —— 再抄一遍候选列表，等于再埋一次「contrib 一搬家就全哑」。 */
   const workerProofPath = workerPath ? resolve(dirname(workerPath), "proof.ts") : "";
+  // skip 底数同样按 else 分支正常路径数（不把失败分支混进来）：
+  //   无条件 10 条（:2871、:2872、:2917、:2922、:2927、:2934、:2941、:2955、:2960、:3002）
+  //   + proof_used 分支 1 格（:2974 的 check，或源码缺码时 :2980 的 skip，二选一）
+  //   = 11 条。
+  // 静态 grep 多出来的 :2843 只在后端导出缺签名时执行（那一支直接判红、不会继续跑另外 10 条），
+  // 不是「本来会跑」的一条，不计入底数。
+  const PROOF_CONTRACT_CHECKS = 11;
   if (!workerProofPath || !existsSync(workerProofPath)) {
     const msg = workerProofPath ? `找不到 ${workerProofPath}` : "后端源码整组不可用（见上一条跳过 / 失败）";
     if (REQUIRE_BACKEND) {
       check("后端那份口令实现必须存在（--require-backend）", false, msg);
     } else {
-      // 这组的条数跟着 else 分支里 check() 的调用点走：v1 那 4 条（前缀同值 / 后端命中黄金值 /
-      // 承诺集合 / nonce 字母表）+ v2 新加的 3 条（两份实现逐条同值 / 恒 19 后端那份也算得出 /
-      // 前缀长度常量同值）= 7。proof_used 那一条有自己的 skip 分支，不计在这里。
-      skip("前后端口令算法同值那组跨仓库校验", msg, 7);
+      skip("前后端口令算法同值那组跨仓库校验", msg, PROOF_CONTRACT_CHECKS);
     }
   } else {
     console.log(`  口令契约另一端：${workerProofPath}`);
@@ -2763,7 +2850,7 @@ async function main() {
     if (!wp) {
       const msg = `这个运行时加载不了 ${workerProofPath}（需要 Node ≥ 22.6 的类型擦除）—— ${loadErr}`;
       if (REQUIRE_BACKEND) check("后端那份口令实现必须可加载（--require-backend）", false, msg);
-      else skip("前后端口令算法同值那组跨仓库校验", msg, 7);
+      else skip("前后端口令算法同值那组跨仓库校验", msg, PROOF_CONTRACT_CHECKS);
     } else if (typeof wp.proofPrefixFor !== "function" || typeof wp.buildProofString !== "function") {
       // 加载成功却没有这三个导出 == 后端那份换回了旧签名（只吃 id 的 proofPrefixForId）。
       // 这不是「这台机器没条件判」，是条件齐全地判出了坏结果 —— 所以必须红，不许混进 skip。
@@ -2866,6 +2953,31 @@ async function main() {
       // 随机段的字母表也是契约：前端换成大写或符号，Worker 的 PROOF_NONCE_RE 会把每条口令判非法。
       const badNonce = Array.from({ length: 60 }, () => makeNonce()).find((n) => !wp.PROOF_NONCE_RE.test(n));
       check("前端生成的 nonce 过后端的形状校验（两边字母表同值）", !badNonce, badNonce);
+      // 身份承诺（web / Worker / App 三端共用的第二套口令）：单靠本仓黄金值只能锁住 web 一侧，
+      // 前端与 Worker 两份实现漂移时同样要在这里红。
+      const idDrift = [];
+      for (const g of IDENTITY_GOLDENS) {
+        const web = await identityCommitment(g.secret);
+        const back = await wp.identityCommitment(g.secret);
+        if (web !== g.commit) idDrift.push(`web ${g.secret.slice(0, 6)}=${web} 黄金值=${g.commit}`);
+        if (back !== web) idDrift.push(`worker ${g.secret.slice(0, 6)}=${back} web=${web}`);
+      }
+      const freshSecret = identitySecret();
+      if (!wp.IDENTITY_SECRET_RE.test(freshSecret) || freshSecret.length !== 32) {
+        idDrift.push(`新生成 secret 不被后端形状接受：${freshSecret}`);
+      }
+      check(
+        "身份承诺两份实现逐条同值且命中内嵌黄金值（web 与 Worker 锁在一起）",
+        typeof wp.identityCommitment === "function" && idDrift.length === 0,
+        idDrift.join(" | ") || "后端缺 identityCommitment 导出"
+      );
+      check(
+        "身份承诺的域分隔前缀与承诺长度两端同值（24 / sukisu-identity-v2:）",
+        wp.IDENTITY_COMMIT_PREFIX === "sukisu-identity-v2:" &&
+          wp.IDENTITY_COMMIT_LEN === IDENTITY_COMMIT_LEN &&
+          IDENTITY_COMMIT_LEN === 24,
+        `worker prefix=${wp.IDENTITY_COMMIT_PREFIX} len=${wp.IDENTITY_COMMIT_LEN} web len=${IDENTITY_COMMIT_LEN}`
+      );
       /* 「口令已用过」的机器可读失败码：后端源码里已经有了（contrib/worker/src/index.ts:2318，
          used-nonce 命中的 403 响应体字面量），所以本机走进下面的是真检查那一支 —— 前后端的码
          逐字对齐，这是验证过的半边，不是未兑现的承诺。skip 支本身留着：contrib 工作树若退在
@@ -3493,12 +3605,23 @@ async function main() {
     );
 
     // 后端域的 preconnect 是首屏提速那一半；challenges.cloudflare.com 现在按需加载，
-    // 给它 preconnect 等于把刚省下的那条连接又提前建回来。
+    // 给它 preconnect 等于把刚省下的那条连接又提前建回来。preconnect 改为按 config 动态注入，
+    // HTML 里不再写死第二份域名。
     check(
-      "index.html 预连上传后端域，且不再预连 challenges.cloudflare.com",
-      /rel="preconnect" href="https:\/\/sukisu-module-api\.pages\.dev"/.test(html) &&
-        !/preconnect[^>]*challenges\.cloudflare\.com/.test(html),
-      "缺后端域 preconnect，或者又把 Turnstile 域提前连上了"
+      "index.html 不写死 preconnect；app.js 按 CONFIG.API_BASE / INDEX_URL 动态预连且不预连 Turnstile 域",
+      !/<link[^>]*rel="preconnect"/.test(html) &&
+        !/preconnect[^>]*challenges\.cloudflare\.com/.test(html) &&
+        /function injectPreconnects\(\)/.test(appSrc) &&
+        /\[CONFIG\.API_BASE, CONFIG\.INDEX_URL\]/.test(appSrc) &&
+        /injectPreconnects\(\);\s*\n\s*\$\("#brand-zh"\)/.test(appSrc),
+      "HTML 写死了 preconnect，或 app.js 没有按 config 动态注入"
+    );
+    check(
+      "配置来源 URL（INDEX_URL / ISSUES_URL）写进 DOM 前统一过 safeUrl",
+      /const href = safeUrl\(CONFIG\.INDEX_URL\)/.test(appSrc) &&
+        /const u = safeUrl\(\(CONFIG\.ISSUES_URL \|\| ""\)\.trim\(\)\)/.test(appSrc) &&
+        /if \(!u\) \{/.test(appSrc.slice(appSrc.indexOf("function renderIncAppeal()"), appSrc.indexOf("function renderIncLegend()"))) &&
+        /function mirrorDownloadUrl\(href\) \{\s*const clean = safeUrl\(href\);/.test(appSrc)
     );
   }
 
@@ -3727,9 +3850,11 @@ async function main() {
     {
       const realFetch = globalThis.fetch;
       const calls = [];
+      let lastRequest = null;
       const run = async (body, { status = 200, token = "a".repeat(64) } = {}) => {
-        globalThis.fetch = async (u) => {
+        globalThis.fetch = async (u, init) => {
           calls.push(String(typeof u === "string" ? u : u.url));
+          lastRequest = { url: String(u), headers: new Headers(init && init.headers) };
           return new Response(typeof body === "string" ? body : JSON.stringify(body), {
             status,
             headers: { "content-type": "application/json" },
@@ -3763,7 +3888,12 @@ async function main() {
             good.modules[0].version === "2.1.0",
           JSON.stringify(good.modules)
         );
-        check("请求打到 /mine 且令牌在查询串里", /\/mine\?token=/.test(calls[calls.length - 1]), calls[calls.length - 1]);
+        check(
+          "请求打到 /mine 且令牌走 Authorization: Bearer（不再进查询串）",
+          /\/mine$/.test(lastRequest?.url || "") &&
+            lastRequest?.headers.get("authorization") === `Bearer ${"a".repeat(64)}`,
+          JSON.stringify(lastRequest)
+        );
         const degraded = await run({ ok: true, degraded: true, modules: [] });
         check(
           "degraded:true 照样 ok:true（「这次没读到索引」不是失败，更不是「你没有模块」）",

@@ -1,6 +1,6 @@
 // 在浏览器里读 zip：解析中央目录，解压单个条目，只用原生能力（DecompressionStream）。
 // 为什么要在前端解包：服务端要求「module.prop 必须在 zip 根目录」，且 id / name / version /
-// versionCode / author / description 全部来自它。前端先解一次，既能在用户传 8MB 之前
+// versionCode / author / description 全部来自它。前端先解一次，既能在用户传大包之前
 // 就告诉他格式不对，也能把那六个输入框自动填掉。
 // 依赖 DecompressionStream('deflate-raw')：Chrome 80+ / Edge 84+ / Firefox 113+ / Safari 16.4+。
 // 不支持时不报错中断，只退回「手动填表」，功能不因此消失。
@@ -59,6 +59,9 @@ function readEocd(view) {
     const locator = eocd - 20;
     if (locator >= 0 && view.getUint32(locator, true) === EOCD64_LOCATOR_SIG) {
       const eocd64 = Number(view.getBigUint64(locator + 8, true));
+      if (!Number.isSafeInteger(eocd64) || eocd64 < 0 || eocd64 + 56 > size) {
+        throw new ZipError("zip64", "zip64 记录损坏，前端读不了，请重新打包后再上传");
+      }
       if (view.getUint32(eocd64, true) !== EOCD64_SIG) {
         throw new ZipError("zip64", "zip64 记录损坏，前端读不了，请重新打包后再上传");
       }
@@ -81,7 +84,12 @@ function parseZip64Extra(extra, { uncomp, comp, offset }) {
     const tag = extra.getUint16(p, true);
     const size = extra.getUint16(p + 2, true);
     p += 4;
+    if (p + size > extra.length) break; // extra 长度越界：按畸形尾部停止解析
     if (tag === 0x0001) {
+      const need = (uncomp ? 8 : 0) + (comp ? 8 : 0) + (offset ? 8 : 0);
+      if (need > size || p + need > extra.length) {
+        throw new ZipError("zip64", "条目的 zip64 扩展字段损坏，前端读不了，请重新打包后再上传");
+      }
       let q = p;
       if (uncomp) {
         out.uncompSize = Number(extra.getBigUint64(q, true));
@@ -97,6 +105,7 @@ function parseZip64Extra(extra, { uncomp, comp, offset }) {
       }
       break;
     }
+    if (size === 0) break; // 畸形零长 extra 不能前进，停住避免死循环
     p += size;
   }
   return out;
@@ -136,6 +145,9 @@ export function listEntries(arrayBuffer) {
     const extraLen = view.getUint16(p + 30, true);
     const commentLen = view.getUint16(p + 32, true);
     let localOffset = view.getUint32(p + 42, true);
+    if (p + 46 + nameLen + extraLen + commentLen > view.byteLength) {
+      throw new ZipError("truncated", "中央目录条目在文件尾部被截断，前端读不了，请重新打包后再上传");
+    }
 
     // 条目级 ZIP64：哨兵值在 extra field 里取真实 64 位值。
     const extra = new DataView(arrayBuffer, p + 46 + nameLen, extraLen);

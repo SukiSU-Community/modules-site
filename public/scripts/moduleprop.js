@@ -12,7 +12,9 @@ export function parseModuleProp(text) {
     if (eq <= 0) continue;
     const key = line.slice(0, eq).trim();
     const value = line.slice(eq + 1).trim();
-    if (value) out[key] = value;
+    // 与后端 parseModuleProp 同口径：重复键以后出现的为准（空值同样覆盖前值），
+    // 不在这里另造「空值不覆盖」的第二种语义。
+    out[key] = value;
   }
   return out;
 }
