@@ -518,6 +518,38 @@ async function main() {
     JSON.stringify(withEngage.modules.map((m) => [m.likes, m.comments]))
   );
 
+  /* 自动检查摘要（autoCheck）：缺省 / 畸形一律当作没有；合法形状里 features 按固定顺序排列。 */
+  const withAuto = normalizeIndex({
+    name: "自动检查索引",
+    modules: [
+      {
+        id: "ac-ok", name: "有自动检查", versions: [],
+        autoCheck: {
+          schema: "sukisu-auto-check-v1",
+          risk: "medium",
+          features: ["exec", "network", "unknown"],
+          counts: { high: 1, medium: 0, low: 0, info: 0 },
+          checkedAt: 1797683838000,
+        },
+      },
+      { id: "ac-old", name: "老条目", versions: [] },
+      {
+        id: "ac-bad", name: "坏摘要", versions: [],
+        autoCheck: { schema: "wrong", risk: "medium", features: [], checkedAt: 1797683838000 },
+      },
+    ],
+  });
+  const [acOk, acOld, acBad] = withAuto.modules;
+  check(
+    "autoCheck 合法形状按固定顺序归一",
+    acOk.autoCheck &&
+      acOk.autoCheck.risk === "medium" &&
+      JSON.stringify(acOk.autoCheck.features) === JSON.stringify(["network", "exec"]) &&
+      acOk.autoCheck.checkedAt === 1797683838000,
+    JSON.stringify(acOk.autoCheck)
+  );
+  check("autoCheck 缺省或畸形一律是 null，不猜风险等级", acOld.autoCheck === null && acBad.autoCheck === null);
+
 
   /* 评论是本站唯一一处「任何人写、所有人读」的内容。数据层只钉类型与原样：正文一个字都不改，
      所以在数据层测「转义」是测错了地方；这里测的是**不做**转义、以及头像那一格只放行 http(s)。 */

@@ -1278,6 +1278,27 @@ function engageCount(value) {
   return Number.isFinite(n) && n > 0 ? n : 0;
 }
 
+/** 自动检查标签的固定顺序，与索引仓库 scripts/auto-check.mjs 的 AUTO_CHECK_FEATURES 一致。 */
+export const AUTO_CHECK_FEATURES = ["network", "exec", "binary", "system", "delete", "privacy", "partial"];
+
+/**
+ * 归一索引里的 autoCheck 摘要。只认官方 schema 与 low/medium/high 三档；
+ * 形状读不懂就返回 null（界面不展示），不猜、不把未知字符串当风险等级。
+ */
+export function normalizeAutoCheck(raw) {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return null;
+  if (raw.schema !== "sukisu-auto-check-v1") return null;
+  if (!["low", "medium", "high"].includes(raw.risk)) return null;
+  const checkedAt = Math.floor(Number(raw.checkedAt));
+  if (!Number.isFinite(checkedAt) || checkedAt <= 0) return null;
+  const input = Array.isArray(raw.features) ? raw.features : [];
+  return {
+    risk: raw.risk,
+    features: AUTO_CHECK_FEATURES.filter((key) => input.includes(key)),
+    checkedAt,
+  };
+}
+
 export function normalizeIndex(json) {
   if (!json || typeof json !== "object" || !Array.isArray(json.modules)) {
     throw new BackendError("bad-response", "索引 JSON 里没有 modules 数组，不像 MMRL 格式。");
@@ -1326,6 +1347,8 @@ export function normalizeIndex(json) {
         // 与 app.js engageOf 的容错同一档，别让 undefined 一路漏到按钮的 aria-label 上。
         likes: engageCount(m.likes),
         comments: engageCount(m.comments),
+        // 自动检查摘要由索引仓库的可信脚本从审核报告算出；坏形状按没有处理。
+        autoCheck: normalizeAutoCheck(m.autoCheck),
       };
     }),
   };

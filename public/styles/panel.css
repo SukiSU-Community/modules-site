@@ -2221,6 +2221,72 @@ textarea:focus {
   color: var(--ink-3);
 }
 
+/* 自动检查：与源码证据同一个「更多」面板，但风险等级先给结论，再列标签与免责声明 */
+.mod__auto {
+  margin-top: 10px;
+  font: 400 11.5px/1.7 var(--mono);
+  color: var(--ink-3);
+}
+.mod__menu .mod__auto {
+  margin-top: 0;
+  margin-bottom: 10px;
+  padding-bottom: 10px;
+  border-bottom: 1px dashed var(--line);
+}
+.mod__auto-risk {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 6px;
+  padding: 6px 8px;
+  border-radius: var(--r);
+  border: 1px solid var(--line);
+  margin-bottom: 6px;
+}
+.mod__auto-risk-label {
+  font-weight: 700;
+}
+.mod__auto-risk--low .mod__auto-risk-label {
+  color: var(--mint);
+}
+.mod__auto-risk--medium .mod__auto-risk-label {
+  color: var(--amber);
+}
+.mod__auto-risk--high .mod__auto-risk-label {
+  color: var(--red);
+}
+.mod__auto-risk-hint {
+  color: var(--ink-2);
+}
+.mod__auto-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: grid;
+  gap: 4px;
+}
+.mod__auto-item {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 8px;
+}
+.mod__auto-item strong {
+  color: var(--ink-2);
+  font-weight: 600;
+}
+.mod__auto-item span {
+  color: var(--ink-3);
+}
+.mod__auto-empty {
+  margin: 4px 0 0;
+  color: var(--ink-2);
+}
+.mod__auto-note {
+  margin: 8px 0 0;
+  color: var(--ink-3);
+  font-size: 11px;
+}
+
 /* ---------------------------------------------------------------- 卡片上的赞与评论 */
 
 /* 页脚右侧这一组：两枚读数 + 下载。间距比页脚小一档 —— 它们是同一件事的三个入口，

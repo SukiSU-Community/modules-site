@@ -4998,6 +4998,78 @@ function repoChip(m) {
   return node("span", "chip chip--ok", m.repoLicense ? "✓ 开源" : "✓ 有公开源码");
 }
 
+/* ---------------------------------------------------------------- 自动检查 */
+
+const AUTO_CHECK_RISK = {
+  low: {
+    label: "低风险",
+    chip: "chip--ok",
+    hint: "没有扫出明显的敏感行为特征。",
+  },
+  medium: {
+    label: "中风险",
+    chip: "chip--warn",
+    hint: "扫出了一些需要留意的能力（例如联网、执行脚本），不代表模块有恶意。",
+  },
+  high: {
+    label: "高风险",
+    chip: "chip--bad",
+    hint: "扫出了会修改系统设置的代码特征，请谨慎使用并优先查看源码仓库。",
+  },
+};
+
+const AUTO_CHECK_FEATURE_TEXT = {
+  network: ["联网", "会发起网络请求（fetch、http、WebSocket 等）"],
+  exec: ["执行命令或脚本", "包里包含可执行的脚本或命令"],
+  binary: ["含二进制文件", "带二进制文件，无法逐行审阅内容"],
+  system: ["修改系统设置", "会修改启动属性、SELinux 策略等系统设置"],
+  delete: ["删除文件", "运行时会删除文件"],
+  privacy: ["含隐私类字串", "含邮箱、用户路径、密钥等字样的字符串"],
+  partial: ["未完全审阅", "有文件没完全读完（文件过多、压缩、加密等）"],
+};
+
+function autoCheckChip(m) {
+  const ac = m.autoCheck;
+  const info = ac && AUTO_CHECK_RISK[ac.risk];
+  if (!info) return null;
+  return node("span", `chip ${info.chip}`, `自动检查 · ${info.label}`);
+}
+
+/** 卡片「更多」里的自动检查块：风险等级 + 能力标签 + 检查时间 + 免责声明。 */
+function autoCheckBlock(m) {
+  const ac = m.autoCheck;
+  const info = ac && AUTO_CHECK_RISK[ac.risk];
+  if (!info) return null;
+  const box = node("div", "mod__auto");
+  box.append(node("div", "mod__repo-t", "自动检查"));
+  const risk = node("div", `mod__auto-risk mod__auto-risk--${ac.risk}`);
+  risk.append(node("strong", "mod__auto-risk-label", info.label));
+  risk.append(node("span", "mod__auto-risk-hint", info.hint));
+  box.append(risk);
+  if (ac.features.length) {
+    const list = node("ul", "mod__auto-list");
+    for (const key of ac.features) {
+      const text = AUTO_CHECK_FEATURE_TEXT[key];
+      if (!text) continue;
+      const item = node("li", "mod__auto-item");
+      item.append(node("strong", null, text[0]));
+      item.append(node("span", null, text[1]));
+      list.append(item);
+    }
+    box.append(list);
+  } else {
+    box.append(node("p", "mod__auto-empty", "没有扫出需要特别提示的能力特征。"));
+  }
+  box.append(
+    node(
+      "p",
+      "mod__auto-note",
+      `自动检查只标出代码特征，不代表模块有恶意 · 检查于 ${fmtDate(ac.checkedAt)}`
+    )
+  );
+  return box;
+}
+
 function repoFact(key, value) {
   const row = node("div", "mod__repo-row");
   row.append(node("span", "mod__repo-k", key));
@@ -5206,6 +5278,8 @@ function modRow(m, q) {
   if (m.verified) hd.append(node("span", "chip chip--ok", "已核实"));
   const rchip = repoChip(m);
   if (rchip) hd.append(rchip);
+  const achip = autoCheckChip(m);
+  if (achip) hd.append(achip);
   li.append(hd);
 
   if (m.description) {
@@ -5268,6 +5342,8 @@ function modMenu(m, latest) {
   sum.title = "源码信息与举报";
   det.append(sum);
   const panel = node("div", "mod__menu");
+  const autoCheck = autoCheckBlock(m);
+  if (autoCheck) panel.append(autoCheck);
   panel.append(repoEvidence(m));
   if (canReport) {
     // 举报带着 id 与 versionCode 过去：签名的两个来源就不用用户手打。
