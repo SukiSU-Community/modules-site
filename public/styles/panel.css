@@ -1908,6 +1908,120 @@ textarea:focus {
   font-size: 15px;
 }
 
+/* 模块库筛选与排序（搜索框下方）：两行芯片 + 一行下拉与按钮。
+   芯片是 aria-pressed 开关：点一下选中（琥珀高亮）、再点取消；窄屏芯片行横向滚动，
+   下拉与清除按钮自动换行。配色沿用站里的面板 / 描边 / 琥珀那一套变量，日夜主题通用。 */
+.filters {
+  display: grid;
+  gap: 8px;
+  margin: -4px 0 16px;
+  padding: 12px 14px;
+  border: 1px solid var(--line);
+  border-radius: var(--r);
+  background: var(--panel);
+}
+.frow {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+.frow--ctrl {
+  flex-wrap: wrap;
+  row-gap: 8px;
+}
+.flab {
+  flex: 0 0 auto;
+  font: 600 11px/1.4 var(--mono);
+  letter-spacing: 0.08em;
+  color: var(--ink-3);
+  white-space: nowrap;
+}
+.fchips {
+  display: flex;
+  gap: 6px;
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow-x: auto;
+  padding: 2px 1px;
+  scrollbar-width: none;
+}
+.fchips::-webkit-scrollbar {
+  display: none;
+}
+.fchip {
+  appearance: none;
+  flex: 0 0 auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 5px 10px;
+  font: 600 12px/1.35 var(--sans);
+  letter-spacing: 0.02em;
+  color: var(--ink-2);
+  background: var(--well);
+  border: 1px solid var(--line-2);
+  border-radius: 999px;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background 0.16s var(--ease), border-color 0.16s var(--ease), color 0.16s var(--ease);
+}
+.fchip:hover {
+  color: var(--ink);
+  border-color: var(--line-hover);
+}
+.fchip.is-on {
+  color: var(--amber);
+  border-color: var(--amber-line);
+  background: var(--amber-wash);
+}
+.fchip:focus-visible,
+.fsel select:focus-visible {
+  outline: 2px solid var(--amber);
+  outline-offset: 2px;
+}
+.fsel {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+.fsel select {
+  max-width: 180px;
+  padding: 5px 12px;
+  /* 16px 与站里其他输入框同一条规则：iOS 聚焦 <16px 的控件会自动放大整页。 */
+  font-size: 16px;
+  line-height: 1.35;
+  color: var(--ink);
+  background: var(--void-2);
+  border: 1px solid var(--line-2);
+  border-radius: 999px;
+  cursor: pointer;
+  transition: border-color 0.16s var(--ease);
+}
+.fsel select:hover {
+  border-color: var(--line-hover);
+}
+#fi-clear {
+  margin-left: auto;
+}
+@media (max-width: 620px) {
+  .filters {
+    padding: 10px 12px;
+  }
+  .fsel {
+    flex: 1 1 140px;
+  }
+  .fsel select {
+    width: 100%;
+    max-width: none;
+    min-width: 0;
+  }
+  #fi-clear {
+    margin-left: 0;
+  }
+}
+
 /* 模块库的「国内镜像」开关：原生复选框藏掉，用一条轨道 + 滑块画成小开关。
    默认开（state.mirror），关掉就回到 GitHub 直连。 */
 .mirror {

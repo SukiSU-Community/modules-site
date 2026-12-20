@@ -1278,6 +1278,12 @@ function engageCount(value) {
   return Number.isFinite(n) && n > 0 ? n : 0;
 }
 
+/** 毫秒时间戳归一：缺失 / 非数字 / 非正数一律 0（排序时 0 表示「没有时间」，排最后）。 */
+function stampCount(value) {
+  const n = Math.floor(Number(value));
+  return Number.isFinite(n) && n > 0 ? n : 0;
+}
+
 /** 自动检查标签的固定顺序，与索引仓库 scripts/auto-check.mjs 的 AUTO_CHECK_FEATURES 一致。 */
 export const AUTO_CHECK_FEATURES = ["network", "exec", "binary", "system", "delete", "privacy", "partial"];
 
@@ -1347,11 +1353,130 @@ export function normalizeIndex(json) {
         // 与 app.js engageOf 的容错同一档，别让 undefined 一路漏到按钮的 aria-label 上。
         likes: engageCount(m.likes),
         comments: engageCount(m.comments),
+        // GitHub 星标（Worker 抓取回写，只有带仓库的模块才有）与首次提交时间：筛选排序要用，
+        // 缺失 / 脏值一律 0 —— 和 likes / comments 同一条容错规则。
+        stars: engageCount(m.stars),
+        submittedAt: stampCount(m.submittedAt),
         // 自动检查摘要由索引仓库的可信脚本从审核报告算出；坏形状按没有处理。
         autoCheck: normalizeAutoCheck(m.autoCheck),
       };
     }),
   };
+}
+
+/* ---------------------------------------------------------- 模块库筛选与排序 */
+
+/** 自动检查风险等级（低 → 中 → 高），normalizeAutoCheck 只认这三档。 */
+export const MODULE_RISKS = ["low", "medium", "high"];
+
+/** 模块热度 = 站内点赞 + GitHub 星标；缺失 / 脏值按 0。 */
+export function moduleHeat(m) {
+  const likes = Math.floor(Number(m && m.likes));
+  const stars = Math.floor(Number(m && m.stars));
+  return (Number.isFinite(likes) && likes > 0 ? likes : 0) + (Number.isFinite(stars) && stars > 0 ? stars : 0);
+}
+
+/** 最近更新时间：最新版本的 publishedAt / time 与模块 submittedAt 里能拿到的最大值；都没有为 0。 */
+export function moduleUpdatedAt(m) {
+  const latest = m && m.latest;
+  let best = 0;
+  for (const raw of [m && m.submittedAt, latest && latest.publishedAt, latest && latest.time]) {
+    const n = Math.floor(Number(raw));
+    if (Number.isFinite(n) && n > best) best = n;
+  }
+  return best;
+}
+
+const MODULE_NAME_COLLATOR = new Intl.Collator("zh-Hans-CN", { numeric: true, sensitivity: "base" });
+
+function compareModuleName(a, b) {
+  return (
+    MODULE_NAME_COLLATOR.compare(String((a && a.name) || ""), String((b && b.name) || "")) ||
+    String((a && a.id) || "").localeCompare(String((b && b.id) || ""))
+  );
+}
+
+function moduleHasOpenSource(m) {
+  return Boolean(m && m.repoUrl && m.repoVerified === true && m.repoCoversLatest === true);
+}
+
+/**
+ * 单枚模块是否通过筛选（搜索口径与原来浏览页一致）：
+ *   · 不同维度之间「同时满足」（AND）；
+ *   · 风险等级多选是「满足任意一个」（OR）；
+ *   · 能力特征是「排除」语义 —— 模块带有勾选的任一特征就不通过；
+ *   · 风险或特征筛选启用时，没有 autoCheck 的模块不通过（不能确认符合条件就不算过）；
+ *   · repoOnly 认「开源」那一种状态：有仓库 + 校验通过 + 覆盖最新版；
+ *   · query 对 id / name / author / description 做大小写不敏感包含匹配。
+ */
+export function modulePassesFilters(m, f = {}) {
+  const risk = Array.isArray(f.risk) ? f.risk : [];
+  const feat = Array.isArray(f.feat) ? f.feat : [];
+  const ac = m && m.autoCheck ? m.autoCheck : null;
+  if (risk.length && !(ac && risk.includes(ac.risk))) return false;
+  if (feat.length) {
+    if (!ac || !Array.isArray(ac.features)) return false;
+    if (ac.features.some((key) => feat.includes(key))) return false;
+  }
+  if (f.repoOnly && !moduleHasOpenSource(m)) return false;
+  if (f.author && String((m && m.author) || "").trim() !== String(f.author).trim()) return false;
+  if (f.uploader && String((m && m.uploader) || "").trim() !== String(f.uploader).trim()) return false;
+  const low = String(f.query || "").trim().toLowerCase();
+  if (low) {
+    const hay = [m && m.id, m && m.name, m && m.author, m && m.description];
+    if (!hay.some((v) => String(v || "").toLowerCase().includes(low))) return false;
+  }
+  return true;
+}
+
+/**
+ * 按筛选条件与排序键返回新数组（不改原数组）。
+ * sort: ""（保持索引原顺序）| "heat"（热度降序：同分先比点赞，再按名称）
+ *     | "recent"（最近更新降序：没有时间的排最后）| "name"（名称 A→Z）
+ */
+export function selectModules(modules, opts = {}) {
+  const list = (Array.isArray(modules) ? modules : []).filter((m) => modulePassesFilters(m, opts));
+  const sort = opts.sort || "";
+  if (sort === "heat") {
+    list.sort((a, b) => {
+      const d = moduleHeat(b) - moduleHeat(a);
+      if (d) return d;
+      const l = (Number(b && b.likes) || 0) - (Number(a && a.likes) || 0);
+      if (l) return l;
+      return compareModuleName(a, b);
+    });
+  } else if (sort === "recent") {
+    list.sort((a, b) => {
+      const ta = moduleUpdatedAt(a);
+      const tb = moduleUpdatedAt(b);
+      if (ta === tb) return 0; // 稳定排序：时间相同的保持索引原顺序
+      if (!ta) return 1;
+      if (!tb) return -1;
+      return tb - ta;
+    });
+  } else if (sort === "name") {
+    list.sort(compareModuleName);
+  }
+  return list;
+}
+
+/**
+ * 作者 / 上传者筛选项：从当前索引动态去重，按模块数从多到少排，同数按名称排。
+ * 空串不进选项（没有署名就不占一个「(空)」选项）。
+ */
+export function moduleFacets(modules) {
+  const tally = (pick) => {
+    const counts = new Map();
+    for (const m of Array.isArray(modules) ? modules : []) {
+      const v = String(pick(m) || "").trim();
+      if (!v) continue;
+      counts.set(v, (counts.get(v) || 0) + 1);
+    }
+    return [...counts.entries()]
+      .sort((a, b) => b[1] - a[1] || MODULE_NAME_COLLATOR.compare(a[0], b[0]))
+      .map(([value, count]) => ({ value, count }));
+  };
+  return { authors: tally((m) => m.author), uploaders: tally((m) => m.uploader) };
 }
 
 /* ---------------------------------------------------------- 处置公示（下架 / 拉黑） */

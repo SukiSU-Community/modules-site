@@ -20,6 +20,10 @@ import {
   fetchEvidence,
   evidenceUrlFor,
   dispositionsUrl,
+  AUTO_CHECK_FEATURES,
+  MODULE_RISKS,
+  selectModules,
+  moduleFacets,
   byLink,
   bySeal,
   KIND_LABELS,
@@ -158,6 +162,14 @@ const state = {
   // 它是「一次动作一个结论」那一格；卡上那份（card.ack）只装后端逐枚回执。
   batchResult: null,
   query: "",
+  /* 模块库的筛选与排序：地址栏参数（q / sort / risk / feat / repo / author / uploader）是唯一来源，
+     控件变化时写回地址栏再重画（见 syncIndexHash / readIndexParams）。 */
+  sort: "", // ""（索引原顺序）| heat | recent | name
+  risk: [], // MODULE_RISKS 的子集；同一维度多选 = 满足任意一个
+  feat: [], // AUTO_CHECK_FEATURES 的子集；排除语义 —— 模块含其中任一特征就不显示
+  repoOnly: false,
+  author: "",
+  uploader: "",
   // 模块库的「国内镜像」开关：只管下载按钮的地址。这里只是「默认开」这一个默认值，
   // 真实取值在 bindMirror() 里从 localStorage 读回（状态对象在 MIRROR_KEY 之前初始化，
   // 在字面量里直接读会踩 const 的 TDZ，读不到就成了永远默认开）。
@@ -673,6 +685,8 @@ function renderRoute() {
   if (name !== "index") state.commentOpen = "";
   // 状态表里有「实测状态」这种会随时间变的内容，进 about 时重画一次，别让人看到过期值
   if (name === "about") renderAbout();
+  // 模块库的搜索 / 筛选 / 排序都以地址栏为准：进这一屏就按参数还原控件状态（缺省即全部重置）。
+  if (name === "index") readIndexParams(params);
   if (params.has("q")) {
     state.query = params.get("q") || "";
     $("#q").value = state.query;
@@ -4853,10 +4867,192 @@ function skeletonCard(i) {
   return li;
 }
 
+/* ---------------------------------------------- 模块库筛选与排序（工具条下方的 .filters） */
+
+/** 排序键的合法取值（不含默认的空串），与 index.html 的下拉选项一一对应。 */
+const INDEX_SORTS = ["heat", "recent", "name"];
+const RISK_CHIP_LABELS = { low: "低风险", medium: "中风险", high: "高风险" };
+/** 能力特征芯片的短标签：比卡片详情里那句完整说明短，只为了塞进一行芯片。 */
+const FEATURE_CHIP_LABELS = {
+  network: "联网",
+  exec: "执行命令",
+  binary: "含二进制",
+  system: "修改系统设置",
+  delete: "删除文件",
+  privacy: "隐私类字串",
+  partial: "未完全审阅",
+};
+
+/** 按固定词表顺序过滤并去重 URL 里的一串取值（非法值、重复值、空串一律丢掉）。 */
+function pickAllowed(raw, allowed) {
+  const set = new Set(String(raw || "").split(","));
+  return allowed.filter((v) => set.has(v));
+}
+
+/** 当前是否有任何筛选条件在生效（不含搜索词与排序：那两格各有自己的控件）。 */
+function activeIndexFilters() {
+  return (
+    state.risk.length > 0 ||
+    state.feat.length > 0 ||
+    state.repoOnly ||
+    state.author !== "" ||
+    state.uploader !== ""
+  );
+}
+
+/** 把地址栏参数读进 state 与搜索框（进入模块库这一屏时调用；缺省参数即全部重置）。 */
+function readIndexParams(params) {
+  state.query = params.get("q") || "";
+  const qInput = $("#q");
+  if (qInput) qInput.value = state.query;
+  const sort = params.get("sort") || "";
+  state.sort = INDEX_SORTS.includes(sort) ? sort : "";
+  state.risk = pickAllowed(params.get("risk"), MODULE_RISKS);
+  state.feat = pickAllowed(params.get("feat"), AUTO_CHECK_FEATURES);
+  state.repoOnly = params.get("repo") === "1";
+  state.author = (params.get("author") || "").trim();
+  state.uploader = (params.get("uploader") || "").trim();
+}
+
+/** 由 state 拼出规范的模块库地址（默认值不写进地址，分享链接尽量短）。 */
+function indexHash() {
+  const params = new URLSearchParams();
+  if (state.query.trim()) params.set("q", state.query);
+  if (state.sort) params.set("sort", state.sort);
+  if (state.risk.length) params.set("risk", state.risk.join(","));
+  if (state.feat.length) params.set("feat", state.feat.join(","));
+  if (state.repoOnly) params.set("repo", "1");
+  if (state.author) params.set("author", state.author);
+  if (state.uploader) params.set("uploader", state.uploader);
+  // 列表参数里的逗号按原样留在地址里（risk=low,medium 比 low%2Cmedium 好读）；
+  // URLSearchParams 解析时照样按一个值读回来。
+  return canonicalHash("index", params).replace(/%2C/gi, ",");
+}
+
+/** 原地替换地址栏（不往后退历史里塞记录），已在模块库时地址没变就不动。 */
+function syncIndexHash() {
+  if (parseHash().name !== "index") return;
+  const next = indexHash();
+  if (location.hash !== next) history.replaceState(null, "", next);
+}
+
+/** 筛选或排序一变就写地址栏并重画；搜索框自己的防抖走 bindSearch。 */
+function commitIndexView() {
+  syncIndexHash();
+  if (parseHash().name === "index") renderIndex();
+}
+
+/** 「清除筛选」：只清筛选条件，搜索词与排序保持原样（排序下拉自己有“默认”选项）。 */
+function clearIndexFilters() {
+  state.risk = [];
+  state.feat = [];
+  state.repoOnly = false;
+  state.author = "";
+  state.uploader = "";
+  commitIndexView();
+}
+
+/** 建一次筛选芯片与下拉/按钮的事件绑定（静态节点只绑一次）。 */
+function buildIndexFilterControls() {
+  const riskBox = $("#fi-risk");
+  if (!riskBox) return; // 页面里没有这一块（旧缓存裁剪版）就当功能不存在
+  for (const key of MODULE_RISKS) {
+    const b = node("button", "fchip", RISK_CHIP_LABELS[key] || key);
+    b.type = "button";
+    b.dataset.risk = key;
+    b.setAttribute("aria-pressed", "false");
+    b.addEventListener("click", () => {
+      const on = state.risk.includes(key);
+      state.risk = on ? state.risk.filter((v) => v !== key) : MODULE_RISKS.filter((v) => v === key || state.risk.includes(v));
+      commitIndexView();
+    });
+    riskBox.append(b);
+  }
+  const featBox = $("#fi-feat");
+  for (const key of AUTO_CHECK_FEATURES) {
+    const label = FEATURE_CHIP_LABELS[key] || key;
+    const b = node("button", "fchip", label);
+    b.type = "button";
+    b.dataset.feat = key;
+    b.setAttribute("aria-pressed", "false");
+    b.addEventListener("click", () => {
+      const on = state.feat.includes(key);
+      state.feat = on ? state.feat.filter((v) => v !== key) : AUTO_CHECK_FEATURES.filter((v) => v === key || state.feat.includes(v));
+      commitIndexView();
+    });
+    featBox.append(b);
+  }
+  const repo = $("#fi-repo");
+  repo.addEventListener("click", () => {
+    state.repoOnly = !state.repoOnly;
+    commitIndexView();
+  });
+  $("#fi-sort").addEventListener("change", (e) => {
+    state.sort = INDEX_SORTS.includes(e.target.value) ? e.target.value : "";
+    commitIndexView();
+  });
+  $("#fi-author").addEventListener("change", (e) => {
+    state.author = e.target.value;
+    commitIndexView();
+  });
+  $("#fi-uploader").addEventListener("change", (e) => {
+    state.uploader = e.target.value;
+    commitIndexView();
+  });
+  $("#fi-clear").addEventListener("click", clearIndexFilters);
+}
+
+/** 作者 / 上传者下拉的选项：动态去重 + 计数；当前值不在选项里（链接写着一个已消失的作者）也保留显示。 */
+function fillFacetSelect(select, items, current, allLabel) {
+  const opts = [];
+  const add = (value, text) => {
+    const o = node("option", null, text);
+    o.value = value;
+    opts.push(o);
+  };
+  add("", allLabel);
+  let found = false;
+  for (const it of items) {
+    if (it.value === current) found = true;
+    add(it.value, `${it.value}（${it.count}）`);
+  }
+  if (current && !found) add(current, `${current}（0）`);
+  select.replaceChildren(...opts);
+  select.value = current;
+}
+
+/** 把 state 里的筛选/排序状态画到控件上（选项、选中态、清除按钮显隐）。 */
+function paintIndexFilters(modules) {
+  const box = $("#index-filters");
+  if (!box) return;
+  box.hidden = false;
+  const facets = moduleFacets(modules);
+  fillFacetSelect($("#fi-author"), facets.authors, state.author, "全部作者");
+  fillFacetSelect($("#fi-uploader"), facets.uploaders, state.uploader, "全部上传者");
+  $("#fi-sort").value = state.sort;
+  for (const b of $$("#fi-risk .fchip")) {
+    const on = state.risk.includes(b.dataset.risk);
+    b.classList.toggle("is-on", on);
+    b.setAttribute("aria-pressed", on ? "true" : "false");
+  }
+  for (const b of $$("#fi-feat .fchip")) {
+    const on = state.feat.includes(b.dataset.feat);
+    b.classList.toggle("is-on", on);
+    b.setAttribute("aria-pressed", on ? "true" : "false");
+  }
+  const repo = $("#fi-repo");
+  repo.classList.toggle("is-on", state.repoOnly);
+  repo.setAttribute("aria-pressed", state.repoOnly ? "true" : "false");
+  $("#fi-clear").hidden = !activeIndexFilters();
+}
+
 function renderIndex() {
   const list = $("#mods");
   const shell = $("#index-state");
+  const filtersBox = $("#index-filters");
   list.removeAttribute("aria-busy");
+  // 早退分支（未配置 / 加载失败 / 骨架屏）里不显示筛选条，数据到位后由 paintIndexFilters 亮出来。
+  if (filtersBox) filtersBox.hidden = true;
 
   if (!IS_INDEX_CONFIGURED) {
     list.textContent = "";
@@ -4879,9 +5075,9 @@ function renderIndex() {
     return;
   }
 
+  let staleError = "";
   if (state.indexError) {
-    const stale = Boolean(state.index);
-    if (!stale) {
+    if (!state.index) {
       list.textContent = "";
       $("#index-readout").textContent = "无法读取模块库";
       $("#index-readout").classList.add("bad");
@@ -4895,18 +5091,10 @@ function renderIndex() {
       shell.append(retry);
       return;
     }
-    // 回源失败但本地还有旧缓存：保留旧列表，明确标注「缓存数据，可能不是最新」，
-    // 不把过期索引当成当前实况展示。
-    $("#index-readout").textContent = "无法刷新模块库 · 展示本地缓存，可能不是最新";
-    $("#index-readout").classList.add("bad");
-    shell.hidden = false;
-    shell.textContent = "";
-    shell.append(node("p", null, `${state.indexError}（以下为本地缓存数据，可能不是最新）`));
-    const retry = node("button", "btn btn--ghost btn--sm", "重试");
-    retry.type = "button";
-    retry.addEventListener("click", loadIndex);
-    shell.append(retry);
-    return;
+    /* 回源失败但本地还有旧缓存：不能在这里提前 return —— 那会把筛选条藏掉、列表停在旧画面，
+       筛选/排序/搜索也都点不动。记下错误照常走下面的筛选、排序与列表绘制，
+       「缓存数据，可能不是最新」的提示与重试按钮交给 paintStaleNotice() 放进外壳。 */
+    staleError = state.indexError;
   }
 
   if (!state.index) {
@@ -4930,20 +5118,43 @@ function renderIndex() {
 
   const { lastUpdate, modules } = state.index;
   const idxReadout = $("#index-readout");
-  idxReadout.classList.remove("bad");
-  // 日期包成 .nb 块整体不断行（「更新 2026-10-」/「11 11:02」拆开读起来像两段）
-  idxReadout.replaceChildren(
-    `公共模块索引 · ${modules.length} 个模块`,
-    ...(lastUpdate ? [" · 更新 ", node("span", "nb", fmtDate(lastUpdate))] : [])
-  );
+  if (staleError) {
+    idxReadout.textContent = "无法刷新模块库 · 展示本地缓存，可能不是最新";
+    idxReadout.classList.add("bad");
+  } else {
+    idxReadout.classList.remove("bad");
+    // 日期包成 .nb 块整体不断行（「更新 2026-10-」/「11 11:02」拆开读起来像两段）
+    idxReadout.replaceChildren(
+      `公共模块索引 · ${modules.length} 个模块`,
+      ...(lastUpdate ? [" · 更新 ", node("span", "nb", fmtDate(lastUpdate))] : [])
+    );
+  }
+
+  /** 回源失败但还有旧缓存时，把「缓存数据，可能不是最新」提示和重试按钮放进外壳（与空态共用同一块）。 */
+  const paintStaleNotice = () => {
+    if (!staleError) return;
+    shell.hidden = false;
+    shell.textContent = "";
+    shell.append(node("p", null, `${staleError}（以下为本地缓存数据，可能不是最新）`));
+    const retry = node("button", "btn btn--ghost btn--sm", "重试");
+    retry.type = "button";
+    retry.addEventListener("click", loadIndex);
+    shell.append(retry);
+  };
 
   const q = state.query;
   const low = q.trim().toLowerCase();
-  const shown = low
-    ? modules.filter((m) =>
-        [m.id, m.name, m.author, m.description].some((v) => String(v).toLowerCase().includes(low))
-      )
-    : modules;
+  // 筛选与排序口径全在 api.js 的 selectModules 里（自检直接测那份），这里只传当前状态。
+  const shown = selectModules(modules, {
+    query: q,
+    sort: state.sort,
+    risk: state.risk,
+    feat: state.feat,
+    repoOnly: state.repoOnly,
+    author: state.author,
+    uploader: state.uploader,
+  });
+  paintIndexFilters(modules);
 
   $("#count").textContent = "";
   const c = $("#count");
@@ -4956,6 +5167,39 @@ function renderIndex() {
     list.hidden = true;
     shell.hidden = false;
     shell.textContent = "";
+    paintStaleNotice();
+    const filtered = activeIndexFilters();
+    const matched = low ? selectModules(modules, { query: q }).length : 0;
+    // 筛选把结果筛空时，跟下架公示无关：给“放宽/清除筛选”的出口，不去查公示。
+    // 但「搜索词本身就一条都搜不到」仍走下面的原逻辑（查一次公示看是不是被下架了）。
+    if (filtered && !(low && matched === 0)) {
+      shell.append(
+        node(
+          "div",
+          "empty__t",
+          low ? "没有同时符合搜索与筛选条件的模块" : "没有符合筛选条件的模块"
+        )
+      );
+      shell.append(
+        node(
+          "p",
+          null,
+          low && matched
+            ? `匹配「${q}」的模块有 ${matched} 个，但都不符合当前筛选条件。可以放宽或清除筛选再看。`
+            : "当前筛选条件组合下没有模块。可以放宽条件，或清除筛选查看全部。"
+        )
+      );
+      const clear = node("button", "btn btn--ghost btn--sm", "清除筛选");
+      clear.type = "button";
+      clear.addEventListener("click", clearIndexFilters);
+      shell.append(clear);
+      return;
+    }
+    if (!low) {
+      shell.append(node("div", "empty__t", "模块库中还没有模块"));
+      shell.append(node("p", null, "第一个模块上传并通过检查后，会出现在这里。"));
+      return;
+    }
     shell.append(node("div", "empty__t", `模块库中没有「${q}」`));
     const hit = ledgerHitFor(q);
     if (hit) {
@@ -4982,7 +5226,9 @@ function renderIndex() {
     return;
   }
   list.hidden = false;
-  shell.hidden = true;
+  // 正常情况列表在上、外壳收起；回源失败有旧缓存时列表与缓存提示同时在场（两者互不覆盖）。
+  if (staleError) paintStaleNotice();
+  else shell.hidden = true;
   for (const m of shown) list.append(modRow(m, q));
   // 展开的那一枚如果不在这一批里（搜索换了词），状态就作废：否则它下次回到列表时
   // 会没人点过就自己展开。
@@ -6465,6 +6711,8 @@ function bindSearch() {
   const input = $("#q");
   const apply = debounce(() => {
     state.query = input.value;
+    // 搜索词也是地址栏状态的一部分（与筛选/排序同一套参数），原地替换不写后退历史。
+    if (parseHash().name === "index") syncIndexHash();
     if (parseHash().name === "index") renderIndex();
   }, 140);
   input.addEventListener("input", apply);
@@ -7770,6 +8018,7 @@ function init() {
   bindCheck();
   bindConfirm();
   bindSearch();
+  buildIndexFilterControls();
   bindMirror();
   bindIncSearch();
   bindReport();

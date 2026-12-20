@@ -550,6 +550,138 @@ async function main() {
   );
   check("autoCheck 缺省或畸形一律是 null，不猜风险等级", acOld.autoCheck === null && acBad.autoCheck === null);
 
+  /* 模块库筛选与排序：normalizeIndex 补出的 stars / submittedAt，以及 api.js 里的纯函数口径。
+     app.js 只负责把 state 传给 selectModules 并画出来；规则在这里逐条钉死。 */
+  console.log("\n[7a] 模块库筛选与排序（api.js 数据层口径）");
+  const { MODULE_RISKS, moduleHeat, moduleUpdatedAt, selectModules, moduleFacets } = await import(
+    "../public/scripts/api.js"
+  );
+  const filterIndex = normalizeIndex({
+    name: "筛选排序索引",
+    modules: [
+      {
+        id: "m-low", name: "alpha", author: "作者甲", uploader: "上传者A",
+        likes: 3, stars: 2, submittedAt: 1000,
+        repoUrl: "https://github.com/o/a", repoVerified: true, repoCoversLatest: true,
+        autoCheck: { schema: "sukisu-auto-check-v1", risk: "low", features: ["binary"], checkedAt: 1 },
+        versions: [{ version: "v1", versionCode: 1, time: 2000, publishedAt: 3000 }],
+      },
+      {
+        id: "m-med", name: "Beta", author: "作者乙", uploader: "上传者A",
+        likes: 5, stars: 0, submittedAt: 5000,
+        repoUrl: "https://github.com/o/b", repoVerified: true, repoCoversLatest: true,
+        autoCheck: { schema: "sukisu-auto-check-v1", risk: "medium", features: ["network", "exec"], checkedAt: 1 },
+        versions: [{ version: "v2", versionCode: 2, time: 1000, publishedAt: 2500 }],
+      },
+      {
+        id: "m-high", name: "Gamma", author: "作者甲", uploader: "",
+        likes: 20, stars: "30", submittedAt: "x",
+        repoUrl: "https://github.com/o/c", repoVerified: true, repoCoversLatest: false,
+        autoCheck: { schema: "sukisu-auto-check-v1", risk: "high", features: ["system"], checkedAt: 1 },
+        versions: [{ version: "v3", versionCode: 3, time: 9000 }],
+      },
+      { id: "m-old", name: "老条目", author: "", uploader: "", likes: 0, versions: [] },
+    ],
+  });
+  const [sLow, sMed, sHigh, sOld] = filterIndex.modules;
+  const fIds = (list) => list.map((m) => m.id).join(",");
+  check(
+    "stars / submittedAt 读出并归一（脏值归 0）",
+    sLow.stars === 2 && sLow.submittedAt === 1000 && sHigh.stars === 30 && sHigh.submittedAt === 0 && sOld.stars === 0,
+    `${sLow.stars}/${sLow.submittedAt} ${sHigh.stars}/${sHigh.submittedAt} ${sOld.stars}`
+  );
+  check(
+    "moduleHeat = likes + stars，缺失按 0",
+    moduleHeat(sLow) === 5 && moduleHeat(sHigh) === 50 && moduleHeat(sOld) === 0,
+    `${moduleHeat(sLow)} ${moduleHeat(sHigh)} ${moduleHeat(sOld)}`
+  );
+  check(
+    "moduleUpdatedAt 取 submittedAt / publishedAt / time 最大值，都没有为 0",
+    moduleUpdatedAt(sLow) === 3000 && moduleUpdatedAt(sMed) === 5000 && moduleUpdatedAt(sHigh) === 9000 && moduleUpdatedAt(sOld) === 0,
+    `${moduleUpdatedAt(sLow)} ${moduleUpdatedAt(sMed)} ${moduleUpdatedAt(sHigh)} ${moduleUpdatedAt(sOld)}`
+  );
+  check("MODULE_RISKS 固定低→中→高", JSON.stringify(MODULE_RISKS) === JSON.stringify(["low", "medium", "high"]));
+
+  const allMods = filterIndex.modules;
+  const beforeSort = fIds(allMods);
+  check("默认排序保持索引原顺序", fIds(selectModules(allMods, {})) === "m-low,m-med,m-high,m-old", fIds(selectModules(allMods, {})));
+  check(
+    "风险多选是 OR（低+中不含高），缺 autoCheck 的老模块被排除",
+    fIds(selectModules(allMods, { risk: ["low", "medium"] })) === "m-low,m-med",
+    fIds(selectModules(allMods, { risk: ["low", "medium"] }))
+  );
+  check(
+    "能力特征是排除语义：不含 network 的只剩 m-low 与 m-high",
+    fIds(selectModules(allMods, { feat: ["network"] })) === "m-low,m-high",
+    fIds(selectModules(allMods, { feat: ["network"] }))
+  );
+  check(
+    "风险或特征筛选启用时，缺 autoCheck 的模块一律不通过",
+    fIds(selectModules(allMods, { feat: ["system"] })) === "m-low,m-med" &&
+      fIds(selectModules(allMods, { risk: ["high"] })) === "m-high"
+  );
+  check(
+    "只看开源 = 有仓库 + 校验通过 + 覆盖最新版",
+    fIds(selectModules(allMods, { repoOnly: true })) === "m-low,m-med",
+    fIds(selectModules(allMods, { repoOnly: true }))
+  );
+  check("作者精确匹配", fIds(selectModules(allMods, { author: "作者甲" })) === "m-low,m-high");
+  check("上传者精确匹配，空上传者不会命中", fIds(selectModules(allMods, { uploader: "上传者A" })) === "m-low,m-med");
+  check(
+    "不同维度之间是 AND：低/中风险 + 只看开源 + 排除 network → 只剩 m-low",
+    fIds(selectModules(allMods, { risk: ["low", "medium"], repoOnly: true, feat: ["network"] })) === "m-low"
+  );
+  check(
+    "搜索词与筛选叠加（AND），搜索本身大小写不敏感",
+    fIds(selectModules(allMods, { query: "作者甲", repoOnly: true })) === "m-low" &&
+      fIds(selectModules(allMods, { query: "beta" })) === "m-med"
+  );
+  check(
+    "热度降序：同分先比点赞（Beta 5 赞在 alpha 3 赞前），再看名称；缺失按 0 排最后",
+    fIds(selectModules(allMods, { sort: "heat" })) === "m-high,m-med,m-low,m-old",
+    fIds(selectModules(allMods, { sort: "heat" }))
+  );
+  check(
+    "最近更新降序：取三者最大值，没有时间的排最后",
+    fIds(selectModules(allMods, { sort: "recent" })) === "m-high,m-med,m-low,m-old",
+    fIds(selectModules(allMods, { sort: "recent" }))
+  );
+  check(
+    "名称 A→Z（中文按拼音排在英文前，英文不区分大小写）",
+    fIds(selectModules(allMods, { sort: "name" })) === "m-old,m-low,m-med,m-high",
+    fIds(selectModules(allMods, { sort: "name" }))
+  );
+  check("排序不改动原数组顺序", fIds(allMods) === beforeSort);
+  const facets = moduleFacets(allMods);
+  check(
+    "作者选项去重、按模块数降序，空署名不进选项",
+    JSON.stringify(facets.authors) === JSON.stringify([{ value: "作者甲", count: 2 }, { value: "作者乙", count: 1 }]),
+    JSON.stringify(facets.authors)
+  );
+  check(
+    "上传者选项去重，空上传者不进选项",
+    JSON.stringify(facets.uploaders) === JSON.stringify([{ value: "上传者A", count: 2 }]),
+    JSON.stringify(facets.uploaders)
+  );
+
+  /* 回源失败但本地还有旧缓存时不能提前 return：那会把筛选条藏掉、列表停在旧画面，
+     筛选/排序/搜索全点不动。必须记下 staleError 走主路径，提示放进外壳与列表并存。 */
+  const appForStale = readFileSync(resolve(dirname(fileURLToPath(import.meta.url)), "../public/scripts/app.js"), "utf8");
+  const errBranchAt = appForStale.indexOf("if (state.indexError) {");
+  const staleAssignAt = appForStale.indexOf("staleError = state.indexError;");
+  const skeletonAt = appForStale.indexOf('$("#index-readout").textContent = "正在读取模块库…";');
+  const staleBetween = errBranchAt >= 0 && staleAssignAt > errBranchAt && skeletonAt > staleAssignAt
+    ? appForStale.slice(staleAssignAt, skeletonAt)
+    : "";
+  check(
+    "回源失败但有旧缓存：不提前 return，记 staleError 继续走筛选/排序/列表绘制",
+    Boolean(staleBetween) &&
+      !staleBetween.includes("return;") &&
+      /if \(staleError\) paintStaleNotice\(\);\s*\n\s*else shell\.hidden = true;/.test(appForStale) &&
+      /const paintStaleNotice = \(\) => \{\s*\n\s*if \(!staleError\) return;/.test(appForStale) &&
+      /if \(staleError\) \{\s*\n\s*idxReadout\.textContent = "无法刷新模块库 · 展示本地缓存，可能不是最新";/.test(appForStale)
+  );
+
 
   /* 评论是本站唯一一处「任何人写、所有人读」的内容。数据层只钉类型与原样：正文一个字都不改，
      所以在数据层测「转义」是测错了地方；这里测的是**不做**转义、以及头像那一格只放行 http(s)。 */
