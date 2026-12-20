@@ -3655,6 +3655,20 @@ async function main() {
         /if \(!u\) \{/.test(appSrc.slice(appSrc.indexOf("function renderIncAppeal()"), appSrc.indexOf("function renderIncLegend()"))) &&
         /function mirrorDownloadUrl\(href\) \{\s*const clean = safeUrl\(href\);/.test(appSrc)
     );
+    check(
+      "safeUrl 空串直接返回空：不会把空地址解析成站点根域名（作者行曾显示成 cool-module.pages.dev）",
+      /function safeUrl\(href\) \{[\s\S]{0,220}?const raw = String\(href \?\? ""\)\.trim\(\);\s*if \(!raw\) return "";/.test(appSrc) &&
+        /const coolUrl = safeUrl\(normalizeCoolapkUserUrl\(m\.authorCoolapkUrl\)\);/.test(appSrc) &&
+        /const ghUrl = safeUrl\(normalizeGithubUserUrl\(m\.authorGithubUrl\)\);/.test(appSrc)
+    );
+    check(
+      "模块卡「更多」浮层打开时整张卡抬高，且浮层限高可滚动，不被后面卡片盖住",
+      /\.mod:hover,\s*\.mod:focus-within \{\s*z-index: 10;/.test(cssSrc) &&
+        /\.mod:has\(\.mod__more\[open\]\) \{\s*z-index: 20;/.test(cssSrc) &&
+        /\.mod\.mod--menu-open \{\s*z-index: 20;/.test(cssSrc) &&
+        /classList\.toggle\("mod--menu-open", det\.open\)/.test(appSrc) &&
+        /\.mod__menu \{[\s\S]{0,420}?max-height: min\(68vh, 460px\);[\s\S]{0,160}?overflow-y: auto;/.test(cssSrc)
+    );
   }
 
   // ---- 版本更新说真话（契约 §4.1）/ 归属三态（§3.1）/ 我的模块与一键更新（§4.2 §4.3）----

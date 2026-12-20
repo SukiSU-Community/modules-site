@@ -2221,58 +2221,97 @@ textarea:focus {
   color: var(--ink-3);
 }
 
-/* 自动检查：与源码证据同一个「更多」面板，但风险等级先给结论，再列标签与免责声明 */
+/* 自动检查：与源码证据同一个「更多」面板，头行先给结论，再列能力标签与免责声明 */
 .mod__auto {
   margin-top: 10px;
   font: 400 11.5px/1.7 var(--mono);
   color: var(--ink-3);
 }
 .mod__menu .mod__auto {
-  margin-top: 0;
-  margin-bottom: 10px;
+  margin: 0 0 10px;
   padding-bottom: 10px;
-  border-bottom: 1px dashed var(--line);
+  border-bottom: 1px solid var(--line);
 }
-.mod__auto-risk {
+.mod__menu-head {
   display: flex;
-  flex-wrap: wrap;
-  align-items: baseline;
-  gap: 6px;
-  padding: 6px 8px;
-  border-radius: var(--r);
-  border: 1px solid var(--line);
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
   margin-bottom: 6px;
 }
-.mod__auto-risk-label {
-  font-weight: 700;
+.mod__menu-title {
+  margin: 0;
+  color: var(--ink-3);
+  font: 600 10.5px/1.5 var(--mono);
+  letter-spacing: 0.08em;
 }
-.mod__auto-risk--low .mod__auto-risk-label {
+.mod__auto-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  flex: none;
+  padding: 2px 8px;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  font: 600 10.5px/1.5 var(--mono);
+  white-space: nowrap;
+}
+.mod__auto-badge::before {
+  content: "";
+  width: 5px;
+  height: 5px;
+  border-radius: 50%;
+  background: currentColor;
+}
+.mod__auto-badge--low {
   color: var(--mint);
+  background: var(--mint-wash);
+  border-color: var(--mint-line-soft);
 }
-.mod__auto-risk--medium .mod__auto-risk-label {
+.mod__auto-badge--medium {
   color: var(--amber);
+  background: var(--amber-wash);
+  border-color: var(--amber-line);
 }
-.mod__auto-risk--high .mod__auto-risk-label {
+.mod__auto-badge--high {
   color: var(--red);
+  background: var(--red-wash);
+  border-color: var(--red-line-soft);
 }
-.mod__auto-risk-hint {
+.mod__auto-hint {
+  margin: 0 0 8px;
   color: var(--ink-2);
+  font: 400 11.5px/1.65 var(--mono);
 }
 .mod__auto-list {
   list-style: none;
   margin: 0;
   padding: 0;
   display: grid;
-  gap: 4px;
+  gap: 3px;
 }
 .mod__auto-item {
+  position: relative;
   display: flex;
   flex-wrap: wrap;
-  gap: 4px 8px;
+  gap: 2px 6px;
+  padding-left: 12px;
+  line-height: 1.65;
+}
+.mod__auto-item::before {
+  content: "";
+  position: absolute;
+  left: 2px;
+  top: 0.68em;
+  width: 4px;
+  height: 4px;
+  border-radius: 50%;
+  background: var(--line-hover);
 }
 .mod__auto-item strong {
   color: var(--ink-2);
   font-weight: 600;
+  white-space: nowrap;
 }
 .mod__auto-item span {
   color: var(--ink-3);
@@ -2284,7 +2323,8 @@ textarea:focus {
 .mod__auto-note {
   margin: 8px 0 0;
   color: var(--ink-3);
-  font-size: 11px;
+  font-size: 10.5px;
+  line-height: 1.65;
 }
 
 /* ---------------------------------------------------------------- 卡片上的赞与评论 */
@@ -5646,6 +5686,18 @@ html.kb-open .dock {
 .mod {
   position: relative;
 }
+/* 悬停位移会产生自己的层叠上下文；整张卡一起抬高，浮层才能越过下面的卡片。 */
+.mod:hover,
+.mod:focus-within {
+  z-index: 10;
+}
+/* 必须低于吸顶顶栏（.bezel，z-index: 40），否则滚动时浮层会反过来盖住顶栏。 */
+.mod:has(.mod__more[open]) {
+  z-index: 20;
+}
+.mod.mod--menu-open {
+  z-index: 20;
+}
 .mod__hd {
   padding-right: 34px;
 }
@@ -5684,15 +5736,19 @@ html.kb-open .dock {
 }
 .mod__menu {
   position: absolute;
-  top: 34px;
+  top: 36px;
   right: 0;
-  z-index: 20;
-  width: min(78vw, 300px);
-  padding: 10px 12px;
-  border: 1px solid var(--line);
-  border-radius: 10px;
+  z-index: 40;
+  width: min(calc(100vw - 36px), 340px);
+  max-height: min(68vh, 460px);
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  scrollbar-width: thin;
+  padding: 12px 14px;
+  border: 1px solid var(--line-2);
+  border-radius: 12px;
   background: var(--panel);
-  box-shadow: 0 14px 32px rgba(0, 0, 0, 0.32);
+  box-shadow: 0 18px 40px rgba(0, 0, 0, 0.34), 0 2px 8px rgba(0, 0, 0, 0.16);
 }
 .mod__menu .mod__repo {
   margin-top: 0;
@@ -5701,20 +5757,30 @@ html.kb-open .dock {
   margin-bottom: 4px;
   color: var(--ink-2);
 }
+.mod__menu .mod__repo-row {
+  gap: 8px;
+  padding: 3px 0;
+}
+.mod__menu .mod__repo-k {
+  flex: 0 0 84px;
+}
 /* 举报是危险操作：这一项用警示红，别和「源码信息」那类中性读数混成一个色。 */
 .mod__menu-rep {
-  display: block;
+  display: flex;
+  align-items: center;
+  justify-content: center;
   margin-top: 10px;
-  padding: 7px 8px;
-  border-top: 1px dashed var(--line);
-  border-radius: var(--r);
+  padding: 7px 10px;
+  border: 1px solid var(--red-line-soft);
+  border-radius: 8px;
   color: var(--red);
-  font: 600 12.5px/1.6 var(--mono);
+  font: 600 12px/1.5 var(--mono);
   text-decoration: none;
-  transition: background 0.16s var(--ease);
+  transition: background 0.16s var(--ease), border-color 0.16s var(--ease);
 }
 .mod__menu-rep:hover {
   background: var(--red-wash);
+  border-color: var(--red);
 }
 
 /* ==========================================================================
@@ -5851,5 +5917,11 @@ html.kb-open .dock {
   .mod__more-sum {
     width: 34px;
     height: 34px;
+  }
+  .mod__menu {
+    top: 40px;
+    width: min(calc(100vw - 32px), 340px);
+    max-height: min(62vh, 420px);
+    padding: 12px;
   }
 }

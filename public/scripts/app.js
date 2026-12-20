@@ -215,8 +215,12 @@ function fmtDate(ms) {
 }
 
 function safeUrl(href) {
+  // 空串绝不能交给 new URL("", origin)：那会解析成站点根地址，
+  // 调用方随后就会拿它当「有效链接」渲染（作者行曾因此显示站点域名 + 未核实）。
+  const raw = String(href ?? "").trim();
+  if (!raw) return "";
   try {
-    const u = new URL(href, location.origin);
+    const u = new URL(raw, location.origin);
     return u.protocol === "http:" || u.protocol === "https:" ? u.href : "";
   } catch {
     return "";
@@ -5042,11 +5046,11 @@ function autoCheckBlock(m) {
   const info = ac && AUTO_CHECK_RISK[ac.risk];
   if (!info) return null;
   const box = node("div", "mod__auto");
-  box.append(node("div", "mod__repo-t", "自动检查"));
-  const risk = node("div", `mod__auto-risk mod__auto-risk--${ac.risk}`);
-  risk.append(node("strong", "mod__auto-risk-label", info.label));
-  risk.append(node("span", "mod__auto-risk-hint", info.hint));
-  box.append(risk);
+  const head = node("div", "mod__menu-head");
+  head.append(node("div", "mod__repo-t mod__menu-title", "自动检查"));
+  head.append(node("span", `mod__auto-badge mod__auto-badge--${ac.risk}`, info.label));
+  box.append(head);
+  box.append(node("p", "mod__auto-hint", info.hint));
   if (ac.features.length) {
     const list = node("ul", "mod__auto-list");
     for (const key of ac.features) {
@@ -5085,7 +5089,7 @@ function repoFact(key, value) {
  */
 function repoEvidence(m) {
   const box = node("div", "mod__repo");
-  box.append(node("div", "mod__repo-t", "源码信息"));
+  box.append(node("div", "mod__repo-t mod__menu-title", "源码信息"));
   if (!m.repoUrl) {
     box.append(node("p", "mod__repo-none", "作者未提供公开源码"));
     return box;
@@ -5338,6 +5342,12 @@ function modRow(m, q) {
 function modMenu(m, latest) {
   const canReport = Boolean(latest && SHA256_HEX_RE.test(String(latest.sha256 || "")));
   const det = node("details", "mod__more");
+  // 打开时给整张卡片抬一层：卡片的 hover transform 会形成独立层叠上下文，
+  // 否则浮层里的 z-index 只在卡片内部生效，会被后面的卡片盖住。
+  det.addEventListener("toggle", () => {
+    const card = det.closest(".mod");
+    if (card) card.classList.toggle("mod--menu-open", det.open);
+  });
   const sum = node("summary", "mod__more-sum");
   sum.setAttribute("aria-label", "更多");
   sum.title = "源码信息与举报";
