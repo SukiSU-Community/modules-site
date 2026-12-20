@@ -209,7 +209,7 @@ https 且**不替人补协议**、主机必须正好是 `github.com`、路径正
 
 | 索引里的样子 | 列表上显示 |
 |---|---|
-| `repoVerified: true` 且最新版本有 `repoTag` | `✓ 开源`（有 `repoLicense`）或 `✓ 公开源码`（没写许可证） |
+| `repoVerified: true` 且最新版本有 `repoTag` | `开源`（有 `repoLicense` 与仅公开源码统一文案） |
 | `repoVerified: true` 但最新版本没命中 | 灰「最新版未覆盖」—— 源码在，只是还没对这版出证据 |
 | `repoVerified: false` 或缺失 | 灰「源码校验失效」—— 记过仓库，但这次没核对上 |
 

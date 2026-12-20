@@ -4995,7 +4995,8 @@ function repoChip(m) {
   if (!m.repoUrl) return null;
   if (!m.repoVerified) return node("span", "chip chip--idle", "源码不匹配");
   if (!m.repoCoversLatest) return node("span", "chip chip--idle", "未覆盖最新版本");
-  return node("span", "chip chip--ok", m.repoLicense ? "✓ 开源" : "✓ 有公开源码");
+  // 有 LICENSE 与仅公开源码统一显示「开源」，不带勾，保持标签简洁。
+  return node("span", "chip chip--ok", "开源");
 }
 
 /* ---------------------------------------------------------------- 自动检查 */

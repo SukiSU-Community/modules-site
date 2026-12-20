@@ -2066,11 +2066,11 @@ async function main() {
     appSrc.indexOf("\n}", appSrc.indexOf("function repoChip("))
   );
   check(
-    "列表 chip 单状态：无仓库不画；失效 / 未覆盖 / 开源或公开源码三选一",
+    "列表 chip 单状态：无仓库不画；失效 / 未覆盖 / 开源三选一",
     chipBody.includes("if (!m.repoUrl) return null;") &&
       chipBody.includes("源码不匹配") &&
       chipBody.includes("未覆盖最新版本") &&
-      chipBody.includes('m.repoLicense ? "✓ 开源" : "✓ 有公开源码"'),
+      chipBody.includes('"开源"') &&
     chipBody.slice(0, 80)
   );
   const evidenceBody = appSrc.slice(
