@@ -1388,6 +1388,11 @@ textarea:focus {
   border-color: var(--red-line);
   background: var(--red-wash);
 }
+.chip--pre {
+  color: var(--amber);
+  border-color: var(--amber-line);
+  background: var(--amber-wash);
+}
 .chip--idle::before {
   animation: pulse 1s ease-in-out infinite;
 }

@@ -1314,13 +1314,20 @@ export function normalizeIndex(json) {
     lastUpdate: typeof json.lastUpdate === "number" ? json.lastUpdate : null,
     modules: json.modules.map((m) => {
       const versions = Array.isArray(m.versions) ? m.versions : [];
-      const latest = versions.reduce(
+      // 契约 §1 的 `prerelease: true`：预发布版本参与历史列表，但「最新版」默认取正式版；
+      // 只有模块全是预发布时才退回预发布（卡片会带上「预发布」标记）。
+      const maxVersion = versions.reduce(
         (best, v) => (best && Number(best.versionCode) >= Number(v.versionCode) ? best : v),
         null
       );
+      const latestStable = versions.reduce((best, v) => {
+        if (!v || v.prerelease === true) return best;
+        return best && Number(best.versionCode) >= Number(v.versionCode) ? best : v;
+      }, null);
+      const latest = latestStable || maxVersion;
       // 仓库相关的这几项是后加的模块级字段：索引可能还没跟上（老数据 / 灰度期），
       // 所以一律「读不到就当没有」，不猜成 true —— 缺字段时列表不显示 chip、详情不显示证据。
-      const repoTag = latest && typeof latest.repoTag === "string" ? latest.repoTag.trim() : "";
+      const repoTag = maxVersion && typeof maxVersion.repoTag === "string" ? maxVersion.repoTag.trim() : "";
       const checkedAt = Number(m.repoCheckedAt);
       return {
         id: String(m.id || ""),

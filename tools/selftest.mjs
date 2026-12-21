@@ -498,6 +498,29 @@ async function main() {
   check("最新版没有 repoTag → repoCoversLatest 为 false", untaggedRepo.repoCoversLatest === false);
   check("repoCoversLatest 缺省时由最新版 repoTag 推导", derivedRepo.repoCoversLatest === true);
   check("版本级的 repoTag 原样留着（证据块要用）", derivedRepo.latest.repoTag === "v4.0.0");
+  /* 契约 §1 的 prerelease：预发布版本进历史列表，但「最新版」默认取正式版；
+     只有模块全是预发布时才退回预发布（卡片据此显示「预发布」标记）。 */
+  const withPre = normalizeIndex({
+    name: "预发布索引",
+    modules: [
+      {
+        id: "has-stable",
+        name: "有正式版",
+        versions: [
+          { version: "v2.2.3", versionCode: 7982, zipUrl: "https://dl/stable.zip", repoTag: "v2.2.3" },
+          { version: "v2.2.3-log", versionCode: 7984, zipUrl: "https://dl/pre.zip", prerelease: true, repoTag: "ci-7984" },
+        ],
+      },
+      {
+        id: "pre-only",
+        name: "只有预发布",
+        versions: [{ version: "v2.0-pre", versionCode: 9, zipUrl: "https://dl/pre9.zip", prerelease: true }],
+      },
+    ],
+  });
+  const [hasStable, preOnly] = withPre.modules;
+  check("有正式版时 latest 取正式版（不被更大的预发布 versionCode 顶掉）", hasStable.latest.versionCode === 7982, JSON.stringify(hasStable.latest));
+  check("只有预发布时 latest 退回预发布且保留 prerelease 标记", preOnly.latest.versionCode === 9 && preOnly.latest.prerelease === true);
   /* 点赞/评论计数是 worker 索引里带下来的两格（契约 §1）：缺省、NaN、负数一律 0。
      这条读数的来源只有一个 —— 数据层不补这一刀，界面上的 engageOf 就恒读 undefined → 0，
      后端算出来的数一个也到不了屏幕上。 */

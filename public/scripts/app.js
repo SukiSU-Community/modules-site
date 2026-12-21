@@ -3503,6 +3503,7 @@ function mineRow(row) {
   head.append(node("span", "mine__id", row.id));
   // 模块名是记录页最想先看到的那一格：没有它，一行「abcdef12」认不出是哪一枚。
   if (row.name) head.append(node("span", "mine__name", row.name));
+  if (row.prerelease === true) head.append(node("span", "chip chip--pre", "预发布"));
   li.append(head);
   const bits = [];
   bits.push(
@@ -5521,11 +5522,17 @@ function whoRow(m) {
 
 function modRow(m, q) {
   const li = node("li", "mod");
+  const latest = m.latest;
   const hd = node("div", "mod__hd");
   hd.append(node("span", "mod__nm", m.name));
   const idEl = node("span", "mod__id");
   highlight(idEl, m.id, q);
   hd.append(idEl);
+  if (latest && latest.prerelease === true) {
+    const pre = node("span", "chip chip--pre", "预发布");
+    pre.title = "最新版来自仓库的 Pre-release（预发布版本），可能不如正式版稳定";
+    hd.append(pre);
+  }
   if (m.verified) hd.append(node("span", "chip chip--ok", "已核实"));
   const rchip = repoChip(m);
   if (rchip) hd.append(rchip);
@@ -5545,7 +5552,6 @@ function modRow(m, q) {
   if (who) li.append(who);
 
   const ft = node("div", "mod__ft");
-  const latest = m.latest;
   // 读数折成两行：第一行版本与大小，第二行日期。桌面档 .mod__meta 是 display:contents，
   // 这三段仍平铺进 .mod__ft，观感与以前完全一致；手机档才变成两行、去和下载按钮上下边对齐。
   const meta = node("span", "mod__meta");
