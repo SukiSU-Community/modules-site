@@ -44,14 +44,27 @@ export const CONFIG = {
   //   例：'https://cdn.jsdelivr.net/gh/你的用户名/你的仓库@main/json/dispositions.json'
   DISPOSITIONS_URL: "",
 
-  // --- 模块下载镜像（gh-proxy）----------------------------------------------
-// 模块库的「下载 ZIP」指向 github.com 的 release 资产。国内直连这条链路时好时坏，
-// 大文件常在中间断流。模块库右上角的「国内镜像」开关打开时，下载地址改走下面的前缀
-// —— gh-proxy 的约定就是「前缀 + 原始地址」。只对 GitHub 的下载域名生效。
-// 实测：gh-proxy.org 会 301 跳到 gh-proxy.com，两者都能下完整的包（969705 B，校验一致）；
-// 想省掉那次跳转就把下面换成 "https://gh-proxy.com/"。
-// 留空 = 模块库不出现这个开关（下载一律直连）。
-GH_PROXY_PREFIX: "https://gh-proxy.org/",
+  // --- 模块下载镜像（GitHub 加速代理）----------------------------------------
+// 模块库的「下载 ZIP」与管理器下载指向 github.com 的 release 资产。国内直连这条链路时好时坏，
+// 大文件常在中间断流。右上角「国内镜像」开关打开时，下载地址改走下面的镜像前缀
+// —— 约定就是「前缀 + 原始地址」，只对 GitHub 的下载域名生效。
+// 2026-12 在本机用真实 Release 附件实测（与管理器 App 内置列表同批）：
+//   v4.gh-proxy.org       最快（约 1.4 MB/s），但波动大、偶发卡住
+//   ghproxy.monkeyray.net 稳定较快（约 760 KB/s）
+//   v6.gh-proxy.org       较稳定（约 590 KB/s；DNS 有 AAAA，无 IPv6 的浏览器回落 IPv4）
+//   gh.chjina.com         较快（约 620 KB/s）
+//   gh-proxy.org          原主站，偏慢，留作兜底
+// 页面加载后会在浏览器里并发探测各前缀（对一个小 raw 文件发 GET，2.5 秒超时），
+// 自动选当下最快的一条，结果缓存 1 小时；全部失败时按顺序退回第一条。
+// 留空数组 = 模块库不出现这个开关（下载一律直连）。旧部署只配了单个字符串
+// GH_PROXY_PREFIX 的，仍会被当作只有一条的列表继续生效。
+GH_PROXY_PREFIXES: [
+  "https://v4.gh-proxy.org/",
+  "https://ghproxy.monkeyray.net/",
+  "https://v6.gh-proxy.org/",
+  "https://gh.chjina.com/",
+  "https://gh-proxy.org/",
+],
 
 // --- 申诉与治理入口（索引仓库的 issue 列表）--------------------------------
   // 「举报与处置」页的公示那一半（#/moderation?tab=ledger）末尾那段「不服去哪儿说话」用的就是这个地址。

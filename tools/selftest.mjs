@@ -3811,6 +3811,28 @@ async function main() {
         /function mirrorDownloadUrl\(href\) \{\s*const clean = safeUrl\(href\);/.test(appSrc)
     );
     check(
+      "国内镜像前缀是一组合法的 https 前缀（带尾斜杠、不重复、非空）",
+      Array.isArray(CONFIG.GH_PROXY_PREFIXES) &&
+        CONFIG.GH_PROXY_PREFIXES.length > 0 &&
+        CONFIG.GH_PROXY_PREFIXES.every((p) => /^https:\/\/[^/\s]+\/$/.test(p)) &&
+        new Set(CONFIG.GH_PROXY_PREFIXES).size === CONFIG.GH_PROXY_PREFIXES.length,
+      "CONFIG.GH_PROXY_PREFIXES 为空、含非 https / 带路径 / 缺尾斜杠的前缀，或有重复"
+    );
+    check(
+      "国内镜像支持多条前缀：浏览器内探测选最快 + 缓存 1 小时 + 兼容旧的 GH_PROXY_PREFIX",
+      /const MIRROR_PREFIX_KEY = "sukisu-mirror-prefix";/.test(appSrc) &&
+        /const MIRROR_PREFIX_TTL = 60 \* 60 \* 1000;/.test(appSrc) &&
+        /Array\.isArray\(CONFIG\.GH_PROXY_PREFIXES\)/.test(appSrc) &&
+        /const legacy = String\(CONFIG\.GH_PROXY_PREFIX \|\| ""\)\.trim\(\);/.test(appSrc) &&
+        /async function probeMirrorPrefix\(prefix, timeoutMs\) \{/.test(appSrc) &&
+        /text\.includes\("Hello World"\)/.test(appSrc) &&
+        /function refreshMirrorPrefix\(\) \{/.test(appSrc) &&
+        /probeMirrorPrefix\(prefix, MIRROR_PROBE_TIMEOUT_MS\)/.test(appSrc) &&
+        /if \(state\.mirror\) refreshMirrorPrefix\(\);/.test(appSrc) &&
+        /mirrorPrefixes\(\)\.some\(\(p\) => clean\.startsWith\(p\)\)/.test(appSrc),
+      "app.js 缺少多前缀探测选优 / 缓存 / 旧配置兼容的实现，或被改回单一 GH_PROXY_PREFIX"
+    );
+    check(
       "safeUrl 空串直接返回空：不会把空地址解析成站点根域名（作者行曾显示成 cool-module.pages.dev）",
       /function safeUrl\(href\) \{[\s\S]{0,220}?const raw = String\(href \?\? ""\)\.trim\(\);\s*if \(!raw\) return "";/.test(appSrc) &&
         /const coolUrl = safeUrl\(normalizeCoolapkUserUrl\(m\.authorCoolapkUrl\)\);/.test(appSrc) &&

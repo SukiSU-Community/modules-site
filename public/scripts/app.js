@@ -174,6 +174,8 @@ const state = {
   // 真实取值在 bindMirror() 里从 localStorage 读回（状态对象在 MIRROR_KEY 之前初始化，
   // 在字面量里直接读会踩 const 的 TDZ，读不到就成了永远默认开）。
   mirror: true,
+  // 当前选中的镜像前缀（带尾斜杠）；空串表示还没选过，mirrorPrefix() 会退回缓存或列表第一条。
+  mirrorPrefix: "",
   turnstileToken: "",
   // 解析期间的视图租约：一批包是一张一张解析的（applyProp 只有一份，它写的是表单），
   // 所以解析中点别的卡先记下来，等这次解析交出租约再兑现。
@@ -5379,17 +5381,27 @@ function authorHomepage(m) {
 
 /* 模块下载镜像 ------------------------------------------------------------
    索引里的 latest.zipUrl 指向 github.com 的 release 资产，国内直连时好时坏，
-   所以模块库给一个「国内镜像」开关：打开时把原始地址原样接到 CONFIG.GH_PROXY_PREFIX
+   所以模块库给一个「国内镜像」开关：打开时把原始地址原样接到当前选中的镜像前缀
    后面（gh-proxy 的约定就是「前缀 + 原始地址」）。
+   前缀是一组（CONFIG.GH_PROXY_PREFIXES，按实测速度排），不是一条：代理会失效、会
+   时快时慢，所以页面加载后在浏览器里并发探测各条前缀，自动选当下最快的一条并缓存
+   1 小时；探测失败或还没选出来时按列表顺序退回第一条。
    只认 GitHub 的下载域名 —— 索引是外部数据，别的域名一律原样放行，绝不由我们
    把陌生地址塞进第三方代理。开关状态存 localStorage，没存过就是默认开。 */
 const MIRROR_KEY = "sukisu-mirror";
+const MIRROR_PREFIX_KEY = "sukisu-mirror-prefix";
+const MIRROR_PREFIX_TTL = 60 * 60 * 1000;
+// 探测用的 GitHub raw 文件：内容只有 13 字节的 "Hello World!"，小到不占流量又能
+// 确认代理真的转发了 GitHub 的内容（返回了别的页面 = 这条前缀不可用）。
+const MIRROR_PROBE_URL = "https://raw.githubusercontent.com/octocat/Hello-World/master/README";
+const MIRROR_PROBE_TIMEOUT_MS = 2500;
 const GITHUB_ASSET_HOSTS = new Set([
   "github.com",
   "raw.githubusercontent.com",
   "objects.githubusercontent.com",
   "codeload.github.com",
 ]);
+let mirrorProbeInFlight = null;
 
 function readMirrorEnabled() {
   try {
@@ -5408,12 +5420,111 @@ function writeMirrorEnabled(on) {
   }
 }
 
+/** 配置的镜像前缀列表：优先 CONFIG.GH_PROXY_PREFIXES（数组），兼容旧的单一字符串 GH_PROXY_PREFIX。 */
+function mirrorPrefixes() {
+  const raw = Array.isArray(CONFIG.GH_PROXY_PREFIXES) ? CONFIG.GH_PROXY_PREFIXES : [];
+  const out = [];
+  for (const item of raw) {
+    const p = String(item || "").trim();
+    if (!p || out.includes(p)) continue;
+    // 只认 https 的 scheme + host + 尾斜杠：拼在 https 原地址前，不能把下载降级成明文。
+    if (!/^https:\/\/[^/\s]+\/$/.test(p)) continue;
+    out.push(p);
+  }
+  if (out.length) return out;
+  const legacy = String(CONFIG.GH_PROXY_PREFIX || "").trim();
+  return /^https:\/\/[^/\s]+\/$/.test(legacy) ? [legacy] : [];
+}
+
+function readMirrorPrefixCache() {
+  try {
+    const saved = JSON.parse(localStorage.getItem(MIRROR_PREFIX_KEY) || "null");
+    if (!saved || typeof saved.prefix !== "string" || !saved.at) return "";
+    if (Date.now() - Number(saved.at) > MIRROR_PREFIX_TTL) return "";
+    return saved.prefix;
+  } catch {
+    return "";
+  }
+}
+
+function writeMirrorPrefixCache(prefix) {
+  try {
+    localStorage.setItem(MIRROR_PREFIX_KEY, JSON.stringify({ prefix, at: Date.now() }));
+  } catch {
+    /* 存不下只影响下次打开，当前页照常生效 */
+  }
+}
+
+/** 当前该用的镜像前缀：测速结果 → 1 小时内的缓存 → 列表第一条。 */
+function mirrorPrefix() {
+  const list = mirrorPrefixes();
+  if (!list.length) return "";
+  if (state.mirrorPrefix && list.includes(state.mirrorPrefix)) return state.mirrorPrefix;
+  const cached = readMirrorPrefixCache();
+  return list.includes(cached) ? cached : list[0];
+}
+
+/** 探测一条前缀拿到含 "Hello World" 的响应用了多久（毫秒）；不通或内容不对返回 null。 */
+async function probeMirrorPrefix(prefix, timeoutMs) {
+  const ctrl = new AbortController();
+  const timer = setTimeout(() => ctrl.abort(), timeoutMs);
+  const started = performance.now();
+  try {
+    const res = await fetch(prefix + MIRROR_PROBE_URL, {
+      mode: "cors",
+      cache: "no-store",
+      signal: ctrl.signal,
+    });
+    if (!res.ok) return null;
+    const text = await res.text();
+    if (!text.includes("Hello World")) return null;
+    return performance.now() - started;
+  } catch {
+    return null;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+/**
+ * 并发探测所有前缀，选当下最快的一条作为当前镜像，并重画已渲染的下载链接。
+ * 缓存还新鲜（1 小时内）就不重复探测；并发调用共用同一轮探测。
+ */
+function refreshMirrorPrefix() {
+  const list = mirrorPrefixes();
+  if (!state.mirror || list.length < 2) return Promise.resolve();
+  const cached = readMirrorPrefixCache();
+  if (cached && list.includes(cached)) {
+    state.mirrorPrefix = cached;
+    return Promise.resolve();
+  }
+  if (mirrorProbeInFlight) return mirrorProbeInFlight;
+  mirrorProbeInFlight = (async () => {
+    try {
+      const results = await Promise.all(
+        list.map(async (prefix) => ({ prefix, ms: await probeMirrorPrefix(prefix, MIRROR_PROBE_TIMEOUT_MS) }))
+      );
+      // 平手时保持配置顺序（sort 是稳定的），全都失败则维持原样按列表第一条兜底。
+      const best = results.filter((r) => r.ms !== null).sort((a, b) => a.ms - b.ms)[0];
+      if (!best) return;
+      state.mirrorPrefix = best.prefix;
+      writeMirrorPrefixCache(best.prefix);
+      // 链接是渲染时算出来的：探测完把管理器下载和当前模块列表原地换一遍。
+      syncManagerLinks();
+      if (parseHash().name === "index") renderIndex();
+    } finally {
+      mirrorProbeInFlight = null;
+    }
+  })();
+  return mirrorProbeInFlight;
+}
+
 /** 把 GitHub 下载地址换成镜像地址；不适用（开关关、前缀空、非 GitHub、已是镜像）就原样返回。 */
 function mirrorDownloadUrl(href) {
   const clean = safeUrl(href);
   if (!clean) return "";
-  const prefix = String(CONFIG.GH_PROXY_PREFIX || "");
-  if (!state.mirror || !prefix || clean.startsWith(prefix)) return clean;
+  const prefix = mirrorPrefix();
+  if (!state.mirror || !prefix || mirrorPrefixes().some((p) => clean.startsWith(p))) return clean;
   let u;
   try {
     u = new URL(clean);
@@ -6728,10 +6839,15 @@ function bindMirror() {
   const box = $("#ck-mirror");
   if (!box) return; // 页面里没有这一格（旧缓存或裁剪版）就当开关不存在
   state.mirror = readMirrorEnabled();
+  state.mirrorPrefix = readMirrorPrefixCache();
   box.checked = state.mirror;
+  // 开着镜像就后台探一轮：没缓存时先按列表第一条渲染，测出最快的那条后原地换链接。
+  if (state.mirror) refreshMirrorPrefix();
   box.addEventListener("change", () => {
     state.mirror = box.checked;
     writeMirrorEnabled(state.mirror);
+    // 刚打开开关且还没有测速结果：立刻测一轮，选完会自己重画下载链接。
+    if (state.mirror) refreshMirrorPrefix();
     // 管理器下载也走同一个镜像开关：切一下，链接当场跟着换。
     syncManagerLinks();
     // 重画卡片，让下载地址当场换过来；重画不动工具条，复选框状态不会被重置
