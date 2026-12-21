@@ -53,6 +53,7 @@ export const CONFIG = {
 //   ghproxy.monkeyray.net 稳定较快（约 760 KB/s）
 //   v6.gh-proxy.org       较稳定（约 590 KB/s；DNS 有 AAAA，无 IPv6 的浏览器回落 IPv4）
 //   gh.chjina.com         较快（约 620 KB/s）
+//   cdn.gh-proxy.org      手机端实测快；本机 64 KB 分段约 1.6s、首包约 0.9s（早先曾偏慢）
 //   gh-proxy.org          原主站，偏慢，留作兜底
 // 页面加载后会在浏览器里并发探测各前缀（对一个小 raw 文件发 GET，4 秒超时；实测 v4 的
 // TLS 握手偶发 2.7～2.9 秒，超时设太短会把能用的线路误判掉），自动选当下最快的一条，
@@ -64,6 +65,7 @@ GH_PROXY_PREFIXES: [
   "https://ghproxy.monkeyray.net/",
   "https://v6.gh-proxy.org/",
   "https://gh.chjina.com/",
+  "https://cdn.gh-proxy.org/",
   "https://gh-proxy.org/",
 ],
 
