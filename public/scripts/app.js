@@ -176,6 +176,8 @@ const state = {
   mirror: true,
   // 当前选中的镜像前缀（带尾斜杠）；空串表示还没选过，mirrorPrefix() 会退回缓存或列表第一条。
   mirrorPrefix: "",
+  // 当前内存里这条测速结果的写入时间（毫秒时间戳），用来判断它是否也过了 1 小时有效期。
+  mirrorPrefixAt: 0,
   turnstileToken: "",
   // 解析期间的视图租约：一批包是一张一张解析的（applyProp 只有一份，它写的是表单），
   // 所以解析中点别的卡先记下来，等这次解析交出租约再兑现。
@@ -5394,7 +5396,9 @@ const MIRROR_PREFIX_TTL = 60 * 60 * 1000;
 // 探测用的 GitHub raw 文件：内容只有 13 字节的 "Hello World!"，小到不占流量又能
 // 确认代理真的转发了 GitHub 的内容（返回了别的页面 = 这条前缀不可用）。
 const MIRROR_PROBE_URL = "https://raw.githubusercontent.com/octocat/Hello-World/master/README";
-const MIRROR_PROBE_TIMEOUT_MS = 2500;
+// 2026-12 本机实测 v4 的 TLS 握手偶发 2.7～2.9 秒、monkeyray 首字节 1.8～2.1 秒，
+// 2.5 秒会把能用的线路误判成失败；放宽到 4 秒（探测在后台跑，不阻塞页面）。
+const MIRROR_PROBE_TIMEOUT_MS = 4000;
 const GITHUB_ASSET_HOSTS = new Set([
   "github.com",
   "raw.githubusercontent.com",
@@ -5436,30 +5440,44 @@ function mirrorPrefixes() {
   return /^https:\/\/[^/\s]+\/$/.test(legacy) ? [legacy] : [];
 }
 
-function readMirrorPrefixCache() {
+/** 读出仍在 1 小时有效期内的测速缓存（带写入时间）；过期、损坏或时间戳非法都返回 null。 */
+function readMirrorPrefixCacheEntry() {
   try {
     const saved = JSON.parse(localStorage.getItem(MIRROR_PREFIX_KEY) || "null");
-    if (!saved || typeof saved.prefix !== "string" || !saved.at) return "";
-    if (Date.now() - Number(saved.at) > MIRROR_PREFIX_TTL) return "";
-    return saved.prefix;
+    if (!saved || typeof saved.prefix !== "string") return null;
+    const at = Number(saved.at);
+    if (!Number.isFinite(at) || at <= 0) return null;
+    if (Date.now() - at > MIRROR_PREFIX_TTL) return null;
+    return { prefix: saved.prefix, at };
   } catch {
-    return "";
+    return null;
   }
 }
 
-function writeMirrorPrefixCache(prefix) {
+function readMirrorPrefixCache() {
+  return readMirrorPrefixCacheEntry()?.prefix || "";
+}
+
+function writeMirrorPrefixCache(prefix, at = Date.now()) {
   try {
-    localStorage.setItem(MIRROR_PREFIX_KEY, JSON.stringify({ prefix, at: Date.now() }));
+    localStorage.setItem(MIRROR_PREFIX_KEY, JSON.stringify({ prefix, at }));
   } catch {
     /* 存不下只影响下次打开，当前页照常生效 */
   }
 }
 
-/** 当前该用的镜像前缀：测速结果 → 1 小时内的缓存 → 列表第一条。 */
+/** 当前该用的镜像前缀：1 小时内的测速结果 → 1 小时内的缓存 → 列表第一条。 */
 function mirrorPrefix() {
   const list = mirrorPrefixes();
   if (!list.length) return "";
-  if (state.mirrorPrefix && list.includes(state.mirrorPrefix)) return state.mirrorPrefix;
+  // 当前页开很久时，内存里的测速结果也会过期：过期就退回缓存/第一条，并在后台重测一轮。
+  const fresh =
+    state.mirrorPrefix &&
+    list.includes(state.mirrorPrefix) &&
+    Number(state.mirrorPrefixAt) > 0 &&
+    Date.now() - Number(state.mirrorPrefixAt) <= MIRROR_PREFIX_TTL;
+  if (fresh) return state.mirrorPrefix;
+  if (state.mirrorPrefixAt && state.mirror) refreshMirrorPrefix();
   const cached = readMirrorPrefixCache();
   return list.includes(cached) ? cached : list[0];
 }
@@ -5493,9 +5511,10 @@ async function probeMirrorPrefix(prefix, timeoutMs) {
 function refreshMirrorPrefix() {
   const list = mirrorPrefixes();
   if (!state.mirror || list.length < 2) return Promise.resolve();
-  const cached = readMirrorPrefixCache();
-  if (cached && list.includes(cached)) {
-    state.mirrorPrefix = cached;
+  const entry = readMirrorPrefixCacheEntry();
+  if (entry && list.includes(entry.prefix)) {
+    state.mirrorPrefix = entry.prefix;
+    state.mirrorPrefixAt = entry.at;
     return Promise.resolve();
   }
   if (mirrorProbeInFlight) return mirrorProbeInFlight;
@@ -5507,8 +5526,10 @@ function refreshMirrorPrefix() {
       // 平手时保持配置顺序（sort 是稳定的），全都失败则维持原样按列表第一条兜底。
       const best = results.filter((r) => r.ms !== null).sort((a, b) => a.ms - b.ms)[0];
       if (!best) return;
+      const at = Date.now();
       state.mirrorPrefix = best.prefix;
-      writeMirrorPrefixCache(best.prefix);
+      state.mirrorPrefixAt = at;
+      writeMirrorPrefixCache(best.prefix, at);
       // 链接是渲染时算出来的：探测完把管理器下载和当前模块列表原地换一遍。
       syncManagerLinks();
       if (parseHash().name === "index") renderIndex();
@@ -6839,7 +6860,9 @@ function bindMirror() {
   const box = $("#ck-mirror");
   if (!box) return; // 页面里没有这一格（旧缓存或裁剪版）就当开关不存在
   state.mirror = readMirrorEnabled();
-  state.mirrorPrefix = readMirrorPrefixCache();
+  const cachedMirror = readMirrorPrefixCacheEntry();
+  state.mirrorPrefix = cachedMirror ? cachedMirror.prefix : "";
+  state.mirrorPrefixAt = cachedMirror ? cachedMirror.at : 0;
   box.checked = state.mirror;
   // 开着镜像就后台探一轮：没缓存时先按列表第一条渲染，测出最快的那条后原地换链接。
   if (state.mirror) refreshMirrorPrefix();

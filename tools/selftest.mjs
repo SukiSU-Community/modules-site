@@ -3829,8 +3829,19 @@ async function main() {
         /function refreshMirrorPrefix\(\) \{/.test(appSrc) &&
         /probeMirrorPrefix\(prefix, MIRROR_PROBE_TIMEOUT_MS\)/.test(appSrc) &&
         /if \(state\.mirror\) refreshMirrorPrefix\(\);/.test(appSrc) &&
+        /function readMirrorPrefixCacheEntry\(\) \{/.test(appSrc) &&
+        /const at = Number\(saved\.at\);/.test(appSrc) &&
+        /Number\.isFinite\(at\)/.test(appSrc) &&
+        /state\.mirrorPrefixAt = entry\.at;/.test(appSrc) &&
+        /Date\.now\(\) - Number\(state\.mirrorPrefixAt\) <= MIRROR_PREFIX_TTL/.test(appSrc) &&
         /mirrorPrefixes\(\)\.some\(\(p\) => clean\.startsWith\(p\)\)/.test(appSrc),
       "app.js 缺少多前缀探测选优 / 缓存 / 旧配置兼容的实现，或被改回单一 GH_PROXY_PREFIX"
+    );
+    const probeTimeout = appSrc.match(/const MIRROR_PROBE_TIMEOUT_MS = (\d+);/);
+    check(
+      "国内镜像探测超时不少于 3 秒（2.5 秒会把 v4 偶发 2.9 秒的 TLS 握手误判成不可用）",
+      Boolean(probeTimeout) && Number(probeTimeout[1]) >= 3000,
+      "MIRROR_PROBE_TIMEOUT_MS 缺失或小于 3000 毫秒"
     );
     check(
       "safeUrl 空串直接返回空：不会把空地址解析成站点根域名（作者行曾显示成 cool-module.pages.dev）",
