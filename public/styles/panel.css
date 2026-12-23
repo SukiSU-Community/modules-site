@@ -2258,14 +2258,15 @@ textarea:focus {
   gap: 6px;
   color: var(--amber-ink);
   text-decoration: none;
-  background: color-mix(in srgb, var(--amber-fill) 68%, #fff);
-  border: 1px solid color-mix(in srgb, var(--amber-hot) 38%, #fff);
+  /* 和「核实身份」等主按钮共用同一档琥珀底色，列表/详情/版本三处下载按钮保持一致。 */
+  background: var(--amber-fill);
+  border: 1px solid var(--amber-fill);
   border-radius: var(--r);
   padding: 6px 13px;
   font: 700 12.5px/1.4 var(--sans);
   letter-spacing: 0.01em;
   white-space: nowrap;
-  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.45), 0 4px 12px -10px var(--amber-glow);
+  box-shadow: 0 4px 12px -10px var(--amber-glow);
   transition: background 0.16s var(--ease), border-color 0.16s var(--ease), color 0.16s var(--ease),
     box-shadow 0.16s var(--ease), transform 0.16s var(--ease);
 }
@@ -2283,9 +2284,9 @@ textarea:focus {
 .mod__dl:hover,
 .mod__dl:focus-visible {
   color: var(--amber-ink);
-  background: var(--amber-fill);
-  border-color: color-mix(in srgb, var(--amber-hot) 62%, #fff);
-  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.5), 0 10px 22px -12px var(--amber-glow);
+  background: var(--amber-hot);
+  border-color: var(--amber-hot);
+  box-shadow: 0 10px 22px -12px var(--amber-glow);
   transform: translateY(-1px);
 }
 .mod__dl:active {
@@ -2293,7 +2294,7 @@ textarea:focus {
 }
 .mod__dl:focus-visible {
   outline: none;
-  box-shadow: 0 0 0 2px var(--ring), inset 0 1px 0 rgba(255, 255, 255, 0.34);
+  box-shadow: 0 0 0 2px var(--ring), 0 10px 22px -12px var(--amber-glow);
 }
 /* 举报入口排在那一串读数后面、下载按钮左边：它不该抢下载的视觉权重，所以不套琥珀那套。 */
 .mod__rep {
