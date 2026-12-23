@@ -1925,27 +1925,63 @@ textarea:focus {
   font-size: 15px;
 }
 
-/* 模块商店筛选与排序（搜索框下方）：两行芯片 + 一行下拉与按钮。
-   芯片是 aria-pressed 开关：点一下选中（琥珀高亮）、再点取消；窄屏芯片行横向滚动，
-   下拉与清除按钮自动换行。配色沿用站里的面板 / 描边 / 琥珀那一套变量，日夜主题通用。 */
+/* 模块商店筛选与排序（搜索框下方）：标题与快捷动作一行，下面两行芯片，再下面三格下拉。
+   芯片是 aria-pressed 开关：点一下选中（琥珀高亮）、再点取消；窄屏芯片行横向滚动。
+   下拉用自绘浮层，和站里面板同一套描边/圆角，避免原生菜单在不同系统里长得不像同一个站。 */
 .filters {
+  position: relative;
+  z-index: 5;
   display: grid;
-  gap: 8px;
+  gap: 10px;
   margin: -4px 0 16px;
-  padding: 12px 14px;
+  padding: 14px 16px;
   border: 1px solid var(--line);
   border-radius: var(--r);
   background: var(--panel);
+  box-shadow: 0 16px 36px -32px var(--shadow);
+}
+.filters:has(.fsel.is-open) {
+  z-index: 40;
+}
+.filters__hd {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 12px;
+  flex-wrap: wrap;
+  padding-bottom: 10px;
+  border-bottom: 1px dashed var(--line);
+}
+.filters__tl {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  font: 600 11px/1.4 var(--mono);
+  letter-spacing: 0.12em;
+  color: var(--ink-3);
+  white-space: nowrap;
+}
+.filters__tl svg {
+  width: 15px;
+  height: 15px;
+  flex: none;
+  color: var(--amber);
+}
+.filters__acts {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-left: auto;
+}
+.filters__clear {
+  padding: 6px 12px;
+  font-size: 12px;
 }
 .frow {
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: 10px;
   min-width: 0;
-}
-.frow--ctrl {
-  flex-wrap: wrap;
-  row-gap: 8px;
 }
 .flab {
   flex: 0 0 auto;
@@ -1960,7 +1996,7 @@ textarea:focus {
   flex: 1 1 auto;
   min-width: 0;
   overflow-x: auto;
-  padding: 2px 1px;
+  padding: 2px 1px 3px;
   scrollbar-width: none;
 }
 .fchips::-webkit-scrollbar {
@@ -1972,7 +2008,7 @@ textarea:focus {
   display: inline-flex;
   align-items: center;
   gap: 5px;
-  padding: 5px 10px;
+  padding: 5px 11px;
   font: 600 12px/1.35 var(--sans);
   letter-spacing: 0.02em;
   color: var(--ink-2);
@@ -1981,7 +2017,8 @@ textarea:focus {
   border-radius: 999px;
   cursor: pointer;
   white-space: nowrap;
-  transition: background 0.16s var(--ease), border-color 0.16s var(--ease), color 0.16s var(--ease);
+  transition: background 0.16s var(--ease), border-color 0.16s var(--ease), color 0.16s var(--ease),
+    box-shadow 0.16s var(--ease);
 }
 .fchip:hover {
   color: var(--ink);
@@ -1991,51 +2028,164 @@ textarea:focus {
   color: var(--amber);
   border-color: var(--amber-line);
   background: var(--amber-wash);
+  box-shadow: inset 0 0 0 1px var(--amber-edge);
 }
-.fchip:focus-visible,
-.fsel select:focus-visible {
+.fchip:focus-visible {
   outline: 2px solid var(--amber);
   outline-offset: 2px;
 }
+.fcontrols {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 10px;
+  padding-top: 2px;
+}
 .fsel {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
   min-width: 0;
 }
 .fsel select {
-  max-width: 180px;
-  padding: 5px 12px;
-  /* 16px 与站里其他输入框同一条规则：iOS 聚焦 <16px 的控件会自动放大整页。 */
+  width: 100%;
+  padding: 8px 12px;
+  /* 原生 select 正常由自定义按钮替代；保留 16px 兜底，避免 iOS 聚焦时整页缩放。 */
   font-size: 16px;
   line-height: 1.35;
   color: var(--ink);
-  background: var(--void-2);
+  background: var(--well);
   border: 1px solid var(--line-2);
-  border-radius: 999px;
+  border-radius: 10px;
   cursor: pointer;
-  transition: border-color 0.16s var(--ease);
 }
-.fsel select:hover {
+.fsel__btn {
+  appearance: none;
+  width: 100%;
+  min-height: 38px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 7px 11px;
+  font: 600 13px/1.35 var(--sans);
+  color: var(--ink);
+  background: var(--well);
+  border: 1px solid var(--line-2);
+  border-radius: 10px;
+  cursor: pointer;
+  text-align: left;
+  transition: border-color 0.16s var(--ease), background 0.16s var(--ease),
+    box-shadow 0.16s var(--ease);
+}
+.fsel__btn:hover {
   border-color: var(--line-hover);
+  background: var(--panel-2);
 }
-#fi-clear {
-  margin-left: auto;
+.fsel__btn[aria-expanded="true"] {
+  border-color: var(--amber-line);
+  background: var(--panel-2);
+  box-shadow: 0 0 0 2px var(--amber-wash);
+}
+.fsel__btn:focus-visible {
+  outline: 2px solid var(--amber);
+  outline-offset: 2px;
+}
+.fsel__val {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.fsel__caret {
+  flex: none;
+  width: 13px;
+  height: 13px;
+  color: var(--ink-3);
+  transition: transform 0.16s var(--ease), color 0.16s var(--ease);
+}
+.fsel__caret svg {
+  display: block;
+  width: 100%;
+  height: 100%;
+}
+.fsel.is-open .fsel__caret {
+  transform: rotate(180deg);
+  color: var(--amber);
+}
+.fsel__menu {
+  position: absolute;
+  z-index: 70;
+  top: calc(100% + 6px);
+  left: 0;
+  width: 100%;
+  min-width: 190px;
+  max-height: 260px;
+  overflow-y: auto;
+  display: grid;
+  gap: 2px;
+  padding: 5px;
+  border: 1px solid var(--line-2);
+  border-radius: 12px;
+  background: var(--panel);
+  box-shadow: 0 20px 44px -22px var(--shadow), 0 4px 12px -8px var(--shadow);
+  scrollbar-width: thin;
+}
+.fsel:nth-child(2) .fsel__menu {
+  left: auto;
+  right: 0;
+}
+.fsel__opt {
+  appearance: none;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  width: 100%;
+  padding: 8px 10px;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--ink-2);
+  font: 500 13px/1.4 var(--sans);
+  text-align: left;
+  cursor: pointer;
+  transition: background 0.14s var(--ease), color 0.14s var(--ease);
+}
+.fsel__opt:hover,
+.fsel__opt:focus-visible {
+  background: var(--panel-3);
+  color: var(--ink);
+  outline: none;
+}
+.fsel__opt.is-on {
+  background: var(--amber-wash);
+  color: var(--amber);
+  font-weight: 700;
+}
+.fsel__opt.is-on::after {
+  content: "✓";
+  flex: none;
+  font-size: 11px;
+  line-height: 1;
 }
 @media (max-width: 620px) {
   .filters {
-    padding: 10px 12px;
+    padding: 12px;
+    gap: 9px;
   }
-  .fsel {
-    flex: 1 1 140px;
+  .filters__hd {
+    padding-bottom: 8px;
   }
-  .fsel select {
-    width: 100%;
-    max-width: none;
-    min-width: 0;
+  .fcontrols {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 8px;
   }
-  #fi-clear {
-    margin-left: 0;
+  .fsel--sort {
+    grid-column: 1 / -1;
+  }
+  .filters__clear {
+    padding: 5px 10px;
   }
 }
 

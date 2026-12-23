@@ -511,6 +511,18 @@
              刷新与分享都能还原。风险与能力特征芯片由 app.js 按固定词表生成，
              作者/上传者选项按当前索引动态去重（见 paintIndexFilters）。 -->
         <div class="filters rise" id="index-filters" hidden>
+          <div class="filters__hd">
+            <span class="filters__tl">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" aria-hidden="true">
+                <path d="M4 7h16M7 12h10M10 17h4" />
+              </svg>
+              筛选与排序
+            </span>
+            <div class="filters__acts">
+              <button type="button" class="fchip fchip--repo" id="fi-repo" aria-pressed="false">只看开源</button>
+              <button type="button" class="btn btn--ghost btn--sm filters__clear" id="fi-clear" hidden>清除筛选</button>
+            </div>
+          </div>
           <div class="frow" role="group" aria-label="按自动检查风险筛选，可多选">
             <span class="flab">风险</span>
             <div class="fchips" id="fi-risk"></div>
@@ -519,17 +531,16 @@
             <span class="flab">不含</span>
             <div class="fchips" id="fi-feat"></div>
           </div>
-          <div class="frow frow--ctrl">
-            <button type="button" class="fchip" id="fi-repo" aria-pressed="false">只看开源</button>
-            <label class="fsel">
+          <div class="fcontrols">
+            <div class="fsel">
               <span class="flab">作者</span>
               <select id="fi-author" aria-label="按作者筛选"></select>
-            </label>
-            <label class="fsel">
+            </div>
+            <div class="fsel">
               <span class="flab">上传者</span>
               <select id="fi-uploader" aria-label="按上传者筛选"></select>
-            </label>
-            <label class="fsel fsel--sort">
+            </div>
+            <div class="fsel fsel--sort">
               <span class="flab">排序</span>
               <select id="fi-sort" aria-label="排序方式">
                 <option value="">默认（索引顺序）</option>
@@ -537,8 +548,7 @@
                 <option value="recent">最近更新</option>
                 <option value="name">名称 A→Z</option>
               </select>
-            </label>
-            <button type="button" class="btn btn--ghost btn--sm" id="fi-clear" hidden>清除筛选</button>
+            </div>
           </div>
         </div>
 

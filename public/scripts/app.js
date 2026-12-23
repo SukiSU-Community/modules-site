@@ -5113,6 +5113,117 @@ function clearIndexFilters() {
   commitIndexView();
 }
 
+const customSelectUIs = [];
+const customSelectUI = new WeakMap();
+
+/** 把原生 select 藏起来，换成和站内面板同款的下拉按钮 + 浮层菜单；原 select 仍负责值/事件。 */
+function enhanceFilterSelect(select) {
+  if (!select || customSelectUI.has(select)) return;
+  const wrap = select.closest(".fsel");
+  if (!wrap) return;
+  const menuId = `${select.id}-menu`;
+  const btn = node("button", "fsel__btn");
+  btn.type = "button";
+  btn.setAttribute("aria-haspopup", "listbox");
+  btn.setAttribute("aria-expanded", "false");
+  btn.setAttribute("aria-controls", menuId);
+  const val = node("span", "fsel__val");
+  const caret = node("span", "fsel__caret");
+  caret.setAttribute("aria-hidden", "true");
+  caret.innerHTML =
+    '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M6 9l6 6 6-6"/></svg>';
+  btn.append(val, caret);
+  const menu = node("div", "fsel__menu");
+  menu.id = menuId;
+  menu.setAttribute("role", "listbox");
+  menu.hidden = true;
+  select.hidden = true;
+  select.tabIndex = -1;
+  wrap.append(btn, menu);
+
+  let close = () => {};
+  let open = () => {};
+  const sync = () => {
+    const options = [...select.options];
+    const current = options.find((o) => o.value === select.value) || options[0];
+    val.textContent = current ? current.textContent : "请选择";
+    btn.setAttribute("aria-label", `${select.getAttribute("aria-label") || "选择"}：${val.textContent}`);
+    menu.textContent = "";
+    for (const o of options) {
+      const opt = node("button", "fsel__opt", o.textContent);
+      opt.type = "button";
+      opt.setAttribute("role", "option");
+      opt.dataset.value = o.value;
+      const on = o.value === select.value;
+      opt.classList.toggle("is-on", on);
+      opt.setAttribute("aria-selected", on ? "true" : "false");
+      opt.addEventListener("click", () => {
+        if (select.value !== o.value) {
+          select.value = o.value;
+          select.dispatchEvent(new Event("change", { bubbles: true }));
+        }
+        close(true);
+      });
+      menu.append(opt);
+    }
+  };
+  close = (focusBtn = false) => {
+    if (menu.hidden) return;
+    menu.hidden = true;
+    btn.setAttribute("aria-expanded", "false");
+    wrap.classList.remove("is-open");
+    if (focusBtn) btn.focus();
+  };
+  open = () => {
+    for (const other of customSelectUIs) {
+      if (other.select !== select) other.close(false);
+    }
+    menu.hidden = false;
+    btn.setAttribute("aria-expanded", "true");
+    wrap.classList.add("is-open");
+  };
+  btn.addEventListener("click", (e) => {
+    e.stopPropagation();
+    if (menu.hidden) open();
+    else close();
+  });
+  btn.addEventListener("keydown", (e) => {
+    if (e.key !== "ArrowDown" && e.key !== "ArrowUp") return;
+    e.preventDefault();
+    open();
+    const opts = [...menu.children];
+    const chosen = menu.querySelector(".is-on") || opts[0];
+    if (chosen) chosen.focus();
+  });
+  menu.addEventListener("keydown", (e) => {
+    const opts = [...menu.children];
+    if (!opts.length) return;
+    const idx = opts.indexOf(document.activeElement);
+    if (e.key === "ArrowDown" || e.key === "ArrowUp") {
+      e.preventDefault();
+      const next = e.key === "ArrowDown" ? Math.min(idx + 1, opts.length - 1) : Math.max(idx - 1, 0);
+      opts[next].focus();
+    } else if (e.key === "Home" || e.key === "End") {
+      e.preventDefault();
+      opts[e.key === "Home" ? 0 : opts.length - 1].focus();
+    } else if (e.key === "Escape") {
+      e.preventDefault();
+      close(true);
+    } else if (e.key === "Tab") {
+      close(false);
+    }
+  });
+  const ui = { select, wrap, btn, menu, close, sync };
+  customSelectUIs.push(ui);
+  customSelectUI.set(select, ui);
+  sync();
+}
+
+function syncCustomSelect(select) {
+  const ui = customSelectUI.get(select);
+  if (ui) ui.sync();
+}
+
 /** 建一次筛选芯片与下拉/按钮的事件绑定（静态节点只绑一次）。 */
 function buildIndexFilterControls() {
   const riskBox = $("#fi-risk");
@@ -5161,6 +5272,16 @@ function buildIndexFilterControls() {
     commitIndexView();
   });
   $("#fi-clear").addEventListener("click", clearIndexFilters);
+  for (const sel of [$("#fi-author"), $("#fi-uploader"), $("#fi-sort")]) enhanceFilterSelect(sel);
+  document.addEventListener("click", (e) => {
+    const target = e.target instanceof Element ? e.target : null;
+    for (const ui of customSelectUIs) {
+      if (!target || !ui.wrap.contains(target)) ui.close(false);
+    }
+  });
+  window.addEventListener("resize", () => {
+    for (const ui of customSelectUIs) ui.close(false);
+  });
 }
 
 /** 作者 / 上传者下拉的选项：动态去重 + 计数；当前值不在选项里（链接写着一个已消失的作者）也保留显示。 */
@@ -5180,6 +5301,7 @@ function fillFacetSelect(select, items, current, allLabel) {
   if (current && !found) add(current, `${current}（0）`);
   select.replaceChildren(...opts);
   select.value = current;
+  syncCustomSelect(select);
 }
 
 /** 把 state 里的筛选/排序状态画到控件上（选项、选中态、清除按钮显隐）。 */
@@ -5190,7 +5312,9 @@ function paintIndexFilters(modules) {
   const facets = moduleFacets(modules);
   fillFacetSelect($("#fi-author"), facets.authors, state.author, "全部作者");
   fillFacetSelect($("#fi-uploader"), facets.uploaders, state.uploader, "全部上传者");
-  $("#fi-sort").value = state.sort;
+  const sortSelect = $("#fi-sort");
+  sortSelect.value = state.sort;
+  syncCustomSelect(sortSelect);
   for (const b of $$("#fi-risk .fchip")) {
     const on = state.risk.includes(b.dataset.risk);
     b.classList.toggle("is-on", on);
