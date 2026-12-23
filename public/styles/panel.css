@@ -5961,6 +5961,10 @@ html.kb-open .dock {
   display: inline-flex;
   flex: 0 0 auto;
 }
+/* 收起时彻底不渲染：既避免占位，也避免读屏把未展开的检查明细念出来。 */
+.mod__ac:not([open]) > .mod__ac-menu {
+  display: none;
+}
 .mod__ac-sum {
   list-style: none;
   cursor: pointer;
