@@ -4555,6 +4555,63 @@ async function main() {
     );
   }
 
+  // ---- 网页端省 Worker 额度（首屏请求预算）----
+  // 这些改动改回原样页面照样能跑，只是每个访客每次进站白花 1～4 次 Worker 请求。
+  // 把「哪些路由才真的需要」「缓存多久」「哪个加载不该顺手拉」钉死，免得下次又无条件发。
+  {
+    const initBody = sliceBetween("function init() {", "let turnstileStarted");
+    check(
+      "上限 GET / 改成按路由懒加载 + 本地 24 小时缓存，首屏不再无条件问一次",
+      /const LIMITS_CACHE_KEY = "sukisu-limits-v1";/.test(appSrc) &&
+        /const LIMITS_CACHE_TTL = 24 \* 60 \* 60 \* 1000;/.test(appSrc) &&
+        /function readLimitsCache\(\) \{/.test(appSrc) &&
+        /name === "submit" \|\| name === "about" \|\| \(name === "moderation" && tab === "report"\)/.test(appSrc) &&
+        initBody.length > 0 &&
+        !/syncLimits\(\);/.test(initBody) &&
+        /writeLimitsCache\(r\)/.test(appSrc),
+      "init() 里还留着一进入页面就 syncLimits()，或缓存 / 路由门控没接上"
+    );
+    const preloadBody = sliceBetween("function preloadIndex() {", "async function loadIndex()");
+    check(
+      "索引 preload 只在真的需要索引的路由触发（列表 / 详情 / 共建 / 举报）",
+      preloadBody.length > 0 &&
+        /const needsIndex =/.test(preloadBody) &&
+        /name === "index" \|\| name === "module" \|\| name === "edit" \|\| \(name === "moderation" && tab === "report"\)/.test(preloadBody) &&
+        /if \(!needsIndex\) return;/.test(preloadBody),
+      "preloadIndex() 又会把 index.json 预取带回上传页 / 说明页 / 公示页"
+    );
+    const refreshSessionBody = sliceBetween("async function refreshSession() {", "async function logout()");
+    check(
+      "已登录访客不再每次刷新都打 /session/check 与 /mine：会话自检缓存 10 分钟，「我的模块」只在记录页拉",
+      /const SESSION_CHECK_KEY = "sukisu-session-check";/.test(appSrc) &&
+        /const SESSION_CHECK_TTL = 10 \* 60 \* 1000;/.test(appSrc) &&
+        /readSessionCheck\(saved\.token\)/.test(refreshSessionBody) &&
+        /writeSessionCheck\(saved\.token, res\)/.test(refreshSessionBody) &&
+        !/loadMine\(\)/.test(refreshSessionBody) &&
+        /if \(name === "records"\) \{[\s\S]{0,180}?loadMine\(\);/.test(appSrc),
+      "refreshSession 又在启动时拉 /session/check 或 /mine，或会话缓存没接上"
+    );
+    const bindMirrorBody = sliceBetween("function bindMirror() {", "function bindIncSearch()");
+    check(
+      "镜像测速改为渲染下载链接时懒触发，全部失败有 5 分钟冷却，不在启动时并发探测 6 条代理",
+      bindMirrorBody.length > 0 &&
+        !/^\s*if \(state\.mirror\) refreshMirrorPrefix\(\);$/m.test(bindMirrorBody) &&
+        /if \(state\.mirror\) refreshMirrorPrefix\(\);/.test(appSrc) &&
+        /const MIRROR_PROBE_RETRY_MS = 5 \* 60 \* 1000;/.test(appSrc) &&
+        /mirrorProbeCooldownUntil = Date\.now\(\) \+ MIRROR_PROBE_RETRY_MS;/.test(appSrc),
+      "bindMirror 又在 init 时探测镜像，或失败后的冷却没接上"
+    );
+    check(
+      "详情点赞、UID 反查、下架队列都有短缓存，避免同标签页反复重进时重复打 Worker",
+      /const LIKE_SNAPSHOT_KEY = "sukisu-like-snapshots";/.test(appSrc) &&
+        /const UID_CHECK_CACHE_KEY = "sukisu-uid-checks";/.test(appSrc) &&
+        /const REPORT_QUEUE_CACHE_KEY = "sukisu-report-queue-v1";/.test(appSrc) &&
+        /writeSessionCheck\(s\.token, \{/.test(appSrc) &&
+        /clearSessionCheck\(\);/.test(appSrc),
+      "缓存键 / 写入点 / 清理点缺了一项"
+    );
+  }
+
   // 总结行不许把跳过藏进后缀。fork 里没有 contrib，跨仓库那几组永远不跑，
   // 而「全部通过」四个字会让所有人以为公式被验过 —— 恰恰在钉最少的地方写得最像钉住了。
   // 所以：有跳过时不说「全部通过」，且把缺席的条数写在同一行里。

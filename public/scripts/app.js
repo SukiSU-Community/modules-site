@@ -745,6 +745,9 @@ function renderRoute() {
   // 离开 02 列表就收起展开的评论区：下一次回列表是「再看一遍列表」，
   // 不该由上一次的路由替用户把一个面板打开（也避免详情页评论 tab 查到隐藏的旧面板）。
   if (name !== "index") closeComments();
+  // 上限只在真正用得到它的几屏（上传页 / 说明页 / 举报）问后端；缓存 24 小时内直接复显，
+  // 不再让每个只是打开模块商店、详情或公示页的访客替这一问买单。
+  if (name === "submit" || name === "about" || (name === "moderation" && tab === "report")) syncLimits();
   // 状态表里有「实测状态」这种会随时间变的内容，进 about 时重画一次，别让人看到过期值
   if (name === "about") renderAbout();
   // 模块商店的搜索 / 筛选 / 排序都以地址栏为准：进这一屏就按参数还原控件状态（缺省即全部重置）。
@@ -2944,6 +2947,59 @@ function paintProofs(set, text, bad) {
  * 不许各自 `state.session && ...` 半句话 —— 那迟早会漂成「核实说不用、签名那格说要改」。
  */
 const SESSION_KEY = "sukisu-session";
+/* 会话自检结果缓存：checkSession 每次整页刷新都打一次 Worker，而 90 天令牌在 10 分钟内
+   不会突然换人。缓存放 sessionStorage（只活在这个标签页），同一令牌 10 分钟内刷新不再问；
+   退出 / 换令牌时 clearSession / saveSession 会一并清掉。 */
+const SESSION_CHECK_KEY = "sukisu-session-check";
+const SESSION_CHECK_TTL = 10 * 60 * 1000;
+
+function readSessionCheck(token) {
+  try {
+    const raw = JSON.parse(sessionStorage.getItem(SESSION_CHECK_KEY) || "null");
+    if (!raw || raw.ok !== true || raw.token !== token) return null;
+    const at = Number(raw.at) || 0;
+    if (!Number.isFinite(at) || Date.now() - at > SESSION_CHECK_TTL) return null;
+    return {
+      ok: true,
+      uid: raw.uid ? String(raw.uid) : "",
+      nickname: raw.nickname || "",
+      avatar: raw.avatar || "",
+      level: raw.level ?? null,
+      expiresAt: Number(raw.expiresAt) || 0,
+    };
+  } catch {
+    return null;
+  }
+}
+
+function writeSessionCheck(token, res) {
+  if (!token || !res || !res.ok) return;
+  try {
+    sessionStorage.setItem(
+      SESSION_CHECK_KEY,
+      JSON.stringify({
+        at: Date.now(),
+        token,
+        ok: true,
+        uid: res.uid ? String(res.uid) : "",
+        nickname: res.nickname || "",
+        avatar: res.avatar || "",
+        level: res.level ?? null,
+        expiresAt: Number(res.expiresAt) || 0,
+      })
+    );
+  } catch {
+    // 隐私模式 / 存满：缓存只是省一次请求，失败不影响会话本身。
+  }
+}
+
+function clearSessionCheck() {
+  try {
+    sessionStorage.removeItem(SESSION_CHECK_KEY);
+  } catch {
+    // 同上
+  }
+}
 
 /** 会话属于现在输入框里这串 UID 吗。空会话、空输入都算「不属于」。 */
 function sessionFor(uid) {
@@ -2974,6 +3030,16 @@ function saveSession(s) {
   } catch {
     // 存不进去只是「下次还得改签名」，不该报错给用户看。
   }
+  // 刚拿到 / 刷新令牌这一趟不欠 checkSession 一次核验：把已知的整张结果记进
+  // 本标签页的缓存，下次刷新在 10 分钟内直接复用。
+  writeSessionCheck(s.token, {
+    ok: true,
+    uid: s.uid || "",
+    nickname: s.nickname || "",
+    avatar: s.avatar || "",
+    level: s.level ?? null,
+    expiresAt: Number(s.expiresAt) || 0,
+  });
 }
 
 /**
@@ -3016,6 +3082,7 @@ function clearSession() {
   // 清单一并作废：它属于刚才那串令牌。留着的话，下一个人验证完会在 paintMine 之前
   // 先看见上一个人的模块 —— asked 为空正好让 loadMine 重问一次。
   state.mine = { asked: "", rows: [], degraded: false, loading: false };
+  clearSessionCheck();
   try {
     localStorage.removeItem(SESSION_KEY);
   } catch {
@@ -3496,7 +3563,10 @@ async function refreshSession() {
     renderRoute();
     return;
   }
-  const res = await checkSession(saved.token);
+  // 同一标签页 10 分钟内刚核过这张令牌就不再打 /session/check；
+  // 退出 / 换令牌时缓存会被清，所以不会把上一张令牌的结果套到新令牌上。
+  const cachedCheck = readSessionCheck(saved.token);
+  const res = cachedCheck || (await checkSession(saved.token));
   if (!res || !res.ok) {
     // 「问不到答案」那一档（断网 / 超时 / 5xx / 非 JSON）与「服务端看了并拒了」必须分开：
     // 前者一次抖动就销毁 90 天令牌，比让用户多改一次签名贵得多。
@@ -3533,6 +3603,7 @@ async function refreshSession() {
     level: res.level,
     expiresAt: res.expiresAt || saved.expiresAt,
   };
+  if (!cachedCheck) writeSessionCheck(saved.token, res);
   // 会话刚被服务端认下来：上一轮「端点没部署」的判断作废，点赞回填重新开始。
   armLikeBackfill();
   // 把 UID 填进表单并派发 input：核实那一步会走 session 那条近路（见 runUidCheck），
@@ -3545,10 +3616,9 @@ async function refreshSession() {
   paintSession();
   refreshGate();
   // 已经有会话了：身份页不必再看（renderRoute 会把 #/identity 收敛到 #/submit）。
+  // 「我的模块」不再在这里顺手拉：只有真的进入 #/records 才问（renderRoute 会调 loadMine），
+  // 否则每个已登录访客打开上传页 / 说明页都白花一次 Worker 请求。
   renderRoute();
-  // 令牌刚被后端认下来：顺手把「我的模块」问一次（同一串令牌只问一次，见 loadMine）。
-  // 不 await —— 这一格是便利，它慢不该让会话条的刷新跟着慢。
-  loadMine();
 }
 
 /**
@@ -4256,6 +4326,57 @@ function bindRecords() {
   paintRecords();
 }
 
+/* UID 反查结果短缓存（sessionStorage，24 小时）：同一标签页里刷新上传页 / 来回改 UID 时，
+   已验证过的 UID 不必每次再打一次 GET /user（它对每 IP 每小时有严格限流）。
+   只缓存 verified 结论（公开的 UID / 昵称 / 头像），不缓存失败；写缓存只留一份最小字段。 */
+const UID_CHECK_CACHE_KEY = "sukisu-uid-checks";
+const UID_CHECK_CACHE_TTL = 24 * 60 * 60 * 1000;
+
+function readUidCheckCache(uid) {
+  try {
+    const raw = JSON.parse(sessionStorage.getItem(UID_CHECK_CACHE_KEY) || "{}");
+    if (!raw || typeof raw !== "object" || Array.isArray(raw)) return null;
+    const hit = raw[uid];
+    if (!hit || !hit.info) return null;
+    const at = Number(hit.at) || 0;
+    if (!Number.isFinite(at) || Date.now() - at > UID_CHECK_CACHE_TTL) return null;
+    const info = hit.info;
+    if (info.uid !== uid) return null;
+    return {
+      status: "verified",
+      uid,
+      nickname: typeof info.nickname === "string" ? info.nickname : "",
+      avatar: typeof info.avatar === "string" ? info.avatar : "",
+    };
+  } catch {
+    return null;
+  }
+}
+
+function writeUidCheckCache(uid, result) {
+  if (!uid || !result || result.status !== "verified") return;
+  try {
+    const now = Date.now();
+    const raw = JSON.parse(sessionStorage.getItem(UID_CHECK_CACHE_KEY) || "{}");
+    const map = raw && typeof raw === "object" && !Array.isArray(raw) ? raw : {};
+    for (const key of Object.keys(map)) {
+      const at = Number(map[key] && map[key].at) || 0;
+      if (!Number.isFinite(at) || now - at > UID_CHECK_CACHE_TTL) delete map[key];
+    }
+    map[uid] = {
+      at: now,
+      info: {
+        uid,
+        nickname: typeof result.nickname === "string" ? result.nickname : "",
+        avatar: typeof result.avatar === "string" ? result.avatar : "",
+      },
+    };
+    sessionStorage.setItem(UID_CHECK_CACHE_KEY, JSON.stringify(map));
+  } catch {
+    // 缓存写不进去只影响下次省一次请求，不影响核实结果。
+  }
+}
+
 const runUidCheck = debounce(async () => {
   const uid = fieldValue("coolapkUid");
   // 会话条跟着输入框走：手改或清空 UID 时这里是唯一会被叫醒的地方。
@@ -4295,15 +4416,17 @@ const runUidCheck = debounce(async () => {
     syncUploaderField();
     renderProof();
     refreshGate();
-    // 会话属于这串 UID：清单该有内容了。asked 是「问过哪串令牌」，所以这里不会重复打网络。
-    loadMine();
+    // 不在核实 UID 时顺手拉「我的模块」：只有进入 #/records 才需要它，
+    // 在那里 renderRoute 会调 loadMine（同一串令牌仍只问一次）。
     return;
   }
   state.uidStatus = "checking";
   showUid("idle", "checking", "正在核实酷安账号…", `看看 ${uid} 是不是真实账号。`);
   refreshGate();
 
-  const result = await lookupCoolapkUser(uid);
+  const cachedLookup = readUidCheckCache(uid);
+  const result = cachedLookup || (await lookupCoolapkUser(uid));
+  if (!cachedLookup && result.status === "verified") writeUidCheckCache(uid, result);
   // 用户在你等回包的时候又改了 UID，就别把旧结果贴上去
   if (fieldValue("coolapkUid") !== uid) return;
   state.uidStatus = result.status;
@@ -5687,6 +5810,8 @@ const MIRROR_PROBE_URL = "https://raw.githubusercontent.com/octocat/Hello-World/
 // 2026-12 本机实测 v4 的 TLS 握手偶发 2.7～2.9 秒、monkeyray 首字节 1.8～2.1 秒，
 // 2.5 秒会把能用的线路误判成失败；放宽到 4 秒（探测在后台跑，不阻塞页面）。
 const MIRROR_PROBE_TIMEOUT_MS = 4000;
+// 全部镜像都没探通时别每画一次列表就重新并发打 6 条代理：同一页里冷却 5 分钟再试。
+const MIRROR_PROBE_RETRY_MS = 5 * 60 * 1000;
 const GITHUB_ASSET_HOSTS = new Set([
   "github.com",
   "raw.githubusercontent.com",
@@ -5694,6 +5819,7 @@ const GITHUB_ASSET_HOSTS = new Set([
   "codeload.github.com",
 ]);
 let mirrorProbeInFlight = null;
+let mirrorProbeCooldownUntil = 0;
 
 function readMirrorEnabled() {
   try {
@@ -5759,13 +5885,14 @@ function mirrorPrefix() {
   const list = mirrorPrefixes();
   if (!list.length) return "";
   // 当前页开很久时，内存里的测速结果也会过期：过期就退回缓存/第一条，并在后台重测一轮。
+  // 没缓存时也在这里才开始探测（懒触发）：只打开上传页 / 说明页的访客不该为 6 个代理跑一轮。
   const fresh =
     state.mirrorPrefix &&
     list.includes(state.mirrorPrefix) &&
     Number(state.mirrorPrefixAt) > 0 &&
     Date.now() - Number(state.mirrorPrefixAt) <= MIRROR_PREFIX_TTL;
   if (fresh) return state.mirrorPrefix;
-  if (state.mirrorPrefixAt && state.mirror) refreshMirrorPrefix();
+  if (state.mirror) refreshMirrorPrefix();
   const cached = readMirrorPrefixCache();
   return list.includes(cached) ? cached : list[0];
 }
@@ -5806,6 +5933,7 @@ function refreshMirrorPrefix() {
     return Promise.resolve();
   }
   if (mirrorProbeInFlight) return mirrorProbeInFlight;
+  if (Date.now() < mirrorProbeCooldownUntil) return Promise.resolve();
   mirrorProbeInFlight = (async () => {
     try {
       const results = await Promise.all(
@@ -5813,10 +5941,14 @@ function refreshMirrorPrefix() {
       );
       // 平手时保持配置顺序（sort 是稳定的），全都失败则维持原样按列表第一条兜底。
       const best = results.filter((r) => r.ms !== null).sort((a, b) => a.ms - b.ms)[0];
-      if (!best) return;
+      if (!best) {
+        mirrorProbeCooldownUntil = Date.now() + MIRROR_PROBE_RETRY_MS;
+        return;
+      }
       const at = Date.now();
       state.mirrorPrefix = best.prefix;
       state.mirrorPrefixAt = at;
+      mirrorProbeCooldownUntil = 0;
       writeMirrorPrefixCache(best.prefix, at);
       // 链接是渲染时算出来的：探测完把管理器下载和当前模块列表原地换一遍。
       syncManagerLinks();
@@ -8228,6 +8360,58 @@ function rememberLike(id, liked) {
   }
 }
 
+/* 互动读数的短缓存（sessionStorage，5 分钟）：详情页来来回回点开同一枚模块时，
+   不必每次都再打一次 GET /likes。缓存按「令牌尾部」分桶，未登录与不同账号互不串用；
+   点赞成功后同步写回，失败/换账号不会读到旧值。 */
+const LIKE_SNAPSHOT_KEY = "sukisu-like-snapshots";
+const LIKE_SNAPSHOT_TTL = 5 * 60 * 1000;
+
+function likeOwner(token) {
+  return token ? `u:${String(token).slice(-12)}` : "guest";
+}
+
+function readLikeSnapshotMap() {
+  try {
+    const raw = JSON.parse(sessionStorage.getItem(LIKE_SNAPSHOT_KEY) || "{}");
+    if (!raw || typeof raw !== "object" || Array.isArray(raw)) return {};
+    return raw;
+  } catch {
+    return {};
+  }
+}
+
+function readLikeSnapshot(id, owner) {
+  const map = readLikeSnapshotMap();
+  const hit = map[`${id}|${owner}`];
+  if (!hit) return null;
+  const at = Number(hit.at) || 0;
+  if (!Number.isFinite(at) || Date.now() - at > LIKE_SNAPSHOT_TTL) return null;
+  return {
+    liked: hit.liked === true,
+    likeCount: Math.max(0, Math.floor(Number(hit.likeCount) || 0)),
+  };
+}
+
+function writeLikeSnapshot(id, owner, likeCount, liked) {
+  if (!id) return;
+  try {
+    const now = Date.now();
+    const map = {};
+    for (const [key, val] of Object.entries(readLikeSnapshotMap())) {
+      const at = Number(val && val.at) || 0;
+      if (Number.isFinite(at) && now - at <= LIKE_SNAPSHOT_TTL) map[key] = val;
+    }
+    map[`${id}|${owner}`] = {
+      at: now,
+      liked: liked === true,
+      likeCount: Math.max(0, Math.floor(Number(likeCount) || 0)),
+    };
+    sessionStorage.setItem(LIKE_SNAPSHOT_KEY, JSON.stringify(map));
+  } catch {
+    // 缓存写不进去只影响下次省一次请求，不影响点赞结果。
+  }
+}
+
 function engageOf(m) {
   let e = engageData.get(m.id);
   if (!e) {
@@ -8390,6 +8574,7 @@ async function toggleLike(m, repaint) {
     e.likeCount = res.likeCount;
     e.fresh = true;
     rememberLike(m.id, res.liked);
+    writeLikeSnapshot(m.id, likeOwner(token), res.likeCount, res.liked);
     repaint();
     return;
   }
@@ -8434,13 +8619,23 @@ function armLikeBackfill() {
 
 async function backfillLikes(list) {
   if (!IS_API_CONFIGURED || likeBackfillDown) return;
+  const token = state.session && state.auth === "in" ? state.session.token : "";
+  const owner = likeOwner(token);
   const queue = [];
   for (const m of list) {
     const e = engageOf(m);
-    if (!e.fresh && !e.loading) queue.push(e);
+    if (e.fresh || e.loading) continue;
+    const snap = readLikeSnapshot(e.id, owner);
+    if (snap) {
+      e.liked = snap.liked;
+      e.likeCount = snap.likeCount;
+      e.fresh = true;
+      paintEngage(e.id);
+      continue;
+    }
+    queue.push(e);
   }
   if (!queue.length) return;
-  const token = state.session && state.auth === "in" ? state.session.token : "";
   let cursor = 0;
   // 本轮有没有失手。只有一次都没失手时才会去清那面「端点没部署」的旗子（见收尾那一段）。
   let trouble = false;
@@ -8466,6 +8661,7 @@ async function backfillLikes(list) {
       e.likeCount = res.likeCount;
       e.fresh = true;
       rememberLike(e.id, res.liked);
+      writeLikeSnapshot(e.id, owner, res.likeCount, res.liked);
       paintEngage(e.id);
     }
   };
@@ -8904,6 +9100,12 @@ function writeIndexCache(data) {
  */
 function preloadIndex() {
   if (!IS_INDEX_CONFIGURED) return;
+  // 只有真的要读索引的几屏才预取：上传页、公示、说明、记录页都不需要 index.json，
+  // 在那些入口插 preload 等于让每个访客白花一次 Worker 额度。
+  const { name, tab } = parseHash();
+  const needsIndex =
+    name === "index" || name === "module" || name === "edit" || (name === "moderation" && tab === "report");
+  if (!needsIndex) return;
   try {
     const raw = JSON.parse(localStorage.getItem(INDEX_CACHE_KEY) || "null");
     if (raw && Date.now() - (Number(raw.at) || 0) < INDEX_CACHE_TTL) return;
@@ -9249,8 +9451,8 @@ function bindMirror() {
   state.mirrorPrefixAt = cachedMirror ? cachedMirror.at : 0;
   box.checked = state.mirror;
   box.dataset.mirrorToggle = "1";
-  // 开着镜像就后台探一轮：没缓存时先按列表第一条渲染，测出最快的那条后原地换链接。
-  if (state.mirror) refreshMirrorPrefix();
+  // 镜像测速改为懒触发：等真正渲染下载链接时由 mirrorPrefix() 调 refreshMirrorPrefix()，
+  // 避免打开上传页 / 说明页就先并发探测 6 个代理。
   box.addEventListener("change", () => setMirrorEnabled(box.checked));
 }
 
@@ -9990,6 +10192,31 @@ function renderPersonDetail(person, q) {
    而那两句是相反的话。 */
 
 const reportQueue = { loading: false, data: null, loaded: false };
+/* 下架队列是定时器每轮跑完写下的快照（页面自己会标「截至 …」），5 分钟内重复进公示页
+   不必再问一次 Worker；缓存里仍保留原始 at，过期就重新取，读不到时不拿旧值冒充新值。 */
+const REPORT_QUEUE_CACHE_KEY = "sukisu-report-queue-v1";
+const REPORT_QUEUE_CACHE_TTL = 5 * 60 * 1000;
+
+function readReportQueueCache() {
+  try {
+    const raw = JSON.parse(localStorage.getItem(REPORT_QUEUE_CACHE_KEY) || "null");
+    if (!raw || !raw.data) return null;
+    const at = Number(raw.cachedAt) || 0;
+    if (!Number.isFinite(at) || Date.now() - at > REPORT_QUEUE_CACHE_TTL) return null;
+    return raw.data;
+  } catch {
+    return null;
+  }
+}
+
+function writeReportQueueCache(data) {
+  if (!data) return;
+  try {
+    localStorage.setItem(REPORT_QUEUE_CACHE_KEY, JSON.stringify({ cachedAt: Date.now(), data }));
+  } catch {
+    // 存不下只是下次多问一次，不影响这一格显示。
+  }
+}
 
 async function loadReportQueue(force = false) {
   if (reportQueue.loading) return;
@@ -9997,11 +10224,21 @@ async function loadReportQueue(force = false) {
     paintReportQueue();
     return;
   }
+  if (!force) {
+    const cached = readReportQueueCache();
+    if (cached) {
+      reportQueue.data = cached;
+      reportQueue.loaded = true;
+      paintReportQueue();
+      return;
+    }
+  }
   reportQueue.loading = true;
   const q = await fetchReportQueue();
   reportQueue.data = q;
   reportQueue.loaded = true;
   reportQueue.loading = false;
+  if (q) writeReportQueueCache(q);
   paintReportQueue();
 }
 
@@ -10464,22 +10701,69 @@ function limitsReadout() {
  * 这一步存在的理由很具体：前端曾经抄了一份 8MB，而后端常量是 2MB，于是用户按页面上的数字
  * 传到一半被 400 拒掉，界面还写着「允许 8MB」。抄来的常量一定会漂移，所以这次连兜底值都删了：
  * 三个数只有 Worker 一份，问到几条算几条，没问到的那条前端**不拦**。
+ *
+ * 省额度：成功应答在 localStorage 缓存 24 小时（值仍是服务端自报的那一份，不是前端常量）；
+ * 只有上传页 / 说明页 / 举报这几屏会触发，其余路由一个请求都不发。
  */
+const LIMITS_CACHE_KEY = "sukisu-limits-v1";
+const LIMITS_CACHE_TTL = 24 * 60 * 60 * 1000;
+let limitsLoad = null;
+
+function readLimitsCache() {
+  try {
+    const raw = JSON.parse(localStorage.getItem(LIMITS_CACHE_KEY) || "null");
+    if (!raw || !raw.limits || raw.limits.from !== "backend") return null;
+    if (typeof raw.limits.fields !== "object" || !raw.limits.fields) return null;
+    const validLimit = (v) => v === null || (Number.isFinite(v) && v > 0);
+    if (
+      !validLimit(raw.limits.maxBytes) ||
+      !validLimit(raw.limits.maxTotalBytes) ||
+      !validLimit(raw.limits.maxModules)
+    ) {
+      return null;
+    }
+    const at = Number(raw.at) || 0;
+    if (!Number.isFinite(at) || Date.now() - at > LIMITS_CACHE_TTL) return null;
+    return raw.limits;
+  } catch {
+    return null;
+  }
+}
+
+function writeLimitsCache(limits) {
+  if (!limits || limits.from !== "backend") return;
+  try {
+    localStorage.setItem(LIMITS_CACHE_KEY, JSON.stringify({ at: Date.now(), limits }));
+  } catch {
+    // 存不下就下次再问一遍，不影响页面照常使用。
+  }
+}
+
 async function syncLimits() {
-  const r = await fetchServiceLimits();
-  const changed =
-    r.maxBytes !== state.limits.maxBytes ||
-    r.maxTotalBytes !== state.limits.maxTotalBytes ||
-    r.maxModules !== state.limits.maxModules ||
-    r.from !== state.limits.from ||
-    // 举报那几格（一次几条、单条几字节起）也走同一个自报：晚到要重画 04，否则条数上限是猜的。
-    (r.report ? JSON.stringify(r.report) : "") !== (state.limits.report ? JSON.stringify(state.limits.report) : "");
-  state.limits = r;
-  if (!changed) return;
-  paintLimit();
-  refreshGate(); // 枚数与整套字节这两格依赖它，到货之后清单要说真话
-  if (currentModTab() === "report") renderReport();
-  renderAbout();
+  if (limitsLoad) return limitsLoad;
+  if (state.limits.from === "backend") return;
+  limitsLoad = (async () => {
+    const r = await fetchServiceLimits();
+    if (r.from === "backend") writeLimitsCache(r);
+    const changed =
+      r.maxBytes !== state.limits.maxBytes ||
+      r.maxTotalBytes !== state.limits.maxTotalBytes ||
+      r.maxModules !== state.limits.maxModules ||
+      r.from !== state.limits.from ||
+      // 举报那几格（一次几条、单条几字节起）也走同一个自报：晚到要重画 04，否则条数上限是猜的。
+      (r.report ? JSON.stringify(r.report) : "") !== (state.limits.report ? JSON.stringify(state.limits.report) : "");
+    state.limits = r;
+    if (!changed) return;
+    paintLimit();
+    refreshGate(); // 枚数与整套字节这两格依赖它，到货之后清单要说真话
+    if (currentModTab() === "report") renderReport();
+    renderAbout();
+  })();
+  try {
+    await limitsLoad;
+  } finally {
+    limitsLoad = null;
+  }
 }
 
 /** 按配置提前建连：后端地址与索引地址都只认 config.js，不在 HTML 里再抄一份写死的域名。 */
@@ -10520,8 +10804,10 @@ function init() {
     }
   }
   document.title = `${CONFIG.SITE_NAME} · ${CONFIG.SITE_SUBTITLE}`;
+  // 先用 24 小时内的上限缓存把界面画出来；真正缺缓存时由 renderRoute 按当前路由懒加载。
+  const cachedLimits = readLimitsCache();
+  if (cachedLimits) state.limits = cachedLimits;
   paintLimit();
-  syncLimits();
 
   // 反机器人校验是提交前最后一道，不是首屏的一部分：这里只在没接后端时说清为什么空着，
   // 真加载留给 ensureTurnstile()（第一次选包 / 打开确认时才插 challenges.cloudflare.com 的脚本）。
