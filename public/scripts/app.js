@@ -6675,37 +6675,48 @@ async function fetchReadmeOne(url, timeoutMs) {
 }
 
 /**
- * 读模块的 README：索引里给了 readmeUrl 就用它；否则按 APP 端同一口径，
- * 从公开 GitHub 仓库根目录试 main / master 两个分支。每条地址同时试直连与当前最快的国内镜像，
- * 谁先回来用谁（raw.githubusercontent.com 在国内直连经常不通）。
+ * 读模块的 README：索引里给了 readmeUrl 就用它；否则先按 GitHub 的 HEAD（仓库默认分支）读，
+ * 失败才依次退回 main / master。不能把 main、master 并排跑：有些仓库默认分支是 docs 等，
+ * 旧 master 仍然能读到一份过期 README，谁先回来用谁就会把旧文档显示出来。
+ * 每条地址同时试直连与当前最快的国内镜像，谁先回来用谁（raw.githubusercontent.com 在国内直连经常不通）。
  * 失败不报错：详情页改用索引里的简介兜底，并提示可以去「共建」补充。
  */
 async function fetchModuleReadme(m) {
-  const tasks = [];
-  const add = (url, baseUrl, pageBase) => {
-    tasks.push(fetchReadmeOne(url, 8000).then((text) => ({ text, baseUrl, pageBase })));
-    const proxy = mirrorPrefix();
-    if (proxy) {
-      tasks.push(fetchReadmeOne(proxy + url, 8000).then((text) => ({ text, baseUrl, pageBase })));
-    }
+  const race = (ownerRepo, branch) => {
+    const tasks = [];
+    const base = `https://raw.githubusercontent.com/${ownerRepo}/${branch}/`;
+    const add = (url, baseUrl, pageBase) => {
+      tasks.push(fetchReadmeOne(url, 8000).then((text) => ({ text, baseUrl, pageBase })));
+      const proxy = mirrorPrefix();
+      if (proxy) {
+        tasks.push(fetchReadmeOne(proxy + url, 8000).then((text) => ({ text, baseUrl, pageBase })));
+      }
+    };
+    add(`${base}README.md`, base, `https://github.com/${ownerRepo}/blob/${branch}/`);
+    return Promise.any(tasks);
   };
   const explicit = safeUrl(m.readmeUrl);
   if (explicit) {
     const dir = explicit.replace(/[^/]*$/, "");
-    add(explicit, dir, dir);
-  } else {
-    const ownerRepo = detailRepoOwnerRepo(m);
-    if (!ownerRepo) throw new Error("no repo");
-    for (const branch of ["main", "master"]) {
-      const base = `https://raw.githubusercontent.com/${ownerRepo}/${branch}/`;
-      const url = `${base}README.md`;
-      // 明文仓库地址也一并记下：相对图片走 raw，相对文档链接走 GitHub 网页。
-      add(url, base, `https://github.com/${ownerRepo}/blob/${branch}/`);
+    const tasks = [fetchReadmeOne(explicit, 8000).then((text) => ({ text, baseUrl: dir, pageBase: dir }))];
+    const proxy = mirrorPrefix();
+    if (proxy) {
+      tasks.push(fetchReadmeOne(proxy + explicit, 8000).then((text) => ({ text, baseUrl: dir, pageBase: dir })));
+    }
+    return Promise.any(tasks);
+  }
+  const ownerRepo = detailRepoOwnerRepo(m);
+  if (!ownerRepo) throw new Error("no repo");
+  // HEAD 会落到仓库真正的默认分支（例如 LSPosed/LSPosed 的默认分支是 docs）；
+  // 只有它读不到时才回退到旧口径 main / master。
+  for (const branch of ["HEAD", "main", "master"]) {
+    try {
+      return await race(ownerRepo, branch);
+    } catch {
+      // 这一支没有可读的 README，继续试下一支
     }
   }
-  if (!tasks.length) throw new Error("no readme source");
-  const hit = await Promise.any(tasks);
-  return hit;
+  throw new Error("no readme source");
 }
 
 function detailCard(title, wide, action) {

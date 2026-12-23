@@ -4322,6 +4322,12 @@ async function main() {
       "README 是外部内容，不先转义/校验 URL 会把脚本带进页面"
     );
     check(
+      "详情页自述优先读取仓库默认分支（HEAD），默认分支不是 main/master 时不会显示旧 README",
+      /for \(const branch of \["HEAD", "main", "master"\]\)/.test(appSrc) &&
+        /raw\.githubusercontent\.com\/\$\{ownerRepo\}\/\$\{branch\}\//.test(appSrc),
+      "main/master 并排抢答会让旧分支的过期 README 抢先显示"
+    );
+    check(
       "详情页复用评论与共建：评论面板全局按 data-mid 现查，共建表单可挂进详情页",
       /const el = document\.querySelector\(`\.cmt\[data-mid="\$\{CSS\.escape\(String\(id\)\)\}"\]`\);/.test(appSrc) &&
         /function detailEditActive\(\)/.test(appSrc) &&
