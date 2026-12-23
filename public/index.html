@@ -315,8 +315,8 @@
               <div class="complete__bar" aria-hidden="true"><i id="complete-fill"></i></div>
               <div class="complete__chips" id="complete-chips"></div>
               <p class="complete__tip" id="complete-tip">
-                填得越完整，其他用户和管理器越容易了解这个模块。<b>暂时不知道的字段可以留空</b>——
-                收录后社区其他知情者可以补充和完善（需经核实或归属人确认才生效）。
+                填得越完整，其他用户越容易了解这个模块。<b>暂时不知道的字段可以留空</b>——
+                收录后社区其他知情者可以补充和完善。
               </p>
             </div>
 
@@ -369,8 +369,7 @@
                     <div class="field__lab"><label for="f-author-coolapk">作者酷安主页<span class="opt">建议填写</span></label></div>
                     <input class="mono" type="text" id="f-author-coolapk" data-k="authorCoolapkUrl" placeholder="https://www.coolapk.com/u/123456" autocomplete="off" spellcheck="false" />
                     <p class="field__help">
-                      作者<b>本人</b>的酷安主页，例如 <b>https://www.coolapk.com/u/123456</b>，不是模块帖子链接。
-                      此栏由上传者代填；本站不核实该主页是否属于作者本人。已收录模块留空时沿用上次的值。
+                      作者<b>本人</b>的酷安主页，例如 <b>https://www.coolapk.com/u/123456</b>。
                     </p>
                     <p class="field__err" data-err="authorCoolapkUrl">请填作者的个人主页，如 https://www.coolapk.com/u/123456</p>
                   </div>
@@ -387,8 +386,7 @@
                     <div class="field__lab"><label for="f-description">描述<span class="opt">建议填写</span></label></div>
                     <textarea id="f-description" data-k="description" placeholder="用一两句话说明模块的用途、主要功能或适用场景" rows="3"></textarea>
                     <p class="field__help">
-                      一句话说明模块是做什么的、有什么功能，会直接展示在模块商店里。不认识原作者也可以先写功能，
-                      作者信息可留空，收录后由社区补充。
+                      一句话说明模块是做什么的、有什么功能，会直接展示在模块商店里。
                     </p>
                   </div>
                 </div>
@@ -432,7 +430,6 @@
               <input class="mono" type="text" id="f-repo" data-k="repoUrl" placeholder="https://github.com/owner/repo" autocomplete="off" spellcheck="false" />
               <p class="field__help">
                 公开的 GitHub 仓库地址，例如 <b>https://github.com/owner/repo</b>；只填仓库根地址，不要带 /tree、/releases 等路径。
-                填写后，自动检查会对照仓库中的 Release 或 checksums.txt 核对模块包；核对通过后，列表会显示源码标记。
               </p>
               <p class="field__err" data-err="repoUrl">请填 https://github.com/&lt;owner&gt;/&lt;repo&gt; 这种形式</p>
               <p class="field__help" id="repo-hint" hidden></p>
