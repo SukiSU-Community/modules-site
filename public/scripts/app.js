@@ -2571,15 +2571,18 @@ function refreshGate() {
   // 所以这里排在 firstBad 之后、成功语之前插一段「还差什么」，enable 条件一个字没动。
   const firstNotShown = firstBad ? null : items.find((i) => i.ok && i.shown === false);
   const blocking = firstBad || firstNotShown;
-  // 未验证的人也能填、也能点：点下去先出「验证身份」的提示层（openAuthPrompt），
-  // 所以底栏这两句不能再写「可以确认」，得如实说下一步是验证。
-  const needAuth = state.auth !== "in";
-  $("#dock-t").textContent = blocking
-    ? blocking.text
-    : needAuth
-      ? "信息已填写，确认时需核实身份"
+  // 未验证的人也能填、也能点：底栏直接换成核实身份入口，验证过的人仍走「前往确认」。
+  const needAuth = syncDockAuth();
+  $("#dock-t").textContent = needAuth
+    ? "上传前请先核实身份"
+    : blocking
+      ? blocking.text
       : "信息已填写，可以确认";
-  $("#dock-s").textContent = blocking ? "仍有待补项" : needAuth ? "点击「去确认」并核实身份" : "点击「去确认」并勾选";
+  $("#dock-s").textContent = needAuth
+    ? "核实酷安身份后即可继续填写与提交"
+    : blocking
+      ? "仍有待补项"
+      : "点击「去确认」并勾选";
   $("#gate-note").textContent = blocking || firstNotShown ? "请先完成上方内容" : needAuth ? "确认后需核实身份" : "尚未勾选确认";
   if (state.attempted) paintFieldErrors();
   // 身份页那颗「验证并继续」的亮灭与这一处同一口感：都是「还差什么」——
@@ -3423,6 +3426,22 @@ function bindNavOverflow() {
   }
 }
 
+/** 底栏的身份态：未核实前只引导去核实身份，核实后再换回「前往确认」。 */
+function syncDockAuth() {
+  const needAuth = state.auth !== "in";
+  const confirm = $("#dock-confirm");
+  const auth = $("#dock-auth");
+  if (confirm) confirm.hidden = needAuth;
+  if (auth) auth.hidden = !needAuth;
+  if (needAuth) {
+    const t = $("#dock-t");
+    const s = $("#dock-s");
+    if (t) t.textContent = "上传前请先核实身份";
+    if (s) s.textContent = "核实酷安身份后即可继续填写与提交";
+  }
+  return needAuth;
+}
+
 /** 身份闸的加载态：pending 时把上传表单整个藏起来，只留那一行字。 */
 function paintAuth() {
   const pending = state.auth === "pending";
@@ -3433,6 +3452,7 @@ function paintAuth() {
   // 身份提示条：验证过就不必再提；还在问会话的时候也不闪。
   const bar = $("#authbar");
   if (bar) bar.hidden = pending || state.auth === "in";
+  syncDockAuth();
 }
 
 /** 会话条：只在真有会话、且它属于输入框里这串 UID 时出现。 */

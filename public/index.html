@@ -984,7 +984,8 @@
     <!-- 移动端常驻操作条 -->
     <div class="dock" id="dock">
       <span class="dock__txt"><b id="dock-t">还差：模块 ZIP</b><span id="dock-s">填写必填项后，再进行确认</span></span>
-      <button type="button" class="btn btn--go btn--sm" data-open-confirm disabled>前往确认</button>
+      <button type="button" class="btn btn--go btn--sm" id="dock-confirm" data-open-confirm disabled>前往确认</button>
+      <a class="btn btn--go btn--sm" id="dock-auth" href="#/identity" hidden>核实身份</a>
     </div>
 
     <!-- 未验证身份时的提示：点「上传前确认」才出现 -->

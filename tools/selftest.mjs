@@ -1828,14 +1828,17 @@ async function main() {
     "口令行的文案又回到先报「已生成」后报缺什么"
   );
   check(
-    "底栏那句「全部就绪」由 shown 把关：有 ok 但未 shown 的行时不许说就绪",
+    "底栏那句「全部就绪」由 shown 把关：有 ok 但未 shown 的行时不许说就绪；未核实身份时只引导核实身份",
     /i\.ok && i\.shown === false/.test(refreshBody) &&
-      // 底栏现在分三档：有待补项时点名那一项，身份没核实说「需核实身份」，末档才是「可以确认」。
-      // 三档都在不影响这条钉子的意图：第一档必须由 blocking（含 firstNotShown）来定，不是一个写死的成功语。
-      // 三目在源码里是换行写的，判据必须容许空白 —— 否则「排在前面」这件事被排版否定。
-      /blocking\s*\? blocking\.text\s*:\s*needAuth/.test(refreshBody) &&
-      /"信息已填写，可以确认"/.test(refreshBody),
-    /blocking\s*\? blocking\.text/.test(refreshBody) ? "blocking 那一档没排在最前" : "底栏不再由 blocking 把关"
+      // 底栏分四档：未核实身份时直接说「上传前请先核实身份」并配「核实身份」按钮；
+      // 核实后有待补项时点名那一项，末档才是「可以确认」。
+      /const needAuth = syncDockAuth\(\);/.test(refreshBody) &&
+      /needAuth\s*\?\s*"上传前请先核实身份"\s*:\s*blocking\s*\?\s*blocking\.text\s*:\s*"信息已填写，可以确认"/.test(refreshBody) &&
+      /"核实酷安身份后即可继续填写与提交"/.test(refreshBody) &&
+      /id="dock-auth" href="#\/identity"/.test(
+        readFileSync(resolve(dirname(fileURLToPath(import.meta.url)), "../public/index.html"), "utf8")
+      ),
+    /blocking\s*\?\s*blocking\.text/.test(refreshBody) ? "还差项那一档没排在身份判断之后" : "底栏不再由身份/blocking 把关"
   );
   /* 旧断言说「ok 仍只看 state.nonce」。长效会话那一档不生成 nonce（它压根不需要签名），
      所以 ok 的来源变成两支：有令牌，或者有那一串。按钮那一半一个字没动 —— 仍然只看 ok，
