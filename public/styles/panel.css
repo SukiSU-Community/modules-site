@@ -1973,9 +1973,29 @@ textarea:focus {
   gap: 8px;
   margin-left: auto;
 }
+/* 与卡片菜单里的「举报该模块」按钮同款：同边框、圆角、字号、内边距与悬停反馈。 */
 .filters__clear {
-  padding: 5px 11px;
-  font-size: 12px;
+  appearance: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 7px 10px;
+  border: 1px solid var(--red-line-soft);
+  border-radius: 8px;
+  background: transparent;
+  color: var(--red);
+  font: 600 12px/1.5 var(--mono);
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background 0.16s var(--ease), border-color 0.16s var(--ease);
+}
+.filters__clear:hover {
+  background: var(--red-wash);
+  border-color: var(--red);
+}
+.filters__clear:focus-visible {
+  outline: 2px solid var(--red);
+  outline-offset: 2px;
 }
 .frow {
   display: flex;
@@ -2183,9 +2203,6 @@ textarea:focus {
   }
   .fsel--sort {
     grid-column: 1 / -1;
-  }
-  .filters__clear {
-    padding: 5px 10px;
   }
 }
 
@@ -6328,30 +6345,67 @@ html.kb-open .dock {
    模块资料共建：上传页完整度提示 + 模块详情页「完善资料」
    ========================================================================== */
 
-.complete {
-  margin: 12px 0 4px;
-  padding: 12px 14px;
-  border: 1px solid var(--line);
-  border-radius: var(--r);
-  background: var(--panel-2);
+/* 资料完整度：独立卡片，放在「04 确认并上传」上方 */
+.complete-card {
+  margin: 0 0 20px;
+  padding: 17px var(--gut) 18px;
+  border-color: var(--amber-edge);
+  background:
+    radial-gradient(125% 150% at 100% 0%, var(--amber-wash) 0%, transparent 58%),
+    var(--panel);
 }
 .complete__hd {
   display: flex;
-  align-items: baseline;
+  align-items: center;
   justify-content: space-between;
+  gap: 12px;
+}
+.complete__hdmain {
+  display: flex;
+  align-items: center;
   gap: 10px;
+  min-width: 0;
+}
+.complete__ico {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  width: 34px;
+  height: 34px;
+  border: 1px solid var(--amber-line);
+  border-radius: 10px;
+  background: var(--amber-wash);
+  color: var(--amber);
+}
+.complete__ico svg {
+  width: 18px;
+  height: 18px;
 }
 .complete__ttl {
-  font: 600 13px/1.4 var(--sans);
+  margin: 0;
+  font: 700 16px/1.3 var(--sans);
+  letter-spacing: 0.01em;
   color: var(--ink);
 }
 .complete__score {
-  font: 600 12px/1.4 var(--mono);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  min-width: 64px;
+  padding: 5px 11px;
+  border: 1px solid var(--amber-line);
+  border-radius: 999px;
+  background: var(--amber-wash);
   color: var(--amber);
+  font: 700 13px/1 var(--mono);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
 }
 .complete__bar {
-  height: 5px;
-  margin: 8px 0 10px;
+  height: 8px;
+  margin: 13px 0 12px;
   border-radius: 999px;
   background: var(--well);
   border: 1px solid var(--line);
@@ -6363,32 +6417,41 @@ html.kb-open .dock {
   width: 0;
   border-radius: inherit;
   background: linear-gradient(90deg, var(--amber-2), var(--amber));
+  box-shadow: 0 0 10px var(--amber-edge);
   transition: width 0.25s var(--ease);
 }
 .complete__chips {
   display: flex;
   flex-wrap: wrap;
-  gap: 6px;
+  gap: 7px 6px;
 }
 .complete__chip {
   display: inline-flex;
   align-items: center;
   gap: 4px;
-  padding: 2px 9px;
+  padding: 4px 10px;
   border: 1px solid var(--amber-line);
   border-radius: 999px;
   background: var(--amber-wash);
   color: var(--amber);
-  font: 500 11.5px/1.7 var(--mono);
+  font: 600 12px/1.45 var(--sans);
   cursor: pointer;
+  transition: border-color 0.16s, background 0.16s, color 0.16s;
 }
 .complete__chip:hover {
   border-color: var(--amber);
+}
+.complete__chip:focus-visible {
+  outline: 2px solid var(--amber);
+  outline-offset: 2px;
 }
 .complete__chip.is-ok {
   border-color: var(--mint-line);
   background: var(--mint-wash);
   color: var(--mint);
+}
+.complete__chip.is-ok:hover {
+  border-color: var(--mint);
 }
 .complete__chip.is-ok::before {
   content: "✓";
@@ -6403,10 +6466,15 @@ html.kb-open .dock {
   background: var(--red-wash);
   color: var(--red);
 }
+.complete__chip.is-req:hover {
+  border-color: var(--red);
+}
 .complete__tip {
-  margin: 10px 0 0;
+  margin: 12px 0 0;
+  padding-top: 10px;
+  border-top: 1px dashed var(--line);
   color: var(--ink-2);
-  font-size: 12px;
+  font-size: 12.5px;
   line-height: 1.65;
 }
 .complete__tip b {

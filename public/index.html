@@ -307,19 +307,6 @@
 
             <!-- 资料完整度：不阻断提交，只提示还缺哪些「能让别人更了解这个模块」的信息。
                  判据在 app.js 的 completenessOf 一处；暂时不知道的字段可留空，收录后其他人可以补充完善。 -->
-            <div class="complete" id="completeness" aria-live="polite">
-              <div class="complete__hd">
-                <span class="complete__ttl">资料完整度</span>
-                <span class="complete__score" id="complete-score">0 / 7</span>
-              </div>
-              <div class="complete__bar" aria-hidden="true"><i id="complete-fill"></i></div>
-              <div class="complete__chips" id="complete-chips"></div>
-              <p class="complete__tip" id="complete-tip">
-                填得越完整，其他用户越容易了解这个模块。<b>暂时不知道的字段可以留空</b>——
-                收录后社区其他知情者可以补充和完善。
-              </p>
-            </div>
-
             <div class="stage" id="stage">
               <div class="stage__rail" aria-hidden="true">
                 <div class="stage__peek stage__peek--prev" id="stage-peek-prev">
@@ -437,6 +424,28 @@
             <p class="field__err" id="src-err">来源和源码仓库至少填写一项</p>
           </section>
 
+          <!-- 资料完整度（独立卡片）：放到确认并上传之前，填到最后一眼能看见还缺什么。 -->
+          <section class="panel complete-card rise" id="completeness" aria-live="polite" aria-labelledby="pcomplete">
+            <div class="complete__hd">
+              <div class="complete__hdmain">
+                <span class="complete__ico" aria-hidden="true">
+                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+                    <path d="M5 19V9M12 19V5M19 19v-7" />
+                    <path d="M3 19h18" />
+                  </svg>
+                </span>
+                <h2 class="complete__ttl" id="pcomplete">资料完整度</h2>
+              </div>
+              <span class="complete__score" id="complete-score">0 / 7</span>
+            </div>
+            <div class="complete__bar" aria-hidden="true"><i id="complete-fill"></i></div>
+            <div class="complete__chips" id="complete-chips"></div>
+            <p class="complete__tip" id="complete-tip">
+              填得越完整，其他用户越容易了解这个模块。<b>暂时不知道的字段可以留空</b>——
+              收录后社区其他知情者可以补充和完善。
+            </p>
+          </section>
+
           <!-- 04 确认与上传 -->
           <section class="panel panel--dim rise" aria-labelledby="p4t">
             <div class="panel__hd">
@@ -520,7 +529,7 @@
             </span>
             <div class="filters__acts">
               <button type="button" class="fchip fchip--repo" id="fi-repo" aria-pressed="false">只看开源</button>
-              <button type="button" class="btn btn--ghost btn--sm filters__clear" id="fi-clear" hidden>清除筛选</button>
+              <button type="button" class="filters__clear" id="fi-clear" hidden>清除筛选</button>
             </div>
           </div>
           <div class="frow" role="group" aria-label="按自动检查风险筛选，可多选">
