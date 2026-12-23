@@ -41,11 +41,53 @@ describe("buildCoolapkFeedView（酷安帖子 → 安全块列表）", () => {
     assert.deepEqual(view.tags, ["Magisk模块", "Root"]);
     assert.deepEqual(
       view.blocks.map((b) => b.type),
-      ["image", "text", "text", "image", "text", "image"]
+      ["image", "text", "image", "text", "image"]
     );
     assert.equal(view.blocks[0].url, "https://image.coolapk.com/feed/cover.png");
-    assert.ok(view.blocks.some((b) => b.type === "text" && b.text.includes("#Magisk模块#")));
+    const firstText = view.blocks.find((b) => b.type === "text");
+    assert.ok(firstText.text.includes("#Magisk模块#"));
+    assert.ok(firstText.text.includes("\n"));
+    assert.deepEqual(firstText.runs[0], {
+      text: "#Magisk模块#",
+      href: "https://www.coolapk.com/t/Magisk",
+      kind: "topic",
+    });
     assert.ok(!view.blocks.some((b) => b.type === "text" && /<[a-z/]/i.test(b.text)));
+  });
+
+  test("酷安原帖链接与话题保留为可点片段，不把 URL 拼成尾注；标题/引用/列表/富文本样式不丢", () => {
+    const view = buildCoolapkFeedView(
+      feedData({
+        message:
+          '<p>下载方式<br><a class="feed-link-url" href="https://yhyun.asia/">[链接]月虹个人分享页</a>' +
+          ' 与 <b>粗体</b> <code>code</code></p>' +
+          '<p>#月虹一键隐藏# <a class="feed-link-tag" href="/t/MoonLight">#MoonLight#</a></p>' +
+          "<blockquote><p>引用内容</p></blockquote>" +
+          "<ul><li>第一项</li><li>第二项</li></ul>" +
+          "<h2>小标题</h2>",
+        message_raw_output: undefined,
+      }),
+      "74400010"
+    );
+    const texts = view.blocks.filter((b) => b.type === "text");
+    assert.equal(texts[0].text, "下载方式\n[链接]月虹个人分享页 与 粗体 code");
+    assert.deepEqual(texts[0].runs.find((r) => r.kind === "url"), {
+      text: "[链接]月虹个人分享页",
+      href: "https://yhyun.asia/",
+      kind: "url",
+    });
+    assert.ok(!texts[0].text.includes("(https://yhyun.asia/)"));
+    assert.ok(texts[0].runs.some((r) => r.bold && r.text.trim() === "粗体"));
+    assert.ok(texts[0].runs.some((r) => r.code && r.text.trim() === "code"));
+    const topicText = texts[1];
+    assert.deepEqual(topicText.runs.find((r) => r.kind === "topic"), {
+      text: "#MoonLight#",
+      href: "https://www.coolapk.com/t/MoonLight",
+      kind: "topic",
+    });
+    assert.ok(view.blocks.some((b) => b.type === "quote"));
+    assert.ok(view.blocks.some((b) => b.type === "list" && b.items.length === 2));
+    assert.ok(view.blocks.some((b) => b.type === "heading" && b.text === "小标题"));
   });
 
   test("发帖时间优先用 create_time，不被 lastupdate 覆盖；无时间戳时可用 dateline 日期兜底", () => {

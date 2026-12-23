@@ -209,6 +209,494 @@ function feedTimestamp(data) {
   return 0;
 }
 
+const FEED_VOID_TAGS = new Set([
+  "area",
+  "base",
+  "br",
+  "col",
+  "embed",
+  "hr",
+  "img",
+  "input",
+  "link",
+  "meta",
+  "param",
+  "source",
+  "track",
+  "wbr",
+]);
+const FEED_BLOCK_TAGS = new Set([
+  "p",
+  "div",
+  "section",
+  "article",
+  "figure",
+  "figcaption",
+  "blockquote",
+  "ul",
+  "ol",
+  "li",
+  "pre",
+  "hr",
+  "h1",
+  "h2",
+  "h3",
+  "h4",
+  "h5",
+  "h6",
+  "table",
+  "thead",
+  "tbody",
+  "tr",
+  "td",
+  "th",
+]);
+const FEED_INLINE_STYLE_TAGS = {
+  strong: "bold",
+  b: "bold",
+  em: "italic",
+  i: "italic",
+  u: "underline",
+  ins: "underline",
+  s: "strike",
+  del: "strike",
+  strike: "strike",
+  code: "code",
+  sub: "sub",
+  sup: "sup",
+};
+const FEED_RUN_STYLE_KEYS = ["bold", "italic", "underline", "strike", "code", "sub", "sup"];
+
+/** 轻量 HTML 树：只保留标签、属性串和子节点，用于把酷安正文还原成块 / 行内片段。 */
+function parseFeedHtmlFragment(htmlIn) {
+  const html = String(htmlIn ?? "")
+    .replace(/<!--[\s\S]*?-->/g, " ")
+    .replace(/<(script|style|noscript|iframe)\b[^>]*>[\s\S]*?<\/\1\s*>/gi, " ");
+  const root = { tag: "#root", attrs: "", children: [] };
+  const stack = [root];
+  const tagRe = /<\s*\/\s*([a-zA-Z][\w:-]*)\s*>|<\s*([a-zA-Z][\w:-]*)((?:"[^"]*"|'[^']*'|[^'">])*)>/g;
+  let last = 0;
+  let m;
+  const pushText = (text) => {
+    if (text) stack[stack.length - 1].children.push({ tag: "#text", text, attrs: "", children: [] });
+  };
+  while ((m = tagRe.exec(html))) {
+    if (m.index > last) pushText(html.slice(last, m.index));
+    last = m.index + m[0].length;
+    if (m[1]) {
+      const tag = m[1].toLowerCase();
+      for (let i = stack.length - 1; i >= 1; i -= 1) {
+        if (stack[i].tag === tag) {
+          stack.length = i;
+          break;
+        }
+      }
+      continue;
+    }
+    const tag = m[2].toLowerCase();
+    const rawAttrs = m[3] || "";
+    const selfClosing = /\/\s*$/.test(rawAttrs) || FEED_VOID_TAGS.has(tag);
+    const node = { tag, attrs: rawAttrs.replace(/\/\s*$/, " "), children: [] };
+    stack[stack.length - 1].children.push(node);
+    if (!selfClosing) stack.push(node);
+  }
+  if (last < html.length) pushText(html.slice(last));
+  return root;
+}
+
+function feedNodeAttr(node, name) {
+  if (!node || !node.attrs) return "";
+  return feedAttr(`<x ${node.attrs}>`, name);
+}
+
+function feedNodeClass(node) {
+  return feedNodeAttr(node, "class").toLowerCase();
+}
+
+function feedNodeText(node) {
+  if (!node) return "";
+  if (node.tag === "#text") return decodeFeedEntities(node.text);
+  let out = "";
+  for (const c of node.children || []) out += feedNodeText(c);
+  return out;
+}
+
+function findFeedNode(node, pred) {
+  if (!node) return null;
+  if (pred(node)) return node;
+  for (const c of node.children || []) {
+    const hit = findFeedNode(c, pred);
+    if (hit) return hit;
+  }
+  return null;
+}
+
+function feedLinkHref(raw) {
+  const s = feedStr(raw);
+  if (!s || /^(?:javascript|data|vbscript):/i.test(s)) return "";
+  if (s.startsWith("#")) return "";
+  try {
+    const u = new URL(s, "https://www.coolapk.com/");
+    const host = u.hostname.toLowerCase();
+    if (u.protocol === "http:" && (host === "coolapk.com" || host.endsWith(".coolapk.com"))) u.protocol = "https:";
+    return u.protocol === "http:" || u.protocol === "https:" ? u.href : "";
+  } catch {
+    return "";
+  }
+}
+
+function isFeedEmojiImg(node) {
+  if (!node || node.tag !== "img") return false;
+  const cls = feedNodeClass(node);
+  const src = feedNodeAttr(node, "src");
+  return /\bfeed-emoji\b/.test(cls) || /emoticons?\//i.test(src);
+}
+
+function feedImageBlockFromImg(node, captionNode) {
+  const src =
+    feedNodeAttr(node, "src") || feedNodeAttr(node, "data-original") || feedNodeAttr(node, "data-src");
+  const url = feedImageUrl(src);
+  if (!url) return null;
+  let caption = "";
+  if (captionNode) caption = feedPlainText(feedNodeText(captionNode));
+  else {
+    const alt = feedNodeAttr(node, "alt").trim();
+    if (alt && alt.length <= 140) caption = alt;
+  }
+  return { type: "image", url, caption: caption.slice(0, 200) };
+}
+
+function pushFeedInlineText(out, text, style, link) {
+  if (!text) return;
+  const next = { text };
+  for (const key of FEED_RUN_STYLE_KEYS) if (style && style[key]) next[key] = true;
+  if (link && link.href) {
+    next.href = link.href;
+    if (link.kind && link.kind !== "link") next.kind = link.kind;
+  }
+  const last = out[out.length - 1];
+  const same =
+    last &&
+    last.type !== "image" &&
+    last.href === next.href &&
+    last.kind === next.kind &&
+    FEED_RUN_STYLE_KEYS.every((key) => Boolean(last[key]) === Boolean(next[key]));
+  if (same) last.text += text;
+  else out.push(next);
+}
+
+/** 行内解析：保留链接（话题 / [链接] / @）、粗体斜体下划线删除线、行内代码、上下标和表情短码。 */
+function parseFeedInlineNodes(nodes) {
+  const out = [];
+  const walk = (node, style, link) => {
+    if (!node) return;
+    if (node.tag === "#text") {
+      // 酷安 text 片段里的原始换行就是排版换行：单换行是行内折行，空行分段。
+      let s = decodeFeedEntities(node.text)
+        .replace(/\r\n?/g, "\n")
+        .replace(/\u00a0/g, " ")
+        .replace(/[ \t\f]+/g, " ")
+        .replace(/[ \t]+\n/g, "\n")
+        .replace(/\n[ \t]+/g, "\n")
+        .replace(/\n{3,}/g, "\n\n");
+      if (!s) return;
+      const prev = out[out.length - 1];
+      const prevText = prev && prev.type !== "image" ? prev.text : "";
+      if (s.startsWith(" ") && (!prevText || prevText.endsWith(" ") || prevText.endsWith("\n"))) {
+        s = s.replace(/^ +/, "");
+      }
+      if (s) pushFeedInlineText(out, s, style, link);
+      return;
+    }
+    const tag = node.tag;
+    if (tag === "br") {
+      pushFeedInlineText(out, "\n", style, link);
+      return;
+    }
+    if (tag === "img") {
+      if (isFeedEmojiImg(node)) {
+        const alt = feedNodeAttr(node, "alt").trim().replace(/^\[+|\]+$/g, "");
+        if (alt) pushFeedInlineText(out, `[${alt.slice(0, 24)}]`, style, link);
+      } else {
+        const img = feedImageBlockFromImg(node);
+        if (img) out.push(img);
+      }
+      return;
+    }
+    if (tag === "a") {
+      const cls = feedNodeClass(node);
+      if (/\bcp-link-card\b/.test(cls)) return;
+      const href = feedLinkHref(feedNodeAttr(node, "href"));
+      let kind = "link";
+      if (/\bfeed-link-tag\b/.test(cls)) kind = "topic";
+      else if (/\bfeed-link-url\b/.test(cls)) kind = "url";
+      else if (/\bfeed-link-uname\b/.test(cls)) kind = "mention";
+      const nextLink = link || (href ? { href, kind } : null);
+      const before = out.length;
+      for (const c of node.children || []) walk(c, style, nextLink);
+      if (out.length === before && nextLink) pushFeedInlineText(out, nextLink.href, style, nextLink);
+      return;
+    }
+    const flag = FEED_INLINE_STYLE_TAGS[tag];
+    const nextStyle = flag ? { ...style, [flag]: true } : style;
+    for (const c of node.children || []) walk(c, nextStyle, link);
+  };
+  for (const node of nodes || []) walk(node, {}, null);
+  return out;
+}
+
+function feedRunsText(runs) {
+  return (runs || []).map((r) => (r.type === "image" ? "" : r.text || "")).join("");
+}
+
+/** 把空行（\n\n）拆成独立段落，保留单换行在段内。 */
+function splitFeedParagraphRuns(runs) {
+  const paragraphs = [[]];
+  const pushPart = (run, text) => {
+    if (!text) return;
+    const list = paragraphs[paragraphs.length - 1];
+    const last = list[list.length - 1];
+    if (last && last.href === run.href && last.kind === run.kind && FEED_RUN_STYLE_KEYS.every((k) => Boolean(last[k]) === Boolean(run[k]))) {
+      last.text += text;
+    } else {
+      list.push({ ...run, text });
+    }
+  };
+  for (const run of runs || []) {
+    if (!run || run.type === "image") continue;
+    const parts = String(run.text || "").split(/\n{2,}/);
+    parts.forEach((part, idx) => {
+      if (idx > 0) paragraphs.push([]);
+      pushPart(run, part);
+    });
+  }
+  return paragraphs;
+}
+
+function trimFeedRuns(runs) {
+  const out = [];
+  for (const run of runs || []) {
+    if (!run || run.type === "image") {
+      if (run && run.type === "image") out.push(run);
+      continue;
+    }
+    let text = String(run.text || "")
+      .replace(/[ \t]+\n/g, "\n")
+      .replace(/\n[ \t]+/g, "\n")
+      .replace(/\n{3,}/g, "\n\n");
+    if (!text) continue;
+    const next = { ...run, text };
+    const last = out[out.length - 1];
+    const same =
+      last &&
+      last.type !== "image" &&
+      last.href === next.href &&
+      last.kind === next.kind &&
+      FEED_RUN_STYLE_KEYS.every((key) => Boolean(last[key]) === Boolean(next[key]));
+    if (same) last.text += text;
+    else out.push(next);
+  }
+  while (out.length) {
+    const first = out[0];
+    if (first.type === "image") break;
+    first.text = first.text.replace(/^\s+/, "");
+    if (first.text) break;
+    out.shift();
+  }
+  while (out.length) {
+    const last = out[out.length - 1];
+    if (last.type === "image") break;
+    last.text = last.text.replace(/\s+$/, "");
+    if (last.text) break;
+    out.pop();
+  }
+  return out.filter((r) => r.type === "image" || r.text);
+}
+
+function feedHasBlockStructure(node) {
+  for (const c of node.children || []) {
+    if (!c.tag || c.tag === "#text") continue;
+    const cls = feedNodeClass(c);
+    if (cls.includes("message-image-item") || cls.includes("cp-cover-item") || cls.includes("cp-link-card")) return true;
+    if (FEED_BLOCK_TAGS.has(c.tag)) return true;
+    if (c.tag === "img" && !isFeedEmojiImg(c)) return true;
+  }
+  return false;
+}
+
+function parseFeedList(node, ordered, level, items) {
+  let index = 1;
+  for (const child of node.children || []) {
+    if (child.tag !== "li") continue;
+    const inlineNodes = (child.children || []).filter((c) => c.tag !== "ul" && c.tag !== "ol");
+    const runs = trimFeedRuns(parseFeedInlineNodes(inlineNodes)).filter((r) => r.type !== "image");
+    const text = feedRunsText(runs);
+    if (text.trim()) {
+      items.push({
+        marker: ordered ? `${index}.` : "•",
+        depth: level,
+        text,
+        runs,
+      });
+    }
+    if (ordered) index += 1;
+    for (const nested of child.children || []) {
+      if (nested.tag === "ul" || nested.tag === "ol") parseFeedList(nested, nested.tag === "ol", level + 1, items);
+    }
+  }
+}
+
+function parseFeedLinkCard(node) {
+  const url = feedLinkHref(feedNodeAttr(node, "href"));
+  if (!url) return null;
+  const strong = findFeedNode(node, (n) => n.tag === "strong");
+  const spans = [];
+  const collect = (n) => {
+    if (!n) return;
+    if (n.tag === "span") {
+      const t = feedPlainText(feedNodeText(n));
+      if (t) spans.push(t);
+    }
+    for (const c of n.children || []) collect(c);
+  };
+  collect(node);
+  const urlText = spans.length ? spans[spans.length - 1] : url;
+  const subtitle = spans.length >= 2 ? spans[spans.length - 2] : "";
+  const title = (strong ? feedPlainText(feedNodeText(strong)) : "") || urlText || url;
+  return {
+    type: "linkcard",
+    url,
+    title: title.slice(0, 140),
+    subtitle: subtitle.slice(0, 200),
+    urlText: urlText.slice(0, 180),
+  };
+}
+
+/** 把酷安正文 HTML 解析成富文本块（文字片段 / 图片 / 标题 / 引用 / 列表 / 代码 / 分割线 / 链接卡片）。 */
+function parseFeedRichBlocks(htmlIn) {
+  const root = parseFeedHtmlFragment(htmlIn);
+  const out = [];
+
+  const emitInline = (nodes, target) => {
+    const runs = parseFeedInlineNodes(nodes);
+    let cur = [];
+    const flush = () => {
+      const cleaned = trimFeedRuns(cur);
+      cur = [];
+      if (!cleaned.length) return;
+      for (const paragraph of splitFeedParagraphRuns(cleaned)) {
+        const para = trimFeedRuns(paragraph);
+        if (!para.length) continue;
+        const text = feedRunsText(para);
+        if (!text.trim()) continue;
+        target.push({ type: "text", text, runs: para });
+      }
+    };
+    for (const r of runs) {
+      if (r.type === "image") {
+        flush();
+        if (r.url) target.push(r);
+      } else cur.push(r);
+    }
+    flush();
+  };
+
+  const parseContainer = (children, target) => {
+    const pending = [];
+    const flushPending = () => {
+      if (!pending.length) return;
+      const batch = pending.splice(0);
+      emitInline(batch, target);
+    };
+    for (const node of children || []) {
+      if (!node) continue;
+      if (node.tag === "#text") {
+        // 空白节点也要进 pending：两个行内标签之间用来分词的单个空格就藏在里面。
+        pending.push(node);
+        continue;
+      }
+      const tag = node.tag;
+      const cls = feedNodeClass(node);
+      if (tag === "img") {
+        if (isFeedEmojiImg(node)) {
+          pending.push(node);
+          continue;
+        }
+        flushPending();
+        const img = feedImageBlockFromImg(node);
+        if (img) target.push(img);
+        continue;
+      }
+      if (cls.includes("message-image-item") || cls.includes("cp-cover-item")) {
+        flushPending();
+        const imgNode = findFeedNode(node, (n) => n.tag === "img" && !isFeedEmojiImg(n));
+        const capNode = findFeedNode(node, (n) => feedNodeClass(n).includes("image-caption"));
+        const img = imgNode ? feedImageBlockFromImg(imgNode, capNode) : null;
+        if (img) target.push(img);
+        continue;
+      }
+      if (/\bcp-link-card\b/.test(cls)) {
+        flushPending();
+        const card = parseFeedLinkCard(node);
+        if (card) target.push(card);
+        continue;
+      }
+      if (tag === "br") {
+        pending.push(node);
+        continue;
+      }
+      if (tag === "blockquote") {
+        flushPending();
+        const inner = [];
+        parseContainer(node.children || [], inner);
+        if (inner.length) target.push({ type: "quote", blocks: inner });
+        continue;
+      }
+      if (tag === "ul" || tag === "ol") {
+        flushPending();
+        const items = [];
+        parseFeedList(node, tag === "ol", 0, items);
+        if (items.length) target.push({ type: "list", ordered: tag === "ol", items });
+        continue;
+      }
+      if (tag === "pre") {
+        flushPending();
+        const text = feedNodeText(node).replace(/\r\n?/g, "\n").replace(/^\n+|\n+$/g, "");
+        if (text.trim()) target.push({ type: "code", text });
+        continue;
+      }
+      if (tag === "hr") {
+        flushPending();
+        target.push({ type: "hr" });
+        continue;
+      }
+      if (/^h[1-6]$/.test(tag)) {
+        flushPending();
+        const runs = trimFeedRuns(parseFeedInlineNodes(node.children || [])).filter((r) => r.type !== "image");
+        const text = feedRunsText(runs);
+        if (text.trim()) target.push({ type: "heading", level: Number(tag[1]), text, runs });
+        continue;
+      }
+      if (["p", "div", "section", "article", "figure", "figcaption", "center", "main"].includes(tag)) {
+        flushPending();
+        if (feedHasBlockStructure(node)) parseContainer(node.children || [], target);
+        else emitInline(node.children || [], target);
+        continue;
+      }
+      if (["table", "thead", "tbody", "tr", "td", "th"].includes(tag)) {
+        flushPending();
+        parseContainer(node.children || [], target);
+        continue;
+      }
+      pending.push(node);
+    }
+    flushPending();
+  };
+
+  parseContainer(root.children, out);
+  return out;
+}
+
 function feedPicList(data) {
   const out = [];
   const arr = data.picArr ?? data.pic_arr;
@@ -253,7 +741,7 @@ export function buildCoolapkFeedView(data, feedId) {
   let textCount = 0;
   let truncated = false;
 
-  const pushImage = (raw) => {
+  const pushImage = (raw, caption = "", target = blocks) => {
     const url = feedImageUrl(raw);
     if (!url || seenImages.has(url)) return;
     if (imageCount >= FEED_VIEW_MAX_IMAGES) {
@@ -262,19 +750,107 @@ export function buildCoolapkFeedView(data, feedId) {
     }
     seenImages.add(url);
     imageCount += 1;
-    blocks.push({ type: "image", url });
+    const block = { type: "image", url };
+    const cap = feedPlainText(caption || "").slice(0, 200);
+    if (cap) block.caption = cap;
+    target.push(block);
   };
-  const pushText = (raw) => {
-    const text = raw.replace(/\s+/g, " ").trim();
-    if (!text) return;
-    if (textCount >= FEED_VIEW_MAX_TEXT_BLOCKS) {
-      truncated = true;
-      return;
+  const clipRuns = (runs) => {
+    let remaining = FEED_VIEW_MAX_BLOCK_CHARS;
+    const out = [];
+    for (const run of runs || []) {
+      if (!run || typeof run.text !== "string" || !run.text) continue;
+      if (remaining <= 0) {
+        truncated = true;
+        break;
+      }
+      let text = run.text;
+      if (text.length > remaining) {
+        text = text.slice(0, remaining);
+        truncated = true;
+      }
+      remaining -= text.length;
+      out.push({ ...run, text });
     }
-    textCount += 1;
-    const clipped = text.length > FEED_VIEW_MAX_BLOCK_CHARS ? text.slice(0, FEED_VIEW_MAX_BLOCK_CHARS) : text;
-    if (clipped.length < text.length) truncated = true;
-    blocks.push({ type: "text", text: clipped });
+    return out;
+  };
+  const commitRichBlocks = (rawBlocksIn, target) => {
+    for (const raw of rawBlocksIn || []) {
+      if (!raw || typeof raw !== "object") continue;
+      if (raw.type === "image") {
+        pushImage(raw.url, raw.caption || "", target);
+        continue;
+      }
+      if (raw.type === "text") {
+        if (textCount >= FEED_VIEW_MAX_TEXT_BLOCKS) {
+          truncated = true;
+          continue;
+        }
+        const runs = clipRuns(raw.runs || [{ text: raw.text || "" }]);
+        const text = feedRunsText(runs);
+        if (!text.trim()) continue;
+        textCount += 1;
+        const block = { type: "text", text };
+        if (runs.length > 1 || runs.some((r) => r.href || FEED_RUN_STYLE_KEYS.some((k) => r[k]))) block.runs = runs;
+        target.push(block);
+        continue;
+      }
+      if (raw.type === "heading") {
+        if (textCount >= FEED_VIEW_MAX_TEXT_BLOCKS) {
+          truncated = true;
+          continue;
+        }
+        const runs = clipRuns(raw.runs || [{ text: raw.text || "" }]);
+        const text = feedRunsText(runs);
+        if (!text.trim()) continue;
+        textCount += 1;
+        const level = Math.min(6, Math.max(1, Number(raw.level) || 2));
+        const block = { type: "heading", level, text };
+        if (runs.length > 1 || runs.some((r) => r.href || FEED_RUN_STYLE_KEYS.some((k) => r[k]))) block.runs = runs;
+        target.push(block);
+        continue;
+      }
+      if (raw.type === "quote") {
+        const inner = [];
+        commitRichBlocks(raw.blocks || [], inner);
+        if (inner.length) target.push({ type: "quote", blocks: inner });
+        continue;
+      }
+      if (raw.type === "list") {
+        const items = [];
+        for (const rawItem of raw.items || []) {
+          if (!rawItem) continue;
+          const runs = clipRuns(rawItem.runs || [{ text: rawItem.text || "" }]);
+          const text = feedRunsText(runs);
+          if (!text.trim()) continue;
+          const item = { marker: String(rawItem.marker || "•").slice(0, 8), depth: Math.max(0, Math.min(3, Number(rawItem.depth) || 0)), text };
+          if (runs.length > 1 || runs.some((r) => r.href || FEED_RUN_STYLE_KEYS.some((k) => r[k]))) item.runs = runs;
+          items.push(item);
+        }
+        if (items.length) target.push({ type: "list", ordered: Boolean(raw.ordered), items });
+        continue;
+      }
+      if (raw.type === "code") {
+        const text = String(raw.text || "").slice(0, FEED_VIEW_MAX_BLOCK_CHARS);
+        if (text.trim()) target.push({ type: "code", text });
+        continue;
+      }
+      if (raw.type === "hr") {
+        target.push({ type: "hr" });
+        continue;
+      }
+      if (raw.type === "linkcard") {
+        const url = feedLinkHref(raw.url);
+        if (!url) continue;
+        target.push({
+          type: "linkcard",
+          url,
+          title: String(raw.title || url).slice(0, 140),
+          subtitle: String(raw.subtitle || "").slice(0, 200),
+          urlText: String(raw.urlText || url).slice(0, 180),
+        });
+      }
+    }
   };
 
   for (const key of ["message_cover", "messageCover", "pic"]) {
@@ -283,73 +859,41 @@ export function buildCoolapkFeedView(data, feedId) {
   }
 
   const rawMessage = typeof data.message === "string" ? data.message : "";
-  const consumeHtml = (htmlIn) => {
-    let html = htmlIn
-      .replace(/<!--[\s\S]*?-->/g, " ")
-      .replace(/<(script|style|noscript|iframe)\b[^>]*>[\s\S]*?<\/\1\s*>/gi, " ");
-    const inlineImgs = [];
-    html = html.replace(/<img\b[^>]*>/gi, (tag) => {
-      if (/feed-emoji|emoticons\//i.test(tag)) {
-        const alt = feedAttr(tag, "alt").trim().replace(/^\[+|\]+$/g, "");
-        return alt ? `[${alt.slice(0, 24)}]` : " ";
-      }
-      const src = feedAttr(tag, "src") || feedAttr(tag, "data-original") || feedAttr(tag, "data-src");
-      const url = feedImageUrl(src);
-      if (!url) return " ";
-      inlineImgs.push(url);
-      return `\n[[CPIMG:${inlineImgs.length - 1}]]\n`;
-    });
-    html = html.replace(/<a\b([^>]*)>([\s\S]*?)<\/a>/gi, (_all, attrs, inner) => {
-      const href = feedAttr(`<a ${attrs}>`, "href");
-      const text = feedPlainText(inner);
-      if (/^https?:\/\//i.test(href) && text && !text.includes(href)) return `${text} (${href})`;
-      if (/^https?:\/\//i.test(href) && !text) return href;
-      return text;
-    });
-    html = html
-      .replace(/<\s*br\s*\/?>/gi, "\n")
-      .replace(/<\/\s*(p|div|h[1-6]|li|blockquote|tr|pre|section|article)\s*>/gi, "\n")
-      .replace(/<[^>]*>/g, " ");
-    const decoded = decodeFeedEntities(html);
-    for (const rawLine of decoded.split(/\n+/)) {
-      const line = rawLine.trim();
-      if (!line) continue;
-      const parts = line.split(/(\[\[CPIMG:\d+\]\])/g);
-      for (const part of parts) {
-        if (!part) continue;
-        const m = /^\[\[CPIMG:(\d+)\]\]$/.exec(part);
-        if (m) pushImage(inlineImgs[Number(m[1])] || "");
-        else pushText(part);
-      }
-    }
-    return decoded;
-  };
-
   const rawBlocks =
     Array.isArray(data.message_raw_output) && data.message_raw_output.length
       ? data.message_raw_output
       : Array.isArray(data.messageRawOutput)
         ? data.messageRawOutput
         : null;
-  let decoded = "";
   if (rawBlocks) {
     for (const item of rawBlocks) {
       if (!item || typeof item !== "object" || Array.isArray(item)) continue;
       const type = feedStr(item.type).toLowerCase();
       if (type === "image") {
-        pushImage(feedStr(item.url) || feedStr(item.pic) || feedStr(item.src));
-        const cap = feedStr(item.description);
-        if (cap) pushText(cap);
+        pushImage(feedStr(item.url) || feedStr(item.pic) || feedStr(item.src), feedStr(item.description));
         continue;
       }
       const text = feedStr(item.message) || feedStr(item.text) || feedStr(item.title);
-      if (text) decoded += consumeHtml(text) + "\n";
-      else if (feedStr(item.url)) pushText(feedStr(item.url));
+      if (text) commitRichBlocks(parseFeedRichBlocks(text), blocks);
+      else if (feedStr(item.url)) pushImage(feedStr(item.url));
     }
   } else if (rawMessage) {
-    decoded = consumeHtml(rawMessage);
+    commitRichBlocks(parseFeedRichBlocks(rawMessage), blocks);
   }
   for (const pic of feedPicList(data)) pushImage(pic);
+
+  const collectText = (list) => {
+    let out = "";
+    for (const b of list || []) {
+      if (!b) continue;
+      if (b.type === "text" || b.type === "heading") out += `${b.text || ""}\n`;
+      else if (b.type === "quote") out += collectText(b.blocks);
+      else if (b.type === "list") out += (b.items || []).map((i) => i.text || "").join("\n") + "\n";
+      else if (b.type === "code") out += `${b.text || ""}\n`;
+      else if (b.type === "linkcard") out += `${b.title || ""} ${b.url || ""}\n`;
+    }
+    return out;
+  };
 
   const tags = [];
   const seenTags = new Set();
@@ -361,7 +905,8 @@ export function buildCoolapkFeedView(data, feedId) {
   };
   for (const t of String(data.tags ?? "").split(",")) addTag(t);
   if (!tags.length) {
-    for (const m of decoded.matchAll(/#([^#\s]{1,20})#/g)) addTag(m[1]);
+    const decodedText = collectText(blocks);
+    for (const m of decodedText.matchAll(/#([^#\s]{1,20})#/g)) addTag(m[1]);
   }
 
   return {

@@ -5422,16 +5422,18 @@ function autoCheckChip(m) {
   return node("span", `chip ${info.chip}`, `自动检查 · ${info.label}`);
 }
 
-/** 卡片「更多」里的自动检查块：风险等级 + 能力标签 + 检查时间 + 免责声明。 */
-function autoCheckBlock(m) {
+/** 自动检查块：风险等级 + 能力标签 + 检查时间 + 免责声明。opts.showHead=false 时由外层卡片标题行承载结论。 */
+function autoCheckBlock(m, opts = {}) {
   const ac = m.autoCheck;
   const info = ac && AUTO_CHECK_RISK[ac.risk];
   if (!info) return null;
   const box = node("div", "mod__auto");
-  const head = node("div", "mod__menu-head");
-  head.append(node("div", "mod__repo-t mod__menu-title", "自动检查"));
-  head.append(node("span", `mod__auto-badge mod__auto-badge--${ac.risk}`, info.label));
-  box.append(head);
+  if (opts.showHead !== false) {
+    const head = node("div", "mod__menu-head");
+    head.append(node("div", "mod__repo-t mod__menu-title", "自动检查"));
+    head.append(node("span", `mod__auto-badge mod__auto-badge--${ac.risk}`, info.label));
+    box.append(head);
+  }
   box.append(node("p", "mod__auto-hint", info.hint));
   if (ac.features.length) {
     const list = node("ul", "mod__auto-list");
@@ -5663,8 +5665,8 @@ function refreshMirrorPrefix() {
       writeMirrorPrefixCache(best.prefix, at);
       // 链接是渲染时算出来的：探测完把管理器下载和当前模块列表原地换一遍。
       syncManagerLinks();
+      refreshDownloadLinks();
       if (parseHash().name === "index") renderIndex();
-      if (parseHash().name === "module") openModuleDetail(parseHash().params);
     } finally {
       mirrorProbeInFlight = null;
     }
@@ -5687,6 +5689,39 @@ function mirrorDownloadUrl(href) {
   if (u.protocol !== "https:" && u.protocol !== "http:") return clean;
   if (!GITHUB_ASSET_HOSTS.has(u.hostname.toLowerCase())) return clean;
   return safeUrl(prefix + clean) || clean;
+}
+
+/** 统一创建模块下载按钮，并记录原始地址，切换镜像开关时原地换 href。 */
+function downloadAnchor(rawHref, text, cls = "mod__dl") {
+  const link = safeUrl(rawHref);
+  if (!link) return null;
+  const a = node("a", cls, text);
+  a.dataset.rawHref = link;
+  a.href = mirrorDownloadUrl(link);
+  a.target = "_blank";
+  a.rel = "noopener noreferrer";
+  return a;
+}
+
+function refreshDownloadLinks(root = document) {
+  for (const a of root.querySelectorAll("a.mod__dl[data-raw-href]")) {
+    const raw = a.dataset.rawHref;
+    if (!raw) continue;
+    const next = mirrorDownloadUrl(raw);
+    if (next) a.href = next;
+  }
+}
+
+function setMirrorEnabled(enabled) {
+  state.mirror = Boolean(enabled);
+  writeMirrorEnabled(state.mirror);
+  for (const box of document.querySelectorAll("input[data-mirror-toggle]")) {
+    if (box.checked !== state.mirror) box.checked = state.mirror;
+  }
+  if (state.mirror) refreshMirrorPrefix();
+  syncManagerLinks();
+  refreshDownloadLinks();
+  if (parseHash().name === "index") renderIndex();
 }
 
 /**
@@ -5837,11 +5872,8 @@ function modRow(m, q) {
   const act = node("div", "mod__act sp");
   const link = latest && safeUrl(latest.zipUrl);
   if (link) {
-    const a = node("a", "mod__dl", "下载 ZIP");
-    a.href = mirrorDownloadUrl(link); // 开关打开时改走 gh-proxy，关掉就直连
-    a.target = "_blank";
-    a.rel = "noopener noreferrer";
-    act.append(a);
+    const a = downloadAnchor(link, "下载 ZIP");
+    if (a) act.append(a);
   }
   ft.append(act);
   li.append(ft);
@@ -5970,6 +6002,77 @@ function appendLinkified(parent, text) {
 }
 
 /**
+ * 只渲染酷安表情短码（用于链接文字、标题等已经处在 <a> 里的内容，避免嵌套链接）。
+ */
+function appendEmojiText(parent, text) {
+  const src = String(text || "");
+  const re = /\[([^\[\]\n]{1,24})\]/g;
+  let last = 0;
+  let m;
+  while ((m = re.exec(src))) {
+    if (m.index > last) parent.append(src.slice(last, m.index));
+    const name = m[1];
+    const asset = coolapkEmojiAsset(name);
+    if (asset) {
+      const img = node("img", "cp-emoji");
+      img.src = asset;
+      img.alt = `[${name}]`;
+      img.title = name;
+      img.loading = "lazy";
+      img.decoding = "async";
+      img.draggable = false;
+      parent.append(img);
+    } else {
+      parent.append(m[0]);
+    }
+    last = m.index + m[0].length;
+  }
+  if (last < src.length) parent.append(src.slice(last));
+}
+
+/** 渲染酷安正文的结构化行内片段：链接/话题、粗体斜体下划线删除线、行内代码、上下标、表情。 */
+function appendCoolapkRuns(parent, block) {
+  const runs = Array.isArray(block.runs) ? block.runs : null;
+  if (!runs || !runs.length) {
+    appendLinkified(parent, block.text || "");
+    return;
+  }
+  for (const run of runs) {
+    if (!run || typeof run.text !== "string" || !run.text) continue;
+    const cls = ["cp-run"];
+    if (run.bold) cls.push("cp-b");
+    if (run.italic) cls.push("cp-i");
+    if (run.underline) cls.push("cp-u");
+    if (run.strike) cls.push("cp-s");
+    if (run.code) cls.push("cp-code");
+    if (run.sub) cls.push("cp-sub");
+    if (run.sup) cls.push("cp-sup");
+    if (run.href) {
+      const href = safeUrl(run.href);
+      if (href) {
+        cls.push("cp-run--link");
+        if (run.kind === "topic") cls.push("cp-run--topic");
+        else if (run.kind === "mention") cls.push("cp-run--mention");
+        const a = node("a", cls.join(" "));
+        a.href = href;
+        a.target = "_blank";
+        a.rel = "noopener noreferrer";
+        appendEmojiText(a, run.text);
+        parent.append(a);
+        continue;
+      }
+    }
+    if (cls.length > 1) {
+      const span = node("span", cls.join(" "));
+      appendLinkified(span, run.text);
+      parent.append(span);
+    } else {
+      appendLinkified(parent, run.text);
+    }
+  }
+}
+
+/**
  * 自述 tab 的第二条来源：模块只填了酷安帖子链接、没有 GitHub 仓库时，
  * 像 APP 端一样把酷安原帖的标题、作者、正文与配图渲染出来。
  * 数据是 GitHub Actions 定时抓取生成的站点静态 JSON，不经过 Cloudflare Worker。
@@ -6018,12 +6121,13 @@ function paintCoolapkFeedTab(panel, m, feedSrc) {
   }
 
   const post = entry.data;
+  const wrap = node("div", "cp-wrap");
   const head = node("div", "detail-readme-hd");
   head.append(node("span", "detail-readme-src", "来自酷安原帖"));
   // 优先用索引里登记的原始出处（可能带 `?s=` 分享凭证，网页直开才不会被酷安拦去扫码）
   const canonical = safeUrl(feedSrc) || safeUrl(post.sourceUrl);
   if (canonical) head.append(detailExtLink(canonical, canonical.replace(/^https:\/\//, "")));
-  panel.append(head);
+  wrap.append(head);
 
   const art = node("article", "cp");
   const nearChecks = [];
@@ -6045,105 +6149,185 @@ function paintCoolapkFeedTab(panel, m, feedSrc) {
   if (meta.childNodes.length) art.append(meta);
   if (Array.isArray(post.tags) && post.tags.length) {
     const tags = node("div", "cp__tags");
-    for (const t of post.tags) tags.append(node("span", "cp__tag", `#${t}#`));
+    for (const t of post.tags) {
+      const link = node("a", "cp__tag", `#${t}#`);
+      link.href = `https://www.coolapk.com/t/${encodeURIComponent(t)}?type=12`;
+      link.target = "_blank";
+      link.rel = "noopener noreferrer";
+      tags.append(link);
+    }
     art.append(tags);
   }
-  for (const block of post.blocks) {
+  const appendImage = (block, parent) => {
+    // 图片由浏览器直接请求酷安图床 image.coolapk.com，不经过 Cloudflare Worker：
+    // Service Worker 在浏览器本地把图片 Accept 改成 */* 并去掉 Referer，避免酷安返回 567。
+    // 接近视口才开始加载，长帖里离得远的图不会抢跑浪费用户流量。
+    const fig = node("figure", "cp__fig");
+    const img = node("img", "cp__img");
+    img.alt = block.caption || "原帖配图";
+    img.decoding = "async";
+    img.referrerPolicy = "no-referrer";
+    const errBox = node("div", "cp__img-err");
+    errBox.hidden = true;
+    errBox.append(node("span", null, "图片加载失败，可尝试关闭 VPN 后重试，或到酷安原帖查看。"));
+    const retryBtn = node("button", "cp__retry", "重试");
+    retryBtn.type = "button";
+    errBox.append(retryBtn);
+    let started = false;
+    let attempt = 0;
+    let removed = false;
+    let onScroll = () => {};
+    const stopWatching = () => {
+      if (removed) return;
+      removed = true;
+      window.removeEventListener("scroll", onScroll, true);
+      window.removeEventListener("resize", onScroll);
+    };
+    const loadImage = () => {
+      if (started) return;
+      started = true;
+      attempt += 1;
+      let url = block.url;
+      if (attempt > 1) {
+        try {
+          const u = new URL(block.url);
+          u.searchParams.set("_cp_retry", String(attempt));
+          url = u.href;
+        } catch {
+          // 保留原地址
+        }
+      }
+      errBox.hidden = true;
+      img.hidden = false;
+      img.src = url;
+    };
+    img.addEventListener("load", () => {
+      img.hidden = false;
+      errBox.hidden = true;
+    });
+    img.addEventListener("error", () => {
+      if (!img.getAttribute("src")) return;
+      img.hidden = true;
+      errBox.hidden = false;
+    });
+    retryBtn.addEventListener("click", () => {
+      started = false;
+      loadImage();
+    });
+    const nearViewport = () => {
+      if (started) return;
+      if (!img.isConnected) {
+        stopWatching();
+        return;
+      }
+      const r = img.getBoundingClientRect();
+      const visible = (r.width > 0 || r.height > 0) && r.top <= window.innerHeight + 240 && r.bottom >= -240;
+      if (!visible) return;
+      stopWatching();
+      // 先等 Service Worker 接管（最多 1.5s），让直连请求带上正确的 Accept 头。
+      Promise.race([coolapkImageSwReady, new Promise((r2) => setTimeout(r2, 1500))]).then(() => {
+        if (img.isConnected) loadImage();
+      });
+    };
+    onScroll = () => nearViewport();
+    window.addEventListener("scroll", onScroll, { passive: true, capture: true });
+    window.addEventListener("resize", onScroll, { passive: true });
+    nearChecks.push(nearViewport);
+    fig.append(img, errBox);
+    if (block.caption) {
+      const cap = node("figcaption", "cp__cap");
+      appendLinkified(cap, block.caption);
+      fig.append(cap);
+    }
+    parent.append(fig);
+  };
+  const renderBlock = (block, parent) => {
+    if (!block || typeof block !== "object") return;
     if (block.type === "text") {
       const p = node("p", "cp__p");
-      appendLinkified(p, block.text);
-      art.append(p);
-    } else if (block.type === "image") {
-      // 图片由浏览器直接请求酷安图床 image.coolapk.com，不经过 Cloudflare Worker：
-      // Service Worker 在浏览器本地把图片 Accept 改成 */* 并去掉 Referer，避免酷安返回 567。
-      // 接近视口才开始加载，长帖里离得远的图不会抢跑浪费用户流量。
-      const fig = node("figure", "cp__fig");
-      const img = node("img", "cp__img");
-      img.alt = "原帖配图";
-      img.decoding = "async";
-      img.referrerPolicy = "no-referrer";
-      const errBox = node("div", "cp__img-err");
-      errBox.hidden = true;
-      errBox.append(node("span", null, "图片加载失败，可尝试关闭 VPN 后重试，或到酷安原帖查看。"));
-      const retryBtn = node("button", "cp__retry", "重试");
-      retryBtn.type = "button";
-      errBox.append(retryBtn);
-      let started = false;
-      let attempt = 0;
-      let removed = false;
-      let onScroll = () => {};
-      const stopWatching = () => {
-        if (removed) return;
-        removed = true;
-        window.removeEventListener("scroll", onScroll, true);
-        window.removeEventListener("resize", onScroll);
-      };
-      const loadImage = () => {
-        if (started) return;
-        started = true;
-        attempt += 1;
-        let url = block.url;
-        if (attempt > 1) {
-          try {
-            const u = new URL(block.url);
-            u.searchParams.set("_cp_retry", String(attempt));
-            url = u.href;
-          } catch {
-            // 保留原地址
-          }
-        }
-        errBox.hidden = true;
-        img.hidden = false;
-        img.src = url;
-      };
-      img.addEventListener("load", () => {
-        img.hidden = false;
-        errBox.hidden = true;
-      });
-      img.addEventListener("error", () => {
-        if (!img.getAttribute("src")) return;
-        img.hidden = true;
-        errBox.hidden = false;
-      });
-      retryBtn.addEventListener("click", () => {
-        started = false;
-        loadImage();
-      });
-      const nearViewport = () => {
-        if (started) return;
-        if (!img.isConnected) {
-          stopWatching();
-          return;
-        }
-        const r = img.getBoundingClientRect();
-        const visible = (r.width > 0 || r.height > 0) && r.top <= window.innerHeight + 240 && r.bottom >= -240;
-        if (!visible) return;
-        stopWatching();
-        // 先等 Service Worker 接管（最多 1.5s），让直连请求带上正确的 Accept 头。
-        Promise.race([coolapkImageSwReady, new Promise((r2) => setTimeout(r2, 1500))]).then(() => {
-          if (img.isConnected) loadImage();
-        });
-      };
-      onScroll = () => nearViewport();
-      window.addEventListener("scroll", onScroll, { passive: true, capture: true });
-      window.addEventListener("resize", onScroll, { passive: true });
-      nearChecks.push(nearViewport);
-      fig.append(img, errBox);
-      art.append(fig);
+      appendCoolapkRuns(p, block);
+      parent.append(p);
+      return;
     }
-  }
+    if (block.type === "image") {
+      appendImage(block, parent);
+      return;
+    }
+    if (block.type === "heading") {
+      const level = Math.min(6, Math.max(1, Number(block.level) || 2));
+      const h = node(`h${level}`, `cp__h cp__h--${level}`);
+      appendCoolapkRuns(h, block);
+      parent.append(h);
+      return;
+    }
+    if (block.type === "quote") {
+      const q = node("blockquote", "cp__quote");
+      const inner = Array.isArray(block.blocks) ? block.blocks : [];
+      for (const b of inner) renderBlock(b, q);
+      if (!q.childNodes.length) appendCoolapkRuns(q, block);
+      parent.append(q);
+      return;
+    }
+    if (block.type === "list") {
+      const list = node("div", "cp__list");
+      for (const item of block.items || []) {
+        if (!item) continue;
+        const depth = Math.min(3, Math.max(0, Number(item.depth) || 0));
+        const line = node("div", `cp__li cp__li--d${depth}`);
+        line.append(node("span", "cp__li-m", String(item.marker || "•").slice(0, 8)));
+        const txt = node("span", "cp__li-t");
+        appendCoolapkRuns(txt, item);
+        line.append(txt);
+        list.append(line);
+      }
+      parent.append(list);
+      return;
+    }
+    if (block.type === "code") {
+      const pre = node("pre", "cp__code");
+      const code = node("code");
+      code.textContent = String(block.text || "");
+      pre.append(code);
+      parent.append(pre);
+      return;
+    }
+    if (block.type === "hr") {
+      parent.append(node("hr", "cp__hr"));
+      return;
+    }
+    if (block.type === "linkcard") {
+      const href = safeUrl(block.url);
+      if (!href) return;
+      const a = node("a", "cp__linkcard");
+      a.href = href;
+      a.target = "_blank";
+      a.rel = "noopener noreferrer";
+      a.append(node("strong", "cp__linkcard-t", block.title || href));
+      if (block.subtitle) a.append(node("span", "cp__linkcard-s", block.subtitle));
+      a.append(node("span", "cp__linkcard-u", block.urlText || href));
+      parent.append(a);
+      return;
+    }
+    if (block.text) {
+      const p = node("p", "cp__p");
+      appendLinkified(p, block.text);
+      parent.append(p);
+    }
+  };
+  for (const block of post.blocks) renderBlock(block, art);
   if (!post.title && !post.blocks.length && !(post.tags && post.tags.length)) {
     art.append(node("p", "cp__empty", "这篇酷安帖子里没有读出正文内容，可以点下方链接到酷安查看原帖。"));
   }
   if (post.truncated) art.append(node("p", "cp__note", "原帖内容较长，这里只展示了前面一部分，完整内容请到酷安原帖查看。"));
-  panel.append(art);
+  wrap.append(art);
   // 挂进文档后立刻量一次：首屏可见的图不用等滚动事件就开加载。
   for (const check of nearChecks) check();
   if (canonical) {
     const more = node("div", "cp__more");
     more.append(detailExtLink(canonical, "在酷安查看原帖 →"));
-    panel.append(more);
+    wrap.append(more);
   }
+  panel.append(wrap);
 }
 
 function escHtml(s) {
@@ -6360,9 +6544,14 @@ async function fetchModuleReadme(m) {
   return hit;
 }
 
-function detailCard(title, wide) {
+function detailCard(title, wide, action) {
   const card = node("section", `dcard${wide ? " dcard--wide" : ""}`);
-  if (title) card.append(node("h2", "dcard__t", title));
+  if (title || action) {
+    const head = node("div", "dcard__hd");
+    if (title) head.append(node("h2", "dcard__t", title));
+    if (action) head.append(action);
+    card.append(head);
+  }
   const body = node("div", "dcard__body");
   card.append(body);
   return { card, body };
@@ -6521,12 +6710,16 @@ function paintInfoTab(panel, m) {
     cards.append(card);
   }
 
-  // 4. 自动检查
+  // 4. 自动检查：风险结论放卡片标题行右侧，正文只保留能力清单与说明，避免「自动检查」出现两次
   {
-    const ac = autoCheckBlock(m);
-    if (ac) {
-      const { card, body } = detailCard("自动检查");
-      body.append(ac);
+    const ac = m.autoCheck;
+    const risk = ac && AUTO_CHECK_RISK[ac.risk];
+    const block = autoCheckBlock(m, { showHead: false });
+    if (block && risk) {
+      const badge = node("span", `mod__auto-badge mod__auto-badge--${ac.risk}`, risk.label);
+      block.classList.add("mod__auto--detail");
+      const { card, body } = detailCard("自动检查", false, badge);
+      body.append(block);
       cards.append(card);
     }
   }
@@ -6579,10 +6772,17 @@ function paintVersionsTab(panel, m) {
     const v = list[i] || {};
     const isLatest = i === 0;
     const card = node("article", "ver");
+    const link = safeUrl(v.zipUrl);
     const hd = node("div", "ver__hd");
-    hd.append(node("h3", "ver__nm", `v${String(v.version || "?").replace(/^v/i, "")}`));
-    if (isLatest) hd.append(node("span", "chip chip--ok", "最新版"));
-    if (v.prerelease === true) hd.append(node("span", "chip chip--pre", "预发布"));
+    const hdMain = node("div", "ver__hd-main");
+    hdMain.append(node("h3", "ver__nm", `v${String(v.version || "?").replace(/^v/i, "")}`));
+    if (isLatest) hdMain.append(node("span", "chip chip--ok", "最新版"));
+    if (v.prerelease === true) hdMain.append(node("span", "chip chip--pre", "预发布"));
+    hd.append(hdMain);
+    if (link) {
+      const dl = downloadAnchor(link, "下载 ZIP", "mod__dl ver__dl");
+      if (dl) hd.append(dl);
+    }
     card.append(hd);
     const metas = [];
     if (v.versionCode !== undefined && v.versionCode !== null && v.versionCode !== "") metas.push(`versionCode ${v.versionCode}`);
@@ -6597,17 +6797,6 @@ function paintVersionsTab(panel, m) {
       const row = node("div", "ver__sha");
       row.append(node("span", "ver__sha-k", "sha256"));
       row.append(node("code", null, hex));
-      card.append(row);
-    }
-    const link = safeUrl(v.zipUrl);
-    if (link) {
-      const row = node("div", "ver__act");
-      const dl = node("a", "mod__dl", "下载 ZIP");
-      dl.href = mirrorDownloadUrl(link);
-      dl.target = "_blank";
-      dl.rel = "noopener noreferrer";
-      row.append(dl);
-      if (state.mirror) row.append(node("span", "ver__mirror", "国内镜像加速"));
       card.append(row);
     }
     wrap.append(card);
@@ -6647,9 +6836,28 @@ function paintModuleDetailShell(m, tab) {
   detailView.id = m.id;
   detailView.tab = tab;
 
-  const back = node("a", "detail__back", "← 返回模块商店");
+  const topbar = node("div", "detail__topbar");
+  const back = node("a", "detail__back");
   back.href = "#/index";
-  root.append(back);
+  back.append(icon("arrowLeft"), node("span", null, "返回模块商店"));
+  topbar.append(back);
+  // 国内镜像开关：和列表页同一个状态，放在返回行右侧，版本卡里不再逐条重复提示。
+  const mirror = node("label", "mirror detail__mirror");
+  mirror.htmlFor = "detail-ck-mirror";
+  mirror.title = "GitHub 直连在国内不稳定；打开后下载走国内加速镜像（自动选当前最快的线路）";
+  const mirrorBox = node("input");
+  mirrorBox.type = "checkbox";
+  mirrorBox.id = "detail-ck-mirror";
+  mirrorBox.dataset.mirrorToggle = "1";
+  mirrorBox.checked = Boolean(state.mirror);
+  mirrorBox.addEventListener("change", () => setMirrorEnabled(mirrorBox.checked));
+  mirror.append(
+    mirrorBox,
+    node("span", "mirror__track"),
+    node("span", "mirror__txt", "国内镜像加速")
+  );
+  topbar.append(mirror);
+  root.append(topbar);
 
   // 头部概览
   const head = node("header", "detail-head");
@@ -6697,11 +6905,8 @@ function paintModuleDetailShell(m, tab) {
   actions.append(likeBtn);
   const latestLink = m.latest && safeUrl(m.latest.zipUrl);
   if (latestLink) {
-    const dl = node("a", "mod__dl", "下载最新 ZIP");
-    dl.href = mirrorDownloadUrl(latestLink);
-    dl.target = "_blank";
-    dl.rel = "noopener noreferrer";
-    actions.append(dl);
+    const dl = downloadAnchor(latestLink, "下载最新 ZIP");
+    if (dl) actions.append(dl);
   }
   head.append(actions);
   root.append(head);
@@ -7452,6 +7657,8 @@ const ICON_PATHS = {
   heart: "M12 20.4 4.9 13.3a4.9 4.9 0 0 1 0-7 4.7 4.7 0 0 1 6.7 0l.4.4.4-.4a4.7 4.7 0 0 1 6.7 0 4.9 4.9 0 0 1 0 7Z",
   // 对话框。点它展开评论。
   comment: "M4.2 5.6h15.6v9.8h-9.1L4.2 20Z",
+  // 返回箭头（现代线条风，和「返回模块商店」胶囊按钮配套）。
+  arrowLeft: "M14.5 5.5 8 12l6.5 6.5",
 };
 
 function icon(name) {
@@ -8439,18 +8646,10 @@ function bindMirror() {
   state.mirrorPrefix = cachedMirror ? cachedMirror.prefix : "";
   state.mirrorPrefixAt = cachedMirror ? cachedMirror.at : 0;
   box.checked = state.mirror;
+  box.dataset.mirrorToggle = "1";
   // 开着镜像就后台探一轮：没缓存时先按列表第一条渲染，测出最快的那条后原地换链接。
   if (state.mirror) refreshMirrorPrefix();
-  box.addEventListener("change", () => {
-    state.mirror = box.checked;
-    writeMirrorEnabled(state.mirror);
-    // 刚打开开关且还没有测速结果：立刻测一轮，选完会自己重画下载链接。
-    if (state.mirror) refreshMirrorPrefix();
-    // 管理器下载也走同一个镜像开关：切一下，链接当场跟着换。
-    syncManagerLinks();
-    // 重画卡片，让下载地址当场换过来；重画不动工具条，复选框状态不会被重置
-    if (parseHash().name === "index") renderIndex();
-  });
+  box.addEventListener("change", () => setMirrorEnabled(box.checked));
 }
 
 function bindIncSearch() {

@@ -880,18 +880,89 @@ export async function fetchCoolapkFeed(source) {
       error: typeof body.error === "string" && body.error ? body.error : "暂时读不到这篇酷安帖子",
     };
   }
-  const blocks = (Array.isArray(body.blocks) ? body.blocks : [])
-    .filter(
-      (b) =>
-        b &&
-        ((b.type === "text" && typeof b.text === "string" && b.text.trim()) ||
-          (b.type === "image" && typeof b.url === "string" && /^https:\/\//i.test(b.url)))
-    )
-    .map((b) =>
-      b.type === "text"
-        ? { type: "text", text: String(b.text).slice(0, 8000) }
-        : { type: "image", url: String(b.url) }
-    );
+  const sanitizeFeedRuns = (rawRuns) => {
+    if (!Array.isArray(rawRuns)) return [];
+    const out = [];
+    for (const run of rawRuns.slice(0, 400)) {
+      if (!run || typeof run !== "object" || typeof run.text !== "string" || !run.text) continue;
+      const next = { text: run.text.slice(0, 8000) };
+      for (const key of ["bold", "italic", "underline", "strike", "code", "sub", "sup"]) {
+        if (run[key] === true) next[key] = true;
+      }
+      const href = httpUrl(run.href);
+      if (href) {
+        next.href = href;
+        if (run.kind === "topic" || run.kind === "url" || run.kind === "mention") next.kind = run.kind;
+      }
+      out.push(next);
+    }
+    return out;
+  };
+  const hasRichRuns = (runs) =>
+    runs.length > 1 ||
+    runs.some((r) => r.href || ["bold", "italic", "underline", "strike", "code", "sub", "sup"].some((k) => r[k]));
+  const sanitizeFeedBlock = (b) => {
+    if (!b || typeof b !== "object") return null;
+    if (b.type === "text") {
+      if (typeof b.text !== "string" || !b.text.trim()) return null;
+      const out = { type: "text", text: b.text.slice(0, 8000) };
+      const runs = sanitizeFeedRuns(b.runs);
+      if (hasRichRuns(runs)) out.runs = runs;
+      return out;
+    }
+    if (b.type === "image") {
+      const url = String(b.url || "");
+      if (!/^https:\/\//i.test(url)) return null;
+      const out = { type: "image", url };
+      if (typeof b.caption === "string" && b.caption.trim()) out.caption = b.caption.slice(0, 200);
+      return out;
+    }
+    if (b.type === "heading") {
+      if (typeof b.text !== "string" || !b.text.trim()) return null;
+      const level = Math.min(6, Math.max(1, Number(b.level) || 2));
+      const out = { type: "heading", level, text: b.text.slice(0, 8000) };
+      const runs = sanitizeFeedRuns(b.runs);
+      if (hasRichRuns(runs)) out.runs = runs;
+      return out;
+    }
+    if (b.type === "quote") {
+      const blocks = (Array.isArray(b.blocks) ? b.blocks : []).map(sanitizeFeedBlock).filter(Boolean).slice(0, 80);
+      return blocks.length ? { type: "quote", blocks } : null;
+    }
+    if (b.type === "list") {
+      const items = [];
+      for (const item of Array.isArray(b.items) ? b.items.slice(0, 120) : []) {
+        if (!item || typeof item !== "object" || typeof item.text !== "string" || !item.text.trim()) continue;
+        const next = {
+          marker: String(item.marker || "•").slice(0, 8),
+          depth: Math.min(3, Math.max(0, Number(item.depth) || 0)),
+          text: item.text.slice(0, 4000),
+        };
+        const runs = sanitizeFeedRuns(item.runs);
+        if (hasRichRuns(runs)) next.runs = runs;
+        items.push(next);
+      }
+      return items.length ? { type: "list", ordered: b.ordered === true, items } : null;
+    }
+    if (b.type === "code") {
+      if (typeof b.text !== "string" || !b.text.trim()) return null;
+      return { type: "code", text: b.text.slice(0, 8000) };
+    }
+    if (b.type === "hr") return { type: "hr" };
+    if (b.type === "linkcard") {
+      const url = httpUrl(b.url);
+      if (!url) return null;
+      return {
+        type: "linkcard",
+        url,
+        title: String(b.title || url).slice(0, 140),
+        subtitle: String(b.subtitle || "").slice(0, 200),
+        urlText: String(b.urlText || url).slice(0, 180),
+      };
+    }
+    return null;
+  };
+  const blocks = (Array.isArray(body.blocks) ? body.blocks : []).map(sanitizeFeedBlock).filter(Boolean);
   const author = body.author && typeof body.author === "object" ? body.author : {};
   return {
     ok: true,
