@@ -6316,6 +6316,29 @@ html.kb-open .dock {
 .edit-rules b {
   color: var(--ink);
 }
+.edit-auth {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px 14px;
+  flex-wrap: wrap;
+  margin-top: 2px;
+  padding: 12px 14px;
+  border: 1px solid var(--amber-line);
+  border-radius: var(--r);
+  background: linear-gradient(90deg, var(--amber-wash), transparent 78%);
+  color: var(--ink-2);
+  font-size: 12.5px;
+  line-height: 1.6;
+}
+.edit-auth__txt {
+  flex: 1 1 200px;
+  min-width: 0;
+}
+.edit-auth .btn {
+  flex: 0 0 auto;
+  margin-left: auto;
+}
 .edit-row {
   display: grid;
   gap: 6px;

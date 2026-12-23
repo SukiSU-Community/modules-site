@@ -7237,29 +7237,28 @@ function paintEditView() {
   head.append(hd);
   const rules = node("ul", "edit-rules");
   for (const text of [
-    "欢迎一起完善这份模块资料！你了解的每一条信息，都能帮更多人更准确地找到和使用它。",
+    "欢迎一起完善这份模块资料！你了解的每一条信息，都能帮更多人更准确地了解和使用它。",
     "补充空缺或修正填写有误的地方，改好后提交即可；补充空缺会立即生效，调整已有内容会交给社区伙伴一起确认。",
-    "不用一次写全，先从你有把握的字段开始；提交前尽量确认信息真实、有依据就好。",
+    "提交前尽量确认信息真实、有依据就好。",
   ]) {
     rules.append(node("li", null, text));
   }
   head.append(rules);
-  root.append(head);
 
   if (!token) {
-    const auth = node("div", "edit-card");
-    auth.append(node("div", "edit-card__ttl", "欢迎参与模块共建"));
-    const p = node("p", "edit-empty", "核实酷安身份后，就可以回到这里补充和修订资料了。");
+    // 未核实身份时不再单开第二张卡，把入口收进同一张说明卡里，少占一段高度。
+    const auth = node("div", "edit-auth");
+    auth.append(node("span", "edit-auth__txt", "核实酷安身份后，就可以在这里补充和修订资料了。"));
     const a = node("a", "btn btn--go btn--sm", "核实身份");
     a.href = editIdentityHref(id);
-    p.append(" ");
-    p.append(a);
-    auth.append(p);
-    root.append(auth);
+    auth.append(a);
+    head.append(auth);
+    root.append(head);
     // 未登录也能看修订记录（只读）。
     if (editView.data) root.append(buildEditHistoryCard(m));
     return;
   }
+  root.append(head);
 
   if (!editView.data && !editView.error) {
     root.append(node("div", "edit-card", "正在读取资料记录…"));
