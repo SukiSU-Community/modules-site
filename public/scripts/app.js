@@ -6703,9 +6703,6 @@ function paintModuleDetailShell(m, tab) {
     dl.rel = "noopener noreferrer";
     actions.append(dl);
   }
-  const coedit = node("a", "btn btn--ghost btn--sm", "完善资料 / 共建");
-  coedit.href = moduleDetailHash(m.id, "coedit");
-  actions.append(coedit);
   head.append(actions);
   root.append(head);
   // 进详情页时按模块问一次真实点赞数（列表不再做批量回填）。

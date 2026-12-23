@@ -2223,21 +2223,48 @@ textarea:focus {
 }
 /* 下载是每张卡唯一的主操作：给一块实心琥珀，别让它和旁边那串灰读数一个分量。 */
 .mod__dl {
-  /* 白字压一点阴影，亮琥珀底上也不至于糊成一片。 */
-  color: #fff;
-  text-shadow: 0 1px 1px rgba(60, 30, 0, 0.45);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  color: var(--amber-ink);
   text-decoration: none;
   background: var(--amber-fill);
-  border: 1px solid var(--amber-fill);
+  border: 1px solid color-mix(in srgb, var(--amber-hot) 62%, #000);
   border-radius: var(--r);
-  padding: 5px 12px;
-  font-weight: 600;
-  transition: filter 0.16s var(--ease), transform 0.16s var(--ease);
+  padding: 6px 13px;
+  font: 700 12.5px/1.4 var(--sans);
+  letter-spacing: 0.01em;
+  white-space: nowrap;
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.28), 0 6px 16px -10px var(--amber-glow);
+  transition: background 0.16s var(--ease), border-color 0.16s var(--ease), color 0.16s var(--ease),
+    box-shadow 0.16s var(--ease), transform 0.16s var(--ease);
 }
-.mod__dl:hover {
-  background: var(--amber-fill);
-  filter: brightness(1.12);
+.mod__dl::before {
+  content: "";
+  flex: none;
+  width: 1.15em;
+  height: 1.15em;
+  background: currentColor;
+  -webkit-mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Cpath fill='%23000' d='M11 3h2v10.17l3.59-3.58L18 11l-6 6-6-6 1.41-1.41L11 13.17V3zm-7 16h16v2H4v-2z'/%3E%3C/svg%3E")
+    center / contain no-repeat;
+  mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Cpath fill='%23000' d='M11 3h2v10.17l3.59-3.58L18 11l-6 6-6-6 1.41-1.41L11 13.17V3zm-7 16h16v2H4v-2z'/%3E%3C/svg%3E")
+    center / contain no-repeat;
+}
+.mod__dl:hover,
+.mod__dl:focus-visible {
+  color: var(--amber-ink);
+  background: var(--amber-hot);
+  border-color: var(--amber-hot);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.34), 0 10px 22px -12px var(--amber-glow);
   transform: translateY(-1px);
+}
+.mod__dl:active {
+  transform: translateY(0);
+}
+.mod__dl:focus-visible {
+  outline: none;
+  box-shadow: 0 0 0 2px var(--ring), inset 0 1px 0 rgba(255, 255, 255, 0.34);
 }
 /* 举报入口排在那一串读数后面、下载按钮左边：它不该抢下载的视觉权重，所以不套琥珀那套。 */
 .mod__rep {
@@ -6475,13 +6502,16 @@ a.edit-hist__btn {
 .detail-head__act {
   display: flex;
   flex-wrap: wrap;
-  gap: 8px;
+  gap: 10px;
   align-items: center;
-  margin-top: 12px;
+  margin-top: 14px;
+  padding-top: 12px;
+  border-top: 1px dashed var(--line);
 }
 .detail-head__act .mod__dl {
-  padding: 7px 14px;
-  font: 600 12.5px/1.4 var(--mono);
+  min-height: 34px;
+  padding: 7px 15px;
+  font-size: 13px;
 }
 
 /* 分段切换条：窄屏吸顶，桌面横排；触控目标在手机上补到 44px。 */
@@ -6891,7 +6921,7 @@ a.edit-hist__btn {
   min-height: 34px;
   padding: 6px 12px;
   border: 1px solid var(--line);
-  border-radius: 8px;
+  border-radius: var(--r);
   background: transparent;
   color: var(--ink-2);
   font: 600 12.5px/1.4 var(--sans);
