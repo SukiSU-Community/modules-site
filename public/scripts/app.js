@@ -6320,14 +6320,14 @@ function paintCoolapkFeedTab(panel, m, feedSrc) {
   }
   if (post.truncated) art.append(node("p", "cp__note", "原帖内容较长，这里只展示了前面一部分，完整内容请到酷安原帖查看。"));
   wrap.append(art);
-  // 挂进文档后立刻量一次：首屏可见的图不用等滚动事件就开加载。
-  for (const check of nearChecks) check();
   if (canonical) {
     const more = node("div", "cp__more");
     more.append(detailExtLink(canonical, "在酷安查看原帖 →"));
     wrap.append(more);
   }
   panel.append(wrap);
+  // 必须等整棵内容挂进文档后再量：否则 img.isConnected 为 false，懒加载会直接放弃。
+  for (const check of nearChecks) check();
 }
 
 function escHtml(s) {
