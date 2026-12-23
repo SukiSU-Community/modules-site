@@ -1,0 +1,169 @@
+{
+  "ok": true,
+  "id": "74901050",
+  "sourceUrl": "https://www.coolapk.com/feed/74901050",
+  "title": "月虹一键隐藏最新使用教程",
+  "author": {
+    "uid": "29413028",
+    "nickname": "月虹yh",
+    "avatar": "https://avatar.coolapk.com/data/029/41/30/28_avatar_middle.jpg?t=1729486259"
+  },
+  "publishedAt": 1798017693000,
+  "blocks": [
+    {
+      "type": "image",
+      "url": "https://image.coolapk.com/feed_cover/2026/1107/07/29413028_bb0ddac0_6049_8893_747@1264x568.jpg"
+    },
+    {
+      "type": "text",
+      "text": "内置的云端模块都是最新版不需要担心太旧无法使用的问题，由于教程几乎通用就使用一个教程不同模式不同的操作会有标注"
+    },
+    {
+      "type": "text",
+      "text": "[耶]一键隐藏模块支持kernelsu，APatch，Magisk所有分支，支持越狱，免解等特殊ROOT方式"
+    },
+    {
+      "type": "text",
+      "text": "下载模块方式"
+    },
+    {
+      "type": "text",
+      "text": "[链接]月虹个人分享页 (https://yhyun.asia/)"
+    },
+    {
+      "type": "text",
+      "text": "这里以kernelsu为例，不同工作模式的步骤会有标注"
+    },
+    {
+      "type": "text",
+      "text": "第一步"
+    },
+    {
+      "type": "text",
+      "text": "刷入模块后选择搞机版或者游戏版"
+    },
+    {
+      "type": "text",
+      "text": "🔧搞机版：刷入lsp模块，安装隐藏应用列表"
+    },
+    {
+      "type": "text",
+      "text": "🎮游戏版：刷入zygisk-HMA-OSS"
+    },
+    {
+      "type": "text",
+      "text": "这两种都是为了隐藏应用看个人想不想用lsp框架，如果追求完美环境就用游戏版 ，追求搞机便捷就用搞机版"
+    },
+    {
+      "type": "text",
+      "text": "后续的各种判定可以选择自动检测或者手动选择"
+    },
+    {
+      "type": "image",
+      "url": "https://image.coolapk.com/feed/2026/1107/07/29413028_3886bed4_6046_3338_279@1080x2400.jpg"
+    },
+    {
+      "type": "text",
+      "text": "(❗APatch模式在刷入过程中会提示是否嵌入kpm模块如果没有刷新分区的能力就不要嵌入)"
+    },
+    {
+      "type": "text",
+      "text": "🆕最新版的apatch/folkpatch是不需要嵌入kpm的"
+    },
+    {
+      "type": "text",
+      "text": "刷入完成后重启手机"
+    },
+    {
+      "type": "text",
+      "text": "(❗越狱模式不需要重启模块会自动重载)"
+    },
+    {
+      "type": "text",
+      "text": "第二步"
+    },
+    {
+      "type": "text",
+      "text": "不是越狱模式且是🎮游戏版就直接跳到第三步"
+    },
+    {
+      "type": "text",
+      "text": "🔧搞机版需要去lsp框架里激活隐藏应用列表再次重启（❗越狱模式不要重启）"
+    },
+    {
+      "type": "text",
+      "text": "(❗越狱模式搞机版/游戏版都需要在一键隐藏模块中软重启功能再看第三步，软重启功能可以激活zygisk/lsp模块)"
+    },
+    {
+      "type": "image",
+      "url": "https://image.coolapk.com/feed/2026/1107/07/29413028_bb1d540b_6046_3341_111@1080x2400.jpg"
+    },
+    {
+      "type": "text",
+      "text": "第三步"
+    },
+    {
+      "type": "text",
+      "text": "通过模块内的核心功能进行配置"
+    },
+    {
+      "type": "text",
+      "text": "1-5全都点一遍即可，没有的功能就不点"
+    },
+    {
+      "type": "text",
+      "text": "比如越狱模式只有这五个功能的配置隐藏应用和关闭调试模式，那就只点击这两个功能"
+    },
+    {
+      "type": "image",
+      "url": "https://image.coolapk.com/feed/2026/1107/07/29413028_36819b75_6046_3345_855@1080x2400.jpg"
+    },
+    {
+      "type": "text",
+      "text": "第四步"
+    },
+    {
+      "type": "text",
+      "text": "风险应用管理，一般情况里面勾选有root权限的应用和lsp模块，正常应用一定不能勾选，如果出现应用无法正常使用查看是否在风险应用里面勾选了"
+    },
+    {
+      "type": "image",
+      "url": "https://image.coolapk.com/feed/2026/1107/07/29413028_feefcc68_6046_3353_242@1078x712.jpg"
+    },
+    {
+      "type": "image",
+      "url": "https://image.coolapk.com/feed/2026/1107/07/29413028_e3d6d017_6046_3359_226@1080x2400.jpg"
+    },
+    {
+      "type": "text",
+      "text": "教程到这了就没了，如果出现其他问题可以在酷安搜索解决办法或者在群内询问，看一下隐藏效果"
+    },
+    {
+      "type": "image",
+      "url": "https://image.coolapk.com/feed/2026/1107/07/29413028_51456964_6046_3373_786@1264x2780.jpg"
+    },
+    {
+      "type": "text",
+      "text": "教程已经完了，剩下还有一些功能介绍用于修复一些环境"
+    },
+    {
+      "type": "image",
+      "url": "https://image.coolapk.com/feed/2026/1107/07/29413028_d2cdd6bd_6046_3369_760@1080x2400.jpg"
+    },
+    {
+      "type": "text",
+      "text": "这些模块在安装过程中就会自动配置好，但是后续使用中可能会出现相关问题，为了方便不再重刷模块就可以直接使用通过功能完成一些环境修复"
+    },
+    {
+      "type": "text",
+      "text": "#月虹一键隐藏# #KernelSU# #APatch#"
+    }
+  ],
+  "tags": [
+    "月虹一键隐藏",
+    "KernelSU",
+    "APatch"
+  ],
+  "truncated": false,
+  "syncedAt": "2026-12-23T11:19:21.426Z"
+}

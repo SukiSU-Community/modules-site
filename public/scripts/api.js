@@ -337,7 +337,7 @@ export const SUBMIT_ERROR_TEXT = {
      去糊两种相反的失败，所以 tools/selftest.mjs 有一根跨端钉子按后端源码里出现的 code 逐条对账。 */
   not_in_index: {
     owner: "you",
-    text: "服务端返回该模块 ID 不在公开索引中，因此没有可下架的条目。举报仅适用于已收录模块：请在模块库页面确认 ID 完全一致（复制，不要手动输入）。若尚未收录，应走上传流程，而非举报。",
+    text: "服务端返回该模块 ID 不在公开索引中，因此没有可下架的条目。举报仅适用于已收录模块：请在模块商店页面确认 ID 完全一致（复制，不要手动输入）。若尚未收录，应走上传流程，而非举报。",
   },
   version_not_in_index: {
     owner: "you",
@@ -820,6 +820,97 @@ export const USER_STATUS = {
       "该署名按「上传者自报」处理；核实未接通时不会生成签名串，上传通道暂不开放。",
   },
 };
+
+/** 从酷安链接里取帖子号（/feed/<数字>）；不是帖子链接返回 ""。 */
+function coolapkFeedIdOf(source) {
+  const norm = normalizeCoolapkUrl(String(source || "").trim());
+  if (!norm) return "";
+  try {
+    const u = new URL(norm);
+    const m = /^\/feed\/(\d{4,12})(?:[/?#]|$)/.exec(u.pathname);
+    return m ? m[1] : "";
+  } catch {
+    return "";
+  }
+}
+
+/**
+ * 读取酷安原帖内容（模块详情页「自述」tab 用）。
+ * 数据由 GitHub Actions 定时抓取并生成在站点静态目录 /data/coolapk-feeds/<帖子号>.json，
+ * 浏览器只读 Cloudflare Pages 静态文件，不经过 Worker，也不消耗 Worker 请求额度。
+ */
+export async function fetchCoolapkFeed(source) {
+  const src = String(source || "").trim();
+  const feedId = coolapkFeedIdOf(src);
+  if (!feedId) return { ok: false, code: "bad_source", error: "出处链接里没有可用的帖子号" };
+  const target = new URL(`../data/coolapk-feeds/${feedId}.json`, import.meta.url).href;
+  let res;
+  try {
+    res = await fetchWithTimeout(
+      target,
+      { headers: { Accept: "application/json" }, cache: "no-cache" },
+      READ_TIMEOUT_MS
+    );
+  } catch {
+    return { ok: false, code: "network", error: "读取酷安原帖静态数据超时或网络异常" };
+  }
+  if (res.status === 404) {
+    return {
+      ok: false,
+      code: "not_synced",
+      error: "这篇酷安原帖还没有同步到站点，请直接点下方链接到酷安查看",
+    };
+  }
+  if (!res.ok) {
+    return { ok: false, code: "network", error: `读取酷安原帖静态数据失败（HTTP ${res.status}）` };
+  }
+  let body;
+  try {
+    body = await res.json();
+  } catch {
+    return { ok: false, code: "bad_response", error: "酷安原帖静态数据无法解析" };
+  }
+  if (!body || typeof body !== "object") {
+    return { ok: false, code: "bad_response", error: "酷安原帖静态数据没有有效内容" };
+  }
+  if (body.ok !== true) {
+    return {
+      ok: false,
+      code: typeof body.code === "string" ? body.code : "unavailable",
+      error: typeof body.error === "string" && body.error ? body.error : "暂时读不到这篇酷安帖子",
+    };
+  }
+  const blocks = (Array.isArray(body.blocks) ? body.blocks : [])
+    .filter(
+      (b) =>
+        b &&
+        ((b.type === "text" && typeof b.text === "string" && b.text.trim()) ||
+          (b.type === "image" && typeof b.url === "string" && /^https:\/\//i.test(b.url)))
+    )
+    .map((b) =>
+      b.type === "text"
+        ? { type: "text", text: String(b.text).slice(0, 8000) }
+        : { type: "image", url: String(b.url) }
+    );
+  const author = body.author && typeof body.author === "object" ? body.author : {};
+  return {
+    ok: true,
+    data: {
+      id: String(body.id || feedId),
+      sourceUrl: typeof body.sourceUrl === "string" ? body.sourceUrl : src,
+      title: typeof body.title === "string" ? body.title : "",
+      author: {
+        uid: typeof author.uid === "string" ? author.uid : "",
+        nickname: typeof author.nickname === "string" ? author.nickname : "",
+        avatar: typeof author.avatar === "string" && /^https:\/\//i.test(author.avatar) ? author.avatar : "",
+      },
+      publishedAt: Number(body.publishedAt) || 0,
+      blocks,
+      tags: (Array.isArray(body.tags) ? body.tags : []).filter((t) => typeof t === "string" && t.trim()).slice(0, 12),
+      truncated: body.truncated === true,
+    },
+  };
+}
 
 /**
  * 核实上传者的酷安 UID。契约照 /check 的风格：任何情况都回 HTTP 200，
@@ -1348,6 +1439,10 @@ export function normalizeIndex(json) {
         latest,
         // 模块级的「来源」同样容错：老索引里可能没有这一格，缺了就当空串（预填按空处理）。
         source: typeof m.source === "string" ? m.source.trim() : "",
+        // README 地址与更新检查地址：索引里是可选的补充字段，缺了就当空串，
+        // 详情页「自述」会退回仓库根目录 README 或收录简介，「信息」里也不画空行。
+        readmeUrl: typeof m.readmeUrl === "string" ? m.readmeUrl.trim() : "",
+        updateJson: typeof m.updateJson === "string" ? m.updateJson.trim() : "",
         repoUrl: typeof m.repoUrl === "string" ? m.repoUrl.trim() : "",
         repoVerified: m.repoVerified === true,
         repoCheckedAt: Number.isFinite(checkedAt) ? checkedAt : 0,
@@ -1371,7 +1466,7 @@ export function normalizeIndex(json) {
   };
 }
 
-/* ---------------------------------------------------------- 模块库筛选与排序 */
+/* ---------------------------------------------------------- 模块商店筛选与排序 */
 
 /** 自动检查风险等级（低 → 中 → 高），normalizeAutoCheck 只认这三档。 */
 export const MODULE_RISKS = ["low", "medium", "high"];
@@ -2059,4 +2154,122 @@ export async function setLike(moduleId, liked, token) {
     liked: json.liked === true,
     likeCount: Math.max(0, Math.floor(Number(json.like_count) || 0)),
   };
+}
+
+/* ------------------------------------------------------------ 模块资料共建 */
+
+/**
+ * `GET /edits?module_id=` —— 某模块的资料修订记录与当前生效字段（只读；带令牌时多返回
+ * can_review，告诉页面当前用户是不是归属人）。不抛错，返回 { ok, data } 或 { ok:false, code, message }。
+ */
+export async function fetchModuleEdits(moduleId, token) {
+  const id = String(moduleId || "").trim();
+  if (!id) return { ok: false, code: "bad", message: "缺少模块 ID。" };
+  if (!IS_API_CONFIGURED) return { ok: false, code: "off", message: "后端地址尚未配置。" };
+  const headers = { Accept: "application/json" };
+  const t = String(token || "").trim();
+  if (SESSION_TOKEN_RE.test(t)) headers.Authorization = `Bearer ${t}`;
+  let res;
+  try {
+    res = await fetchWithTimeout(
+      `${url("/edits")}?module_id=${encodeURIComponent(id)}`,
+      { method: "GET", cache: "no-cache", headers },
+      READ_TIMEOUT_MS
+    );
+  } catch {
+    return { ok: false, code: "network", message: NETWORK_HINT };
+  }
+  const { json, text } = await readEngageBody(res);
+  if (!res.ok || !json || json.ok !== true) {
+    return { ok: false, code: (json && json.code) || "server", status: res.status, message: engageMessage(json, text, "资料记录读取失败，请稍后重试。") };
+  }
+  return { ok: true, data: json };
+}
+
+/** `POST /edits`：提交一组单字段变更（changes: { field: { from, to } }）与修改理由。 */
+export async function submitModuleEdit({ token, moduleId, changes, reason }) {
+  const t = String(token || "").trim();
+  if (!SESSION_TOKEN_RE.test(t)) return { ok: false, code: "auth", message: "需要先核实酷安身份。" };
+  if (!IS_API_CONFIGURED) return { ok: false, code: "off", message: "后端地址尚未配置。" };
+  let res;
+  try {
+    res = await fetchWithTimeout(
+      url("/edits"),
+      {
+        method: "POST",
+        headers: { "content-type": "application/json", Accept: "application/json", Authorization: `Bearer ${t}` },
+        body: JSON.stringify({ module_id: moduleId, changes, reason }),
+      },
+      READ_TIMEOUT_MS
+    );
+  } catch {
+    return { ok: false, code: "network", message: NETWORK_HINT };
+  }
+  const { json, text } = await readEngageBody(res);
+  if (res.status === 401) return { ok: false, code: "auth", message: "身份凭据已失效，请重新核实。" };
+  if (!res.ok || !json || json.ok !== true) {
+    return {
+      ok: false,
+      code: (json && json.code) || "server",
+      status: res.status,
+      field: json && typeof json.field === "string" ? json.field : "",
+      current: json && typeof json.current === "string" ? json.current : "",
+      message: engageMessage(json, text, "提交失败，请稍后重试。"),
+    };
+  }
+  return { ok: true, data: json };
+}
+
+/** `POST /edits/decide`：归属人（或维护者）采纳 / 拒绝 / 撤销一条修改。 */
+export async function decideModuleEdit({ token, id, action }) {
+  const t = String(token || "").trim();
+  if (!SESSION_TOKEN_RE.test(t)) return { ok: false, code: "auth", message: "需要先核实酷安身份。" };
+  if (!IS_API_CONFIGURED) return { ok: false, code: "off", message: "后端地址尚未配置。" };
+  let res;
+  try {
+    res = await fetchWithTimeout(
+      url("/edits/decide"),
+      {
+        method: "POST",
+        headers: { "content-type": "application/json", Accept: "application/json", Authorization: `Bearer ${t}` },
+        body: JSON.stringify({ id, action }),
+      },
+      READ_TIMEOUT_MS
+    );
+  } catch {
+    return { ok: false, code: "network", message: NETWORK_HINT };
+  }
+  const { json, text } = await readEngageBody(res);
+  if (res.status === 401) return { ok: false, code: "auth", message: "身份凭据已失效，请重新核实。" };
+  if (!res.ok || !json || json.ok !== true) {
+    return { ok: false, code: (json && json.code) || "server", status: res.status, message: engageMessage(json, text, "处理失败，请稍后重试。") };
+  }
+  return { ok: true, data: json };
+}
+
+/** `POST /edits/vote`：对一条待审修改投「认可 / 反对」（可改票，一人一票）。 */
+export async function voteModuleEdit({ token, id, vote }) {
+  const t = String(token || "").trim();
+  if (!SESSION_TOKEN_RE.test(t)) return { ok: false, code: "auth", message: "需要先核实酷安身份。" };
+  if (!IS_API_CONFIGURED) return { ok: false, code: "off", message: "后端地址尚未配置。" };
+  let res;
+  try {
+    res = await fetchWithTimeout(
+      url("/edits/vote"),
+      {
+        method: "POST",
+        headers: { "content-type": "application/json", Accept: "application/json", Authorization: `Bearer ${t}` },
+        body: JSON.stringify({ id, vote }),
+      },
+      READ_TIMEOUT_MS
+    );
+  } catch {
+    return { ok: false, code: "network", message: NETWORK_HINT };
+  }
+  const { json, text } = await readEngageBody(res);
+  if (res.status === 401) return { ok: false, code: "auth", message: "身份凭据已失效，请重新核实。" };
+  if (!res.ok || !json || json.ok !== true) {
+    return { ok: false, code: (json && json.code) || "server", status: res.status, message: engageMessage(json, text, "投票失败，请稍后重试。") };
+  }
+  return { ok: true, data: json };
 }

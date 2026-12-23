@@ -35,3 +35,8 @@
 
 /fonts/plexmono-600.woff2
   Cache-Control: public, max-age=31536000, immutable
+
+# 酷安原帖静态同步数据：GitHub Actions 每几小时可能更新一次，所以只短缓存 5 分钟并允许重新验证，
+# 既不反复拉大 JSON，又不会让浏览器长期停在旧正文上。
+/data/coolapk-feeds/*
+  Cache-Control: public, max-age=300, must-revalidate

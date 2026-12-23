@@ -19,6 +19,7 @@ import {
   inspectEntries,
 } from "../public/scripts/zipread.js";
 import { parseModuleProp, missingRequired } from "../public/scripts/moduleprop.js";
+import { COOLAPK_EMOJI_FILES, coolapkEmojiAsset } from "../public/scripts/coolapk-emoji.js";
 import {
   sha256Hex,
   sha256HexBytes,
@@ -573,9 +574,9 @@ async function main() {
   );
   check("autoCheck 缺省或畸形一律是 null，不猜风险等级", acOld.autoCheck === null && acBad.autoCheck === null);
 
-  /* 模块库筛选与排序：normalizeIndex 补出的 stars / submittedAt，以及 api.js 里的纯函数口径。
+  /* 模块商店筛选与排序：normalizeIndex 补出的 stars / submittedAt，以及 api.js 里的纯函数口径。
      app.js 只负责把 state 传给 selectModules 并画出来；规则在这里逐条钉死。 */
-  console.log("\n[7a] 模块库筛选与排序（api.js 数据层口径）");
+  console.log("\n[7a] 模块商店筛选与排序（api.js 数据层口径）");
   const { MODULE_RISKS, moduleHeat, moduleUpdatedAt, selectModules, moduleFacets } = await import(
     "../public/scripts/api.js"
   );
@@ -692,7 +693,7 @@ async function main() {
   const appForStale = readFileSync(resolve(dirname(fileURLToPath(import.meta.url)), "../public/scripts/app.js"), "utf8");
   const errBranchAt = appForStale.indexOf("if (state.indexError) {");
   const staleAssignAt = appForStale.indexOf("staleError = state.indexError;");
-  const skeletonAt = appForStale.indexOf('$("#index-readout").textContent = "正在读取模块库…";');
+  const skeletonAt = appForStale.indexOf('$("#index-readout").textContent = "正在读取模块商店…";');
   const staleBetween = errBranchAt >= 0 && staleAssignAt > errBranchAt && skeletonAt > staleAssignAt
     ? appForStale.slice(staleAssignAt, skeletonAt)
     : "";
@@ -702,7 +703,7 @@ async function main() {
       !staleBetween.includes("return;") &&
       /if \(staleError\) paintStaleNotice\(\);\s*\n\s*else shell\.hidden = true;/.test(appForStale) &&
       /const paintStaleNotice = \(\) => \{\s*\n\s*if \(!staleError\) return;/.test(appForStale) &&
-      /if \(staleError\) \{\s*\n\s*idxReadout\.textContent = "无法刷新模块库 · 展示本地缓存，可能不是最新";/.test(appForStale)
+      /if \(staleError\) \{\s*\n\s*idxReadout\.textContent = "无法刷新模块商店 · 展示本地缓存，可能不是最新";/.test(appForStale)
   );
 
 
@@ -1202,7 +1203,7 @@ async function main() {
       /\$\("#rp-submit"\)\.disabled = !ok;/.test(appSrc) &&
       /举报仅适用于已收录模块/.test(appSrc) &&
       /缺少完整校验值/.test(appSrc) &&
-      /该版本不在模块库中/.test(appSrc)
+      /该版本不在模块商店中/.test(appSrc)
   );
   /* 「不许在失败那一支里轮换 nonce」这一条不能拿「往后数 400 个字符里没有 makeNonce」来判：
      窗口会漂到下一个函数（renderReport 里就有轮换），改了代码结构就假红。切那一段 catch 体本身。 */
@@ -1232,7 +1233,7 @@ async function main() {
   );
   check(
     "举报页把「这一发不动索引」与「之后由逐字复验决定下架」都写在界面上，且不承诺有人在签",
-    /提交本身不会改动模块库/.test(rpPanel) &&
+    /提交本身不会改动模块商店/.test(rpPanel) &&
       // 页面上那个「逐字」是 <b> 强调，字面被标签切断 —— 按标记后的原文钉，仍是同一句话。
       /<b>逐字<\/b>核对引用内容是否确实存在于包中/.test(rpPanel) &&
       /以本人酷安账号署名举报，并且能在模块包中逐字找到所引用的内容/.test(rpPanel) &&
@@ -1336,11 +1337,11 @@ async function main() {
     /\.bezel__in\s*\{[^}]*flex-wrap: nowrap/.test(panelCss)
   );
   check(
-    "顶栏导航五项按定好的顺序排：上传模块 → 模块库 → 举报与处置 → 管理器下载 → 说明",
+    "顶栏导航五项按定好的顺序排：上传模块 → 模块商店 → 举报与处置 → 管理器下载 → 说明",
     (() => {
       const nav = (formHtml.match(/<nav class="nav" id="nav"[\s\S]*?<\/nav>/) || [""])[0];
       const labels = [...nav.matchAll(/<a\b[^>]*>([^<]+)<\/a>/g)].map((m) => m[1].trim());
-      return labels.join("→") === "上传模块→模块库→举报与处置→管理器下载→说明";
+      return labels.join("→") === "上传模块→模块商店→举报与处置→管理器下载→说明";
     })()
   );
   check(
@@ -4186,7 +4187,7 @@ async function main() {
       /const show = sessionFor\(uid\) && \(mine\.loading \|\| mine\.rows\.length > 0 \|\| mine\.degraded\);/.test(
         paintMineBody
       ) &&
-        /本次未能读取模块库，清单可能不完整/.test(paintMineBody) &&
+        /本次未能读取模块商店，清单可能不完整/.test(paintMineBody) &&
         !/clearSession\(\)/.test(loadMineBody) &&
         !/alert\(/.test(loadMineBody) &&
         /state\.mine\.asked = "";/.test(loadMineBody),
@@ -4242,6 +4243,236 @@ async function main() {
         /cur\.file \? cur\.file\.name : "尚未选择安装包"/.test(appSrc) &&
         !/v\.id \|\| cur\.file\.name/.test(appSrc),
       "裸用 cur.file.name 会在预填卡上抛 TypeError，队列一多就整块画不出来"
+    );
+
+    // --- 模块资料共建：上传页完整度引导 + 完善资料页 ---
+    check(
+      "上传页有资料完整度提示（不阻断提交）且把作者/描述改为「建议填写」",
+      /id="completeness"/.test(appHtml) &&
+        /id="complete-score"/.test(appHtml) &&
+        /id="complete-chips"/.test(appHtml) &&
+        /暂时不知道的字段可以留空/.test(appHtml) &&
+        (appHtml.match(/<span class="opt">建议填写<\/span>/g) || []).length >= 4 &&
+        !/id="f-author"[\s\S]{0,200}<span class="opt">选填<\/span>/.test(appHtml),
+      "「选填」会让人以为不重要；完整度提示不能变成新的提交门槛"
+    );
+    check(
+      "完整度七个字段与判定只写一份，并挂在 refreshGate / applyView 上跟着表单刷新",
+      (appSrc.match(/key: "[a-zA-Z]+", label: "[^"]+"/g) || []).length >= 7 &&
+        /function completenessOf\(values\)/.test(appSrc) &&
+        /renderIdentityGate\(\);\n {2}\/\/ 资料完整度跟着表单一起刷新/.test(appSrc) &&
+        /syncIdentityLock\(card\);\n {2}paintCompleteness\(\);/.test(appSrc) &&
+        /completenessOf\(values\)/.test(appSrc),
+      "完整度如果各画各的，迟早会出现进度条说 7/7 而闸门还在拦"
+    );
+    check(
+      "模块卡标题可点进详情页，「更多」菜单只留详情入口；完善资料入口已移到详情页的「共建」tab",
+      /const nm = node\("a", "mod__nm mod__nm--link", m\.name\);/.test(appSrc) &&
+        /nm\.href = moduleDetailHash\(m\.id\);/.test(appSrc) &&
+        /mod__menu-detail/.test(appSrc) &&
+        /moduleDetailHash\(m\.id, "info"\)/.test(appSrc) &&
+        /\.mod__menu-detail\s*\{/.test(cssSrc) &&
+        !/mod__menu-edit/.test(modMenuBody) &&
+        !/edit\.href = `#\/edit\?id=\$\{encodeURIComponent\(m\.id\)\}`/.test(modMenuBody),
+      "入口不放在详情页里，社区用户找不到共建的地方；卡片菜单里再留一份会重复"
+    );
+    check(
+      "模块详情页：路由、五个分段（自述/信息/版本/评论/共建）与 APP 端字段对齐",
+      /id="view-module"/.test(appHtml) &&
+        /id="module-detail"/.test(appHtml) &&
+        /module: \{ el: "#view-module", label: "模块详情" \}/.test(appSrc) &&
+        /const DETAIL_TABS = \["readme", "info", "versions", "comments", "coedit"\];/.test(appSrc) &&
+        /readme: "自述"/.test(appSrc) &&
+        /info: "信息"/.test(appSrc) &&
+        /versions: "版本"/.test(appSrc) &&
+        /comments: "评论"/.test(appSrc) &&
+        /coedit: "共建"/.test(appSrc) &&
+        /if \(name === "module"\) openModuleDetail\(params\);/.test(appSrc) &&
+        /function paintReadmeTab\(/.test(appSrc) &&
+        /function paintInfoTab\(/.test(appSrc) &&
+        /function paintVersionsTab\(/.test(appSrc) &&
+        /function paintCommentsTab\(/.test(appSrc) &&
+        /function paintCoeditTab\(/.test(appSrc),
+      "详情页缺分段或路由没接上，点开模块就看不到完整信息"
+    );
+    check(
+      "详情页自述：Markdown 安全渲染（先转义 HTML、只放行 http/https 链接、图片只认 https）",
+      /function escHtml\(/.test(appSrc) &&
+        /function resolveMdUrl\(raw, baseUrl, isImage\)/.test(appSrc) &&
+        /if \(u\.protocol !== "https:" && u\.protocol !== "http:"\) return "";/.test(appSrc) &&
+        /if \(isImage && u\.protocol !== "https:"\) return "";/.test(appSrc) &&
+        /function renderMarkdown\(md, baseUrl, linkBaseUrl\)/.test(appSrc) &&
+        /s = escHtml\(String\(text \|\| ""\)\)/.test(appSrc) &&
+        /https:\/\/raw\.githubusercontent\.com\/\$\{ownerRepo\}\/\$\{branch\}\//.test(appSrc) &&
+        /fetchModuleReadme\(m\)/.test(appSrc),
+      "README 是外部内容，不先转义/校验 URL 会把脚本带进页面"
+    );
+    check(
+      "详情页复用评论与共建：评论面板全局按 data-mid 现查，共建表单可挂进详情页",
+      /const el = document\.querySelector\(`\.cmt\[data-mid="\$\{CSS\.escape\(String\(id\)\)\}"\]`\);/.test(appSrc) &&
+        /function detailEditActive\(\)/.test(appSrc) &&
+        /function editMountRoot\(\)/.test(appSrc) &&
+        /id = "detail-edit-mount"/.test(appSrc) &&
+        /params\.get\("next"\) === "module"/.test(appSrc) &&
+        /if \(name !== "index"\) closeComments\(\);/.test(appSrc) &&
+        /\.cmt--detail\s*\{/.test(cssSrc) &&
+        /\.dtabs\s*\{/.test(cssSrc) &&
+        /html\[data-view="module"\]/.test(cssSrc),
+      "两套界面各画一套评论/表单会分叉；离开列表不关旧评论面板会污染详情页评论查询"
+    );
+    check(
+      "模块商店改名：导航、标题与页面文案里不再出现旧称「模块商店」以外的叫法",
+      !/模块库/.test(appHtml) &&
+        !/模块库/.test(appSrc) &&
+        !/模块库/.test(apiSrc) &&
+        /<h1 id="h-index">模块<span class="hi">商店<\/span><\/h1>/.test(appHtml) &&
+        /<a href="#\/index">模块商店<\/a>/.test(appHtml) &&
+        /index: \{ el: "#view-index", label: "模块商店" \}/.test(appSrc),
+      "旧称残留会让用户以为模块商店和模块库是两个东西"
+    );
+    check(
+      "完善资料页：未登录给身份核实入口并带回原模块，登录后按分级规则展示、提交与审核",
+      /id="view-edit"/.test(appHtml) &&
+        /name === "edit"\) openEditView\(params\.get\("id"\)\)/.test(appSrc) &&
+        /function editIdentityHref\(id\)/.test(appSrc) &&
+        /#\/identity\?next=\$\{next\}&id=\$\{encodeURIComponent\(id\)\}/.test(appSrc) &&
+        /function identityReturnHash\(\)/.test(appSrc) &&
+        /fetchModuleEdits\(/.test(appSrc) &&
+        /submitModuleEdit\(\{ token: editToken\(\)/.test(appSrc) &&
+        /decideModuleEdit\(\{ token: editToken\(\)/.test(appSrc) &&
+        /can_review/.test(appSrc) &&
+        /补充空缺 · 提交后直接生效/.test(appSrc) &&
+        /修改已有内容 · 进入社区评议/.test(appSrc),
+      "等级门槛与审核提示必须和 Worker 的分级判据对齐，不能页面说直接生效、后端却拒绝"
+    );
+    check(
+      "社区评议投票：api 调 /edits/vote，页面展示票数、认可/反对与改票，达标后自动刷新模块商店",
+      /export async function voteModuleEdit\(\{ token, id, vote \}\)/.test(apiSrc) &&
+        /url\("\/edits\/vote"\)/.test(apiSrc) &&
+        /voteModuleEdit\(\{ token: editToken\(\), id: e\.id, vote \}\)/.test(appSrc) &&
+        /社区评议：认可/.test(appSrc) &&
+        /addVoteBtn\([^\n]*, "yes"\)/.test(appSrc) &&
+        /addVoteBtn\([^\n]*, "no"\)/.test(appSrc) &&
+        /res\.data\.status === "applied"\) refreshIndexAfterEdit\(\)/.test(appSrc) &&
+        /社区投票通过/.test(appSrc) &&
+        /社区投票否决/.test(appSrc) &&
+        /\.edit-hist__votes\s*\{/.test(cssSrc),
+      "只展示票数不给投票入口等于没做成；裁决后不刷新模块商店，用户会以为没生效"
+    );
+    check(
+      "api.js 只认规范的会话令牌，并把 from/current 透传回页面处理 stale",
+      /export async function fetchModuleEdits\(moduleId, token\)/.test(apiSrc) &&
+        /export async function submitModuleEdit\(\{ token, moduleId, changes, reason \}\)/.test(apiSrc) &&
+        /export async function decideModuleEdit\(\{ token, id, action \}\)/.test(apiSrc) &&
+        /SESSION_TOKEN_RE\.test\(t\)/.test(apiSrc) &&
+        /json\.current/.test(apiSrc) &&
+        /url\("\/edits"\)/.test(apiSrc) &&
+        /url\("\/edits\/decide"\)/.test(apiSrc),
+      "令牌形状不对一次请求都不该发；stale 要把服务端当前值带回来刷新表单"
+    );
+    const modRowSrc = sliceBetween("function modRow(", "function modMenu(");
+    check(
+      "列表卡片只保留下载：不渲染点赞/评论条，也不批量回填点赞数",
+      modRowSrc.length > 0 &&
+        !/engageBar\(/.test(modRowSrc) &&
+        !/commentPanel\(|toggleComments\(/.test(modRowSrc) &&
+        /node\("div", "mod__act sp"\)/.test(modRowSrc) &&
+        /下载 ZIP/.test(modRowSrc) &&
+        !/backfillLikes\(shown\)/.test(appSrc) &&
+        /state\.commentOpen = ""/.test(appSrc),
+      "点赞与评论是详情页的内容，列表卡片再挂一份会既占位置又多发请求"
+    );
+    check(
+      "详情页头部有独立点赞按钮，进详情按单模块回填真实点赞数",
+      /node\("button", "detail-like"\)/.test(appSrc) &&
+        /toggleLike\(m, paintLike\)/.test(appSrc) &&
+        /engagePainters\.set\(m\.id, paintLike\)/.test(appSrc) &&
+        /backfillLikes\(\[m\]\)/.test(appSrc) &&
+        /\.detail-like\s*\{/.test(cssSrc) &&
+        /\.detail-like\.is-on/.test(cssSrc),
+      "列表去掉点赞后，详情页必须接住点赞入口，否则这个功能就消失了"
+    );
+    const cpSrc = sliceBetween("function paintCoolapkFeedTab(", "function escHtml(");
+    check(
+      "自述 tab 支持酷安原帖：读取站点静态 JSON（不经过 Worker），展示标题/作者/正文/配图，且不拼 HTML",
+      /export async function fetchCoolapkFeed\(source\)/.test(apiSrc) &&
+        /\.\.\/data\/coolapk-feeds\/\$\{feedId\}\.json/.test(apiSrc) &&
+        !/url\("\/coolapk-feed"\)/.test(apiSrc) &&
+        /fetchCoolapkFeed\(feedSrc\)/.test(appSrc) &&
+        /img\.src = block\.url/.test(appSrc) &&
+        /getBoundingClientRect\(\)/.test(appSrc) &&
+        /window\.addEventListener\("scroll", onScroll/.test(appSrc) &&
+        /function coolapkFeedUrlOf\(source\)/.test(appSrc) &&
+        /paintCoolapkFeedTab\(panel, m, feedSrc\)/.test(appSrc) &&
+        cpSrc.length > 0 &&
+        !/innerHTML|outerHTML|insertAdjacentHTML/.test(cpSrc) &&
+        /cp__title/.test(cpSrc) &&
+        /cp__img/.test(cpSrc) &&
+        /appendLinkified\(/.test(cpSrc) &&
+        /\.cp__img\s*\{/.test(cssSrc) &&
+        /\.cp__tag\s*\{/.test(cssSrc),
+      "只填酷安帖子链接的模块不能只剩一句简介；原帖正文来自外部，必须用 textContent / 受控节点渲染，且必须走静态 JSON 而不是 Worker"
+    );
+    check(
+      "酷安原帖出处链接优先保留索引里的原始链接（带分享凭证才能直接打开）",
+      /const canonical = safeUrl\(feedSrc\) \|\| safeUrl\(post\.sourceUrl\);/.test(appSrc),
+      "丢掉 ?s= 分享凭证后，点去酷安网页会被拦去扫码"
+    );
+    const emojiFiles = Object.values(COOLAPK_EMOJI_FILES);
+    const emojiAssetDir = resolve(dirname(fileURLToPath(import.meta.url)), "../public/assets/coolapk_emojis");
+    const richSrc = sliceBetween("function appendLinkified(", "function paintCoolapkFeedTab(");
+    check(
+      "酷安表情用 APP 同款内置 WebP 渲染：141 个官方表情资源随站点打包，不再请求酷安图床",
+      emojiFiles.length >= 141 &&
+        emojiFiles.every((f) => existsSync(resolve(emojiAssetDir, f))) &&
+        /coolapkEmojiAsset\(name\)/.test(richSrc) &&
+        /node\("img", "cp-emoji"\)/.test(richSrc) &&
+        !/innerHTML|outerHTML|insertAdjacentHTML/.test(richSrc) &&
+        /\.cp-emoji\s*\{/.test(cssSrc) &&
+        coolapkEmojiAsset("耶").includes("coolapk_emotion_35_ye.webp") &&
+        coolapkEmojiAsset("doge").includes("coolapk_emotion_37_doge.webp") &&
+        coolapkEmojiAsset("不存在的表情") === "",
+      "表情若还走远程图片，VPN 或图床 567 就会让它挂掉；短码映射缺失则表情会退回难看的纯文字"
+    );
+    const imageSwSrc = readFileSync(
+      resolve(dirname(fileURLToPath(import.meta.url)), "../public/coolapk-image-worker.js"),
+      "utf8"
+    );
+    check(
+      "酷安配图只走浏览器直连：Service Worker 本地改 Accept 头绕开 567，不经过 Worker 图片代理、不消耗 Worker 额度",
+      /headers\.set\("Accept", "\*\/\*"\)/.test(imageSwSrc) &&
+        /referrerPolicy: "no-referrer"/.test(imageSwSrc) &&
+        /https:\/\/image\.coolapk\.com/.test(imageSwSrc) &&
+        /navigator\.serviceWorker\s*\.register\(/.test(appSrc) &&
+        /coolapk-image-worker\.js/.test(appSrc) &&
+        /coolapkImageSwReady/.test(appSrc) &&
+        !/coolapkImageProxyUrl|cpFallback|\/coolapk-image["'?]/.test(appSrc + apiSrc),
+      "没有 Service Worker 改 Accept 头，桌面浏览器直连会拿 567；既然已删除 Worker 图片代理，前端不许再保留兜底调用"
+    );
+    const syncScriptPath = resolve(dirname(fileURLToPath(import.meta.url)), "sync-coolapk-feeds.mjs");
+    const syncWorkflowPath = resolve(dirname(fileURLToPath(import.meta.url)), "../.github/workflows/sync-coolapk-feeds.yml");
+    const syncScriptSrc = existsSync(syncScriptPath) ? readFileSync(syncScriptPath, "utf8") : "";
+    const syncWorkflowSrc = existsSync(syncWorkflowPath) ? readFileSync(syncWorkflowPath, "utf8") : "";
+    check(
+      "酷安原帖正文由 GitHub Actions 定时/索引更新时抓成静态 JSON：索引直读 GitHub raw、不经过 Cloudflare，失败保留旧数据，有变化时自动部署 Pages",
+      syncScriptSrc.length > 0 &&
+        /raw\.githubusercontent\.com\/SukiSU-Community\/modules-repo/.test(syncScriptSrc) &&
+        !/sukisu-module-api\.pages\.dev/.test(syncScriptSrc) &&
+        /fetchCoolapkFeedView/.test(syncScriptSrc) &&
+        /public", "data", "coolapk-feeds/.test(syncScriptSrc) &&
+        /保留上一次成功的静态 JSON/.test(syncScriptSrc) &&
+        syncWorkflowSrc.length > 0 &&
+        /cron:/.test(syncWorkflowSrc) &&
+        /repository_dispatch:/.test(syncWorkflowSrc) &&
+        /coolapk-index-updated/.test(syncWorkflowSrc) &&
+        /workflow_dispatch:/.test(syncWorkflowSrc) &&
+        /contents: write/.test(syncWorkflowSrc) &&
+        /node tools\/sync-coolapk-feeds\.mjs/.test(syncWorkflowSrc) &&
+        /wrangler@4 pages deploy dist/.test(syncWorkflowSrc) &&
+        /CLOUDFLARE_API_TOKEN/.test(syncWorkflowSrc) &&
+        /CLOUDFLARE_ACCOUNT_ID/.test(syncWorkflowSrc) &&
+        /steps\.sync\.outputs\.changed == 'true'/.test(syncWorkflowSrc),
+      "同步脚本不能请求 Cloudflare 镜像，抓取失败不能清掉旧 JSON；索引更新后要能立即触发，数据变化后要在同一工作流里部署（GITHUB_TOKEN 的 push 不会再触发别的 workflow）"
     );
   }
 

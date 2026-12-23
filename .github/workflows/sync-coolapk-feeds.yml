@@ -1,0 +1,116 @@
+# 酷安原帖静态同步 + 有数据变化时自动部署 Pages。
+#
+# 触发方式：
+#   1. schedule：每 6 小时兜底扫一次；
+#   2. repository_dispatch（coolapk-index-updated）：modules-repo 的索引改动合进 main 后立即触发；
+#   3. workflow_dispatch：Actions 页面手动触发。
+#
+# 为什么不靠 push 自动触发部署：本工作流用 GITHUB_TOKEN 提交静态 JSON，而 GitHub 不会让
+# GITHUB_TOKEN 产生的 push 再去触发别的 workflow；所以数据变化后必须在同一个 workflow 里直接部署。
+#
+# 自动部署需要在 modules-site 仓库配置（Settings → Secrets and variables → Actions）：
+#   secret CLOUDFLARE_API_TOKEN  含 Cloudflare Pages:Edit 权限的 API Token（CF → My Profile → API Tokens）
+#   secret CLOUDFLARE_ACCOUNT_ID Cloudflare 账号 ID（npx wrangler whoami 可查）
+#   var    PAGES_PROJECT         可选，默认 cool-module
+#
+# 注意：仓库 Actions 默认权限是 read，本文件在 workflow 级显式申请 contents: write 用于提交静态 JSON。
+
+name: sync-coolapk-feeds
+
+on:
+  schedule:
+    # 每 6 小时同步一次；避开整点，减少 GitHub Actions 排队延迟
+    - cron: "23 */6 * * *"
+  repository_dispatch:
+    types: [coolapk-index-updated]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: sync-coolapk-feeds
+  cancel-in-progress: false
+
+jobs:
+  sync:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      PAGES_PROJECT: ${{ vars.PAGES_PROJECT || 'cool-module' }}
+      PAGES_BRANCH: ${{ github.event_name == 'workflow_dispatch' && github.ref_name || 'main' }}
+    steps:
+      - name: 检出代码
+        uses: actions/checkout@v4
+
+      - name: 安装 Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+
+      - name: 抓取酷安原帖并生成静态 JSON
+        id: sync
+        shell: bash
+        run: |
+          set -euo pipefail
+          node tools/sync-coolapk-feeds.mjs
+          if git diff --quiet -- public/data/coolapk-feeds && [ -z "$(git status --porcelain -- public/data/coolapk-feeds)" ]; then
+            echo "changed=false" >> "$GITHUB_OUTPUT"
+            echo "酷安原帖静态数据没有变化，不提交也不部署"
+          else
+            echo "changed=true" >> "$GITHUB_OUTPUT"
+            echo "检测到酷安原帖静态数据有变化，将提交并部署"
+          fi
+
+      - name: 提交有变化的静态数据
+        if: steps.sync.outputs.changed == 'true'
+        shell: bash
+        run: |
+          set -euo pipefail
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add public/data/coolapk-feeds
+          git commit -m "chore: 同步酷安原帖静态数据"
+          git push origin "HEAD:${GITHUB_REF_NAME}"
+
+      - name: 检查 Cloudflare 自动部署凭据
+        id: cf
+        shell: bash
+        env:
+          CF_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CF_ACCOUNT: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+        run: |
+          set -euo pipefail
+          if [ -n "${CF_TOKEN:-}" ] && [ -n "${CF_ACCOUNT:-}" ]; then
+            echo "ready=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "ready=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: 数据有变化但缺少部署凭据时标红提示
+        if: steps.sync.outputs.changed == 'true' && steps.cf.outputs.ready != 'true'
+        shell: bash
+        run: |
+          echo "::error::酷安原帖静态数据已更新并提交，但 modules-site 仓库缺少 CLOUDFLARE_API_TOKEN 或 CLOUDFLARE_ACCOUNT_ID，网页没有自动部署。请补上这两个 Secrets 后重跑本工作流。"
+          exit 1
+
+      - name: 安装依赖
+        if: steps.sync.outputs.changed == 'true' && steps.cf.outputs.ready == 'true'
+        run: npm ci
+
+      - name: 构建站点
+        if: steps.sync.outputs.changed == 'true' && steps.cf.outputs.ready == 'true'
+        run: node tools/build.mjs
+
+      - name: 自动部署到 Cloudflare Pages
+        if: steps.sync.outputs.changed == 'true' && steps.cf.outputs.ready == 'true'
+        shell: bash
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+        run: |
+          set -euo pipefail
+          npx --yes wrangler@4 pages deploy dist \
+            --project-name="$PAGES_PROJECT" \
+            --branch="$PAGES_BRANCH" \
+            --commit-dirty=true

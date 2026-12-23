@@ -248,7 +248,7 @@ https 且**不替人补协议**、主机必须正好是 `github.com`、路径正
 | 成功给 PR 链接 | `app.js:showSuccess()`，含「点进去看审核进度」与后续流程说明 |
 | 失败显示中文原因且能重试 | `app.js:showFailure()`：表单内容与已选文件都留着，「重试提交」直接复用 |
 | 已收录模块浏览页（MMRL） | `#view-index` + `api.js:fetchIndex()/normalizeIndex()`，搜索按 ID/名称/作者/描述过滤并高亮 |
-| 模块库筛选与排序 | 搜索框下方 `.filters` 筛选条（`index.html` + `app.js` + `panel.css`）：风险等级多选（OR）、排除能力特征多选（勾选「联网」= 只看不联网的，缺 `autoCheck` 的模块在风险/特征筛选启用时不显示）、只看开源（`repoUrl && repoVerified && repoCoversLatest`）、作者/上传者单选下拉（按当前索引动态去重，模块数多→少再按名称）。排序下拉：默认（索引原序）/ 热度（`likes + stars`，同分先比点赞再按名称）/ 最近更新（最新版 `publishedAt` / `time` 与 `submittedAt` 的最大值，缺时间的排最后）/ 名称 A→Z。筛选与搜索之间是 AND；口径全部在 `api.js:selectModules()/moduleFacets()`（`selftest.mjs` 逐条测），`app.js` 只传状态并渲染。状态写入地址栏参数 `q / sort / risk / feat / repo / author / uploader`（`history.replaceState` 原地替换，刷新/分享可还原）；筛选筛空时给「清除筛选」出口且不查公示，搜索本身无结果才走原有的下架公示查询 |
+| 模块商店筛选与排序 | 搜索框下方 `.filters` 筛选条（`index.html` + `app.js` + `panel.css`）：风险等级多选（OR）、排除能力特征多选（勾选「联网」= 只看不联网的，缺 `autoCheck` 的模块在风险/特征筛选启用时不显示）、只看开源（`repoUrl && repoVerified && repoCoversLatest`）、作者/上传者单选下拉（按当前索引动态去重，模块数多→少再按名称）。排序下拉：默认（索引原序）/ 热度（`likes + stars`，同分先比点赞再按名称）/ 最近更新（最新版 `publishedAt` / `time` 与 `submittedAt` 的最大值，缺时间的排最后）/ 名称 A→Z。筛选与搜索之间是 AND；口径全部在 `api.js:selectModules()/moduleFacets()`（`selftest.mjs` 逐条测），`app.js` 只传状态并渲染。状态写入地址栏参数 `q / sort / risk / feat / repo / author / uploader`（`history.replaceState` 原地替换，刷新/分享可还原）；筛选筛空时给「清除筛选」出口且不查公示，搜索本身无结果才走原有的下架公示查询 |
 | 下架 / 拉黑的公示 | `#view-moderation?tab=ledger` + `api.js:fetchDispositions()/normalizeDispositions()`，读索引仓库那份 `json/dispositions.json` 原文，按 reason 分组、时间倒序。**前端不判公示**：判据在 `contrib/repo/scripts/dispositions.mjs`（推导与 CI 用同一份），这里只负责公开。读取层故意**一条都不丢**（未知 schema / kind / reason / 坏时间都标出来继续显示）—— 公示页丢掉一条就等于公示漏一项处置，而它在 CI 那份的失效方向是「读不懂就停住」，两边反着是有意的。另外浏览页搜不到时会拿这个查询去公示里精确比一次命中条件，命中就写「它不是没被投过，是被下架了」并给跳转。`by` 指针只在形状是 GitHub 评论永久链接时才渲染成链接（`api.js:byLink`，服务的是 main 上那 5 条旧记录），机器章 `ci:audit@<40hex>` 走 `api.js:bySeal` 渲染成「钉在哪一枚提交上」的文字 + 那条可复验命令（章里不带 owner/repo，拼不出能点的地址）；其它一律文本 —— 猜出来的链接等于公示页替一条它不知道去向的证据背书；这两个形状与写入端 `revoke.mjs` 的 `MACHINE_SEAL_RE` 由 selftest 逐样本比对 |
 | 举报已上架的模块 | `#view-moderation?tab=report` + `app.js:submitReport()`、`api.js:postReport()`。「处置公示」与「举报」原本是两屏，现在是同一屏的两半：tab 写在查询串里（`?tab=ledger` / `?tab=report`，**默认那一半也显式写**，刷新/收藏/贴给别人的落点都唯一），旧地址 `#/incidents`、`#/report` 只做一次性入口，进来后用 `history.replaceState` 收敛成规范写法（用 pushState 会在别名与规范地址之间来回弹）。tab 是完整的 ARIA tab 模式：左右箭头在 tablist 内移动焦点并立刻切换，`Tab` 跳出到面板。索引页每条模块的「举报这一枚」带着 id 与 versionCode 跳到举报那一半，用户不必重打。 |
 | 人机校验（Turnstile）进提交门禁 | 部件按需加载（第一次选包 / 打开确认层），加载失败给可点重试的出口；令牌过期、超时、出错、上传失败都清空并重画门禁；`gateItems()` 里有一条独立条目，没过校验「上传前确认」就是灰的 |
@@ -311,6 +311,32 @@ npx wrangler pages deploy dist --project-name=cool-module --commit-dirty=true
 同一份源码，两种托管都只要求「一个含 `index.html` 的静态目录」。
 
 **注意**：站点与后端不同源，所以上面第 2 节的 CORS 响应头在哪个托管商下都必须有。
+
+### 酷安原帖静态同步（不消耗 Worker 额度）
+
+模块详情页「自述」tab 展示的酷安帖子正文不再走 Cloudflare Worker，而是由
+`.github/workflows/sync-coolapk-feeds.yml` 运行 `node tools/sync-coolapk-feeds.mjs`，
+把模块索引里登记的酷安帖子抓取清洗后写进 `public/data/coolapk-feeds/<帖子号>.json` 并提交回仓库；
+页面只读取 Pages 上的静态 JSON。脚本直读 GitHub raw 索引、不请求 Cloudflare 镜像；酷安临时抓取失败时保留上一次成功的 JSON。
+
+触发方式有三种：
+
+- `modules-repo` 的 `json/modules.json` 合进 `main` 后，由该仓库的 `Notify Modules Site` 工作流发送
+  `repository_dispatch`（事件 `coolapk-index-updated`），立即同步；
+- 每 6 小时定时兜底同步一次；
+- 在 Actions 页面手动 `workflow_dispatch` 触发。
+
+静态数据有变化时，`sync-coolapk-feeds` 会在同一个工作流里提交数据、构建并部署到 Cloudflare Pages。
+要让自动部署真正执行，需要在 `modules-site` 仓库配置两个 Secrets：`CLOUDFLARE_API_TOKEN`（Pages:Edit）和
+`CLOUDFLARE_ACCOUNT_ID`；可选变量 `PAGES_PROJECT`（默认 `cool-module`）。这不是可选项——本仓库默认
+Actions 权限是 read，工作流里已显式声明 `contents: write` 用于提交数据；而 `GITHUB_TOKEN` 的 push
+不会再触发另一个 workflow，所以部署必须放在同步工作流内部。
+
+即时触发还需要在 `modules-repo` 仓库配置 Secret `MODULES_SITE_DISPATCH_TOKEN`：
+一个对 `SukiSU-Community/modules-site` 有 **Contents: write** 权限的 fine-grained PAT（或带 `repo` 权限的 classic PAT）。
+未配置时工作流只给 warning 并跳过，不影响索引仓库本身。
+
+本地要立即生成/刷新这份数据时也可运行 `npm run sync:coolapk`（本机需能访问酷安和 GitHub raw）。
 
 ### CI 部署（GitHub Actions，手动触发）
 

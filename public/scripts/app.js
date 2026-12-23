@@ -47,7 +47,39 @@ import {
   issueIdentitySession,
   checkSession,
   revokeSession,
+  fetchModuleEdits,
+  submitModuleEdit,
+  decideModuleEdit,
+  voteModuleEdit,
+  fetchCoolapkFeed,
 } from "./api.js";
+import { coolapkEmojiAsset } from "./coolapk-emoji.js";
+
+// 酷安图床的 Service Worker：浏览器直连 image.coolapk.com 时在本地改 Accept 头绕开 567，
+// 图片仍然由浏览器直接向酷安 CDN 请求，不经过 Worker，也不消耗 Worker 请求额度。
+// （不支持的浏览器会 resolve(false)，图片仍尝试直连，只是没有改请求头的兜底。）
+const coolapkImageSwReady = (() => {
+  if (!("serviceWorker" in navigator)) return Promise.resolve(false);
+  return navigator.serviceWorker
+    .register(new URL("coolapk-image-worker.js", document.baseURI).href)
+    .then(() => {
+      if (navigator.serviceWorker.controller) return true;
+      return new Promise((resolve) => {
+        let timer = 0;
+        const done = (ok) => {
+          clearTimeout(timer);
+          navigator.serviceWorker.removeEventListener("controllerchange", onChange);
+          resolve(ok);
+        };
+        const onChange = () => {
+          if (navigator.serviceWorker.controller) done(true);
+        };
+        navigator.serviceWorker.addEventListener("controllerchange", onChange);
+        timer = setTimeout(() => done(Boolean(navigator.serviceWorker.controller)), 1500);
+      });
+    })
+    .catch(() => false);
+})();
 import { canInflateRaw, listEntries, readEntry, inspectEntries, decodeEntryText } from "./zipread.js";
 import { parseModuleProp } from "./moduleprop.js";
 import {
@@ -162,7 +194,7 @@ const state = {
   // 它是「一次动作一个结论」那一格；卡上那份（card.ack）只装后端逐枚回执。
   batchResult: null,
   query: "",
-  /* 模块库的筛选与排序：地址栏参数（q / sort / risk / feat / repo / author / uploader）是唯一来源，
+  /* 模块商店的筛选与排序：地址栏参数（q / sort / risk / feat / repo / author / uploader）是唯一来源，
      控件变化时写回地址栏再重画（见 syncIndexHash / readIndexParams）。 */
   sort: "", // ""（索引原顺序）| heat | recent | name
   risk: [], // MODULE_RISKS 的子集；同一维度多选 = 满足任意一个
@@ -170,7 +202,7 @@ const state = {
   repoOnly: false,
   author: "",
   uploader: "",
-  // 模块库的「国内镜像」开关：只管下载按钮的地址。这里只是「默认开」这一个默认值，
+  // 模块商店的「国内镜像」开关：只管下载按钮的地址。这里只是「默认开」这一个默认值，
   // 真实取值在 bindMirror() 里从 localStorage 读回（状态对象在 MIRROR_KEY 之前初始化，
   // 在字面量里直接读会踩 const 的 TDZ，读不到就成了永远默认开）。
   mirror: true,
@@ -449,6 +481,7 @@ function applyView(card) {
   paintAuthorHint(card);
   // id / versionCode 的锁跟着这一枚的解析状态走：从包里读出来的锁上，读不出来的放开。
   syncIdentityLock(card);
+  paintCompleteness();
 }
 
 /**
@@ -573,14 +606,17 @@ function setCheck(card, status, key, why) {
 
 /* ------------------------------------------------------- 路由：hash 三视图 */
 
-// 六屏：上传、身份验证、上传记录、已收录、举报与处置、说明。
+// 七屏：上传、身份验证、上传记录、已收录、举报与处置、完善资料、说明。
 // 身份验证与上传记录不进导航 —— 它们是「验证」这条线的两站，入口在顶栏那个人身上。
+// 完善资料也不进导航：入口在每张模块卡的「更多」菜单里，带着 ?id= 只认那一枚模块。
 const VIEWS = {
   submit: { el: "#view-submit", label: "上传" },
   identity: { el: "#view-identity", label: "身份核实" },
   records: { el: "#view-records", label: "上传记录" },
-  index: { el: "#view-index", label: "模块库" },
+  index: { el: "#view-index", label: "模块商店" },
+  module: { el: "#view-module", label: "模块详情" },
   moderation: { el: "#view-moderation", label: "举报与处置" },
+  edit: { el: "#view-edit", label: "完善资料" },
   about: { el: "#view-about", label: "说明" },
 };
 
@@ -593,7 +629,17 @@ const GATED_VIEWS = ["records"];
 
 // 举报与处置是同一屏的两半：tab 写在查询串里，永远显式（连默认的那一半也写），
 // 这样刷新、收藏、贴给别人，落点都唯一。旧的两条地址只是入口，进来后会被 replaceState 收敛。
+// 模块详情页的五个分段：自述 / 信息 / 版本 / 评论 / 共建（资料共建）。
+// tab 与公示页一样显式写进地址栏，刷新、收藏、分享都能落到同一屏。
 const MOD_TABS = ["ledger", "report"];
+const DETAIL_TABS = ["readme", "info", "versions", "comments", "coedit"];
+const DETAIL_TAB_LABELS = {
+  readme: "自述",
+  info: "信息",
+  versions: "版本",
+  comments: "评论",
+  coedit: "共建",
+};
 const LEGACY_VIEWS = {
   incidents: { tab: "ledger" },
   report: { tab: "report" },
@@ -610,6 +656,13 @@ function parseHash() {
     const tab = MOD_TABS.includes(asked) ? asked : "ledger";
     params.set("tab", tab);
     return { name, params, tab, legacy: Boolean(LEGACY_VIEWS[path]) };
+  }
+  if (name === "module") {
+    // 缺省 / 非法 tab 一律落在「自述」；地址栏随后由 canonicalHash 收敛成唯一写法。
+    const asked = params.get("tab");
+    const tab = DETAIL_TABS.includes(asked) ? asked : "readme";
+    params.set("tab", tab);
+    return { name, params, tab };
   }
   return { name, params };
 }
@@ -641,6 +694,10 @@ function renderRoute() {
   const parsed = parseHash();
   let { name, params, tab, legacy } = parsed;
   if (legacy || (name === "moderation" && location.hash !== canonicalHash(name, params))) {
+    history.replaceState(null, "", canonicalHash(name, params));
+  }
+  // 详情页同样把 tab 与 id 收敛成规范顺序（tab 在前、id 在后），缺省 tab 补成 readme。
+  if (name === "module" && location.hash !== canonicalHash(name, params)) {
     history.replaceState(null, "", canonicalHash(name, params));
   }
   // 身份闸只在这一处：进来的每一屏都先过它，别处不许再各判一次。
@@ -675,7 +732,8 @@ function renderRoute() {
   $$(".nav > a, #nav-menu a").forEach((a) => {
     // 导航上那条写的是 `#/moderation?tab=ledger`，比对时只看路径那一半。
     const href = a.getAttribute("href") || "";
-    const isNow = href.split("?")[0] === `#/${name}`;
+    // 详情页是从「模块商店」点进去的，高亮也留在商店那一项上。
+    const isNow = href.split("?")[0] === `#/${name}` || (name === "module" && href.split("?")[0] === "#/index");
     if (isNow) a.setAttribute("aria-current", "page");
     else a.removeAttribute("aria-current");
   });
@@ -685,11 +743,11 @@ function renderRoute() {
   paintAuth();
   paintWho();
   // 离开 02 列表就收起展开的评论区：下一次回列表是「再看一遍列表」，
-  // 不该由上一次的路由替用户把一个面板打开。
-  if (name !== "index") state.commentOpen = "";
+  // 不该由上一次的路由替用户把一个面板打开（也避免详情页评论 tab 查到隐藏的旧面板）。
+  if (name !== "index") closeComments();
   // 状态表里有「实测状态」这种会随时间变的内容，进 about 时重画一次，别让人看到过期值
   if (name === "about") renderAbout();
-  // 模块库的搜索 / 筛选 / 排序都以地址栏为准：进这一屏就按参数还原控件状态（缺省即全部重置）。
+  // 模块商店的搜索 / 筛选 / 排序都以地址栏为准：进这一屏就按参数还原控件状态（缺省即全部重置）。
   if (name === "index") readIndexParams(params);
   if (params.has("q")) {
     state.query = params.get("q") || "";
@@ -699,6 +757,8 @@ function renderRoute() {
     $("#q-inc").value = state.query;
   }
   if (name === "index") renderIndex();
+  if (name === "module") openModuleDetail(params);
+  if (name === "edit") openEditView(params.get("id"));
   if (name === "records") {
     // 进来就问一次（同一串令牌只问一次，见 loadMine），标出加载态再画。
     paintMine();
@@ -1604,7 +1664,7 @@ function paintQueueReadout() {
   }
   const bits = [
     "一次上传提交整组文件：签名只需修改一次，承诺只需勾选一次，提交也只有一次。增删模块、修改 ID 或更换安装包都会改变签名，修改后需要重新填写。",
-    "查重仅依据模块库中的 ID，而 ID 不含酷安账号，因此只能判断「该 ID 已有上传记录」，无法确认上传者。仍在审核、尚未收录的模块也无法查到。",
+    "查重仅依据模块商店中的 ID，而 ID 不含酷安账号，因此只能判断「该 ID 已有上传记录」，无法确认上传者。仍在审核、尚未收录的模块也无法查到。",
   ];
   if (state.skippedFiles.length) {
     bits.unshift(
@@ -1794,7 +1854,7 @@ const CHECK_EXTRA = {
   recorded:
     " 该模块已移除：不会进入本次上传，也不会计入签名或提交。" +
     "签名将按剩余模块重新计算；已填入酷安的签名需要再次填写。" +
-    "查重仅依据模块库中的 ID，而 ID 不含酷安账号，无法确认上传者；" +
+    "查重仅依据模块商店中的 ID，而 ID 不含酷安账号，无法确认上传者；" +
     "仍在审核、尚未收录的模块也无法查到。如需保留，可留在队列中并点击「移除」。" +
     "自己的模块无需猜测：完成 UID 核实后，上传记录中会列出，点击「上传更新版」即可继续。",
   // 这句原来说「不会被自动合进索引」—— 那是假话（契约 §4.1 点名要改）。版本更新与首投走
@@ -2046,7 +2106,7 @@ function bindCheck() {
     (() => {
       const p = node("p", "field__help");
       p.append("想先确认是否已有上传记录？", " ");
-      const a = node("a", null, "按此 ID 搜索模块库");
+      const a = node("a", null, "按此 ID 搜索模块商店");
       a.href = "#";
       a.addEventListener("click", (e) => {
         e.preventDefault();
@@ -2417,6 +2477,77 @@ function overTotalBytes(cards) {
   return totalBytes(cards) > max ? max : null;
 }
 
+/* ---------------------------------------------- 上传页：资料完整度提示 */
+
+/**
+ * 「资料完整度」：不阻断提交，只帮助上传者看到还缺哪些能让别人更了解模块的信息。
+ * 七个字段的顺序就是展示顺序；name 是必填（缺了本来就过不了闸门），其余是「建议填写」。
+ * 判据只写这一份：paintCompleteness 用它画进度条、芯片和 04 区那句提示。
+ */
+const COMPLETENESS_FIELDS = [
+  { key: "name", label: "模块名称", required: true, why: "模块在模块商店里的显示名称（必填）" },
+  { key: "author", label: "模块作者", why: "让使用者知道原作者是谁" },
+  { key: "authorCoolapkUrl", label: "作者酷安主页", normalize: normalizeCoolapkUserUrl, why: "方便用户找到作者本人" },
+  { key: "authorGithubUrl", label: "作者 GitHub 主页", normalize: normalizeGithubUserUrl, why: "方便查看作者的其他项目" },
+  { key: "description", label: "模块描述", why: "一句话说明模块用途，最容易帮到后来的人" },
+  { key: "source", label: "酷安帖子", normalize: normalizeCoolapkUrl, why: "模块的发布或存档帖，出问题时能找到发布者" },
+  { key: "repoUrl", label: "源码仓库", normalize: normalizeRepoUrl, why: "公开 GitHub 仓库，通过核对后显示源码标记" },
+];
+
+function completenessOf(values) {
+  const items = COMPLETENESS_FIELDS.map((f) => {
+    const raw = String((values && values[f.key]) || "").trim();
+    const ok = Boolean(raw) && (!f.normalize || Boolean(f.normalize(raw)));
+    return { key: f.key, label: f.label, required: Boolean(f.required), ok, bad: Boolean(raw) && !ok, why: f.why };
+  });
+  return { items, filled: items.filter((i) => i.ok).length, total: items.length };
+}
+
+function paintCompleteness() {
+  const box = $("#completeness");
+  if (!box) return;
+  const card = activeCard();
+  const values = card
+    ? cardValues(card)
+    : Object.fromEntries(COMPLETENESS_FIELDS.map((f) => [f.key, fieldValue(f.key)]));
+  const { items, filled, total } = completenessOf(values);
+  const score = $("#complete-score");
+  if (score) score.textContent = `${filled} / ${total}`;
+  const fill = $("#complete-fill");
+  if (fill) fill.style.width = `${total ? Math.round((filled / total) * 100) : 0}%`;
+  const chips = $("#complete-chips");
+  if (chips) {
+    chips.textContent = "";
+    for (const it of items) {
+      const cls = `complete__chip ${it.ok ? "is-ok" : it.required ? "is-req" : "is-missing"}`;
+      const chip = node("button", cls, `${it.label}${it.bad ? "（待修正）" : ""}`);
+      chip.type = "button";
+      chip.title = it.why;
+      chip.addEventListener("click", () => {
+        const el = fieldEls[it.key];
+        if (!el) return;
+        el.focus();
+        el.scrollIntoView({ block: "center", behavior: "smooth" });
+      });
+      chips.append(chip);
+    }
+  }
+  // 04 区那句「还可以更完整」：只描述当前模块，不是闸门条目，不影响提交。
+  const hint = $("#pack-hint");
+  if (hint) {
+    const missing = items.filter((i) => !i.ok && !i.required);
+    if (!card || !missing.length) {
+      hint.hidden = true;
+      hint.textContent = "";
+    } else {
+      hint.hidden = false;
+      hint.textContent =
+        `当前模块还有 ${missing.length} 项建议补充：${missing.map((i) => (i.bad ? `${i.label}（格式待修正）` : i.label)).join("、")}。` +
+        "不影响提交——暂时不知道可以留空，收录后社区知情者可以补充完善。";
+    }
+  }
+}
+
 function refreshGate() {
   const list = $("#gate");
   const items = gateItems();
@@ -2454,6 +2585,8 @@ function refreshGate() {
   // 身份页那颗「验证并继续」的亮灭与这一处同一口感：都是「还差什么」——
   // 所以挂在 refreshGate 尾巴上，凡是会改这些输入的地方都不必各自记得再叫一次。
   renderIdentityGate();
+  // 资料完整度跟着表单一起刷新：所有输入事件都会走 refreshGate。
+  paintCompleteness();
 }
 
 const FIELD_MSGS = {
@@ -3493,7 +3626,7 @@ function paintMine() {
   const note = $("#mine-note");
   if (note) {
     if (mine.loading) note.textContent = "";
-    else if (mine.degraded) note.textContent = "本次未能读取模块库，清单可能不完整；不影响继续上传。";
+    else if (mine.degraded) note.textContent = "本次未能读取模块商店，清单可能不完整；不影响继续上传。";
     else if (mine.rows.length)
       note.textContent =
         "点击「上传更新版」将自动填入信息、版本代号加 1，随后选择安装包。";
@@ -3981,7 +4114,8 @@ async function submitIdentity() {
     paintSession();
     paintMine();
     refreshGate();
-    if (location.hash !== "#/submit") history.replaceState(null, "", "#/submit");
+    const back = identityReturnHash();
+    history.replaceState(null, "", back || "#/submit");
     renderRoute();
     loadMine();
   } catch (err) {
@@ -4669,7 +4803,7 @@ function showSuccess(res) {
     // 这句原来说「对已收录模块的版本更新不会自动合入」—— 与契约 §4.1 同源的假话。
     // 新模块与版本更新走的是同一套机器判据，过了都自动进索引；差别只在「这一枚是不是你的」。
     "新模块与更新使用同一套自动检查，通过后自动收录。更新额外校验发布者身份：仅原作者可发布。",
-    "审核合并后，这些模块才会进入模块库，其他用户才能在管理器中搜索并一键安装。",
+    "审核合并后，这些模块才会进入模块商店，其他用户才能在管理器中搜索并一键安装。",
     viaSession
       ? "本次使用会话凭据（90 天内免改签名），酷安签名未被修改；下次上传同样无需修改。"
       : "本次签名已使用，且不可重复使用。如需上传其他安装包，页面会生成新的签名，需再次修改酷安签名。",
@@ -4860,7 +4994,7 @@ function resetForm() {
 
 /* ------------------------------------------------------- 02 已收录模块视图 */
 
-/** 模块库读取期间的骨架卡：形状按真实卡片（标题 / 描述 / 底栏）排好，
+/** 模块商店读取期间的骨架卡：形状按真实卡片（标题 / 描述 / 底栏）排好，
     数据到了整块替换 —— 页面不会先空一段、再突然长出一列。 */
 function skeletonCard(i) {
   const li = node("li", "mod mod--sk");
@@ -4872,7 +5006,7 @@ function skeletonCard(i) {
   return li;
 }
 
-/* ---------------------------------------------- 模块库筛选与排序（工具条下方的 .filters） */
+/* ---------------------------------------------- 模块商店筛选与排序（工具条下方的 .filters） */
 
 /** 排序键的合法取值（不含默认的空串），与 index.html 的下拉选项一一对应。 */
 const INDEX_SORTS = ["heat", "recent", "name"];
@@ -4905,7 +5039,7 @@ function activeIndexFilters() {
   );
 }
 
-/** 把地址栏参数读进 state 与搜索框（进入模块库这一屏时调用；缺省参数即全部重置）。 */
+/** 把地址栏参数读进 state 与搜索框（进入模块商店这一屏时调用；缺省参数即全部重置）。 */
 function readIndexParams(params) {
   state.query = params.get("q") || "";
   const qInput = $("#q");
@@ -4919,7 +5053,7 @@ function readIndexParams(params) {
   state.uploader = (params.get("uploader") || "").trim();
 }
 
-/** 由 state 拼出规范的模块库地址（默认值不写进地址，分享链接尽量短）。 */
+/** 由 state 拼出规范的模块商店地址（默认值不写进地址，分享链接尽量短）。 */
 function indexHash() {
   const params = new URLSearchParams();
   if (state.query.trim()) params.set("q", state.query);
@@ -4934,7 +5068,7 @@ function indexHash() {
   return canonicalHash("index", params).replace(/%2C/gi, ",");
 }
 
-/** 原地替换地址栏（不往后退历史里塞记录），已在模块库时地址没变就不动。 */
+/** 原地替换地址栏（不往后退历史里塞记录），已在模块商店时地址没变就不动。 */
 function syncIndexHash() {
   if (parseHash().name !== "index") return;
   const next = indexHash();
@@ -5062,16 +5196,16 @@ function renderIndex() {
   if (!IS_INDEX_CONFIGURED) {
     list.textContent = "";
     $("#count").textContent = "";
-    $("#index-readout").textContent = "模块库地址未配置 · 暂无数据";
+    $("#index-readout").textContent = "模块商店地址未配置 · 暂无数据";
     $("#index-readout").classList.add("bad");
     shell.hidden = false;
     shell.textContent = "";
-    shell.append(node("div", "empty__t", "模块库地址未配置"));
+    shell.append(node("div", "empty__t", "模块商店地址未配置"));
     shell.append(
       node(
         "p",
         null,
-        "本站尚未接入模块库，暂无内容。"
+        "本站尚未接入模块商店，暂无内容。"
       )
     );
     const go = node("a", "btn btn--ghost btn--sm", "看看这个站接了什么");
@@ -5084,11 +5218,11 @@ function renderIndex() {
   if (state.indexError) {
     if (!state.index) {
       list.textContent = "";
-      $("#index-readout").textContent = "无法读取模块库";
+      $("#index-readout").textContent = "无法读取模块商店";
       $("#index-readout").classList.add("bad");
       shell.hidden = false;
       shell.textContent = "";
-      shell.append(node("div", "empty__t", "模块库加载失败"));
+      shell.append(node("div", "empty__t", "模块商店加载失败"));
       shell.append(node("p", null, state.indexError));
       const retry = node("button", "btn btn--ghost btn--sm", "重试");
       retry.type = "button";
@@ -5103,7 +5237,7 @@ function renderIndex() {
   }
 
   if (!state.index) {
-    $("#index-readout").textContent = "正在读取模块库…";
+    $("#index-readout").textContent = "正在读取模块商店…";
     shell.hidden = true;
     shell.textContent = "";
     list.hidden = false;
@@ -5124,13 +5258,13 @@ function renderIndex() {
   const { lastUpdate, modules } = state.index;
   const idxReadout = $("#index-readout");
   if (staleError) {
-    idxReadout.textContent = "无法刷新模块库 · 展示本地缓存，可能不是最新";
+    idxReadout.textContent = "无法刷新模块商店 · 展示本地缓存，可能不是最新";
     idxReadout.classList.add("bad");
   } else {
     idxReadout.classList.remove("bad");
     // 日期包成 .nb 块整体不断行（「更新 2026-10-」/「11 11:02」拆开读起来像两段）
     idxReadout.replaceChildren(
-      `公共模块索引 · ${modules.length} 个模块`,
+      `公共模块商店 · ${modules.length} 个模块`,
       ...(lastUpdate ? [" · 更新 ", node("span", "nb", fmtDate(lastUpdate))] : [])
     );
   }
@@ -5201,11 +5335,11 @@ function renderIndex() {
       return;
     }
     if (!low) {
-      shell.append(node("div", "empty__t", "模块库中还没有模块"));
+      shell.append(node("div", "empty__t", "模块商店中还没有模块"));
       shell.append(node("p", null, "第一个模块上传并通过检查后，会出现在这里。"));
       return;
     }
-    shell.append(node("div", "empty__t", `模块库中没有「${q}」`));
+    shell.append(node("div", "empty__t", `模块商店中没有「${q}」`));
     const hit = ledgerHitFor(q);
     if (hit) {
       shell.append(
@@ -5214,7 +5348,7 @@ function renderIndex() {
           null,
           `查询到一条处置记录：${incTitle(hit)}（${KIND_LABELS[hit.kind] || "其他处置"}）` +
             `。原因：${REASON_LABELS[hit.reason] || hit.reason || "见条目中的理由"}。` +
-            "该模块并非未被上传，而是已被下架或拒收，因此不在模块库中。"
+            "该模块并非未被上传，而是已被下架或拒收，因此不在模块商店中。"
         )
       );
       const why = node("a", "btn btn--ghost btn--sm", "查看该处置");
@@ -5235,11 +5369,8 @@ function renderIndex() {
   if (staleError) paintStaleNotice();
   else shell.hidden = true;
   for (const m of shown) list.append(modRow(m, q));
-  // 展开的那一枚如果不在这一批里（搜索换了词），状态就作废：否则它下次回到列表时
-  // 会没人点过就自己展开。
-  if (state.commentOpen && !shown.some((m) => m.id === state.commentOpen)) state.commentOpen = "";
-  // 先按索引把数字画出来，再逐枚问一次真实点赞态（见 backfillLikes）。
-  backfillLikes(shown);
+  // 列表页不展示点赞 / 评论，也不在后台逐枚回填点赞态：这两样只在详情页里按需读取。
+  state.commentOpen = "";
 }
 
 /**
@@ -5383,7 +5514,7 @@ function authorHomepage(m) {
 
 /* 模块下载镜像 ------------------------------------------------------------
    索引里的 latest.zipUrl 指向 github.com 的 release 资产，国内直连时好时坏，
-   所以模块库给一个「国内镜像」开关：打开时把原始地址原样接到当前选中的镜像前缀
+   所以模块商店给一个「国内镜像」开关：打开时把原始地址原样接到当前选中的镜像前缀
    后面（gh-proxy 的约定就是「前缀 + 原始地址」）。
    前缀是一组（CONFIG.GH_PROXY_PREFIXES，按实测速度排），不是一条：代理会失效、会
    时快时慢，所以页面加载后在浏览器里并发探测各条前缀，自动选当下最快的一条并缓存
@@ -5533,6 +5664,7 @@ function refreshMirrorPrefix() {
       // 链接是渲染时算出来的：探测完把管理器下载和当前模块列表原地换一遍。
       syncManagerLinks();
       if (parseHash().name === "index") renderIndex();
+      if (parseHash().name === "module") openModuleDetail(parseHash().params);
     } finally {
       mirrorProbeInFlight = null;
     }
@@ -5656,7 +5788,10 @@ function modRow(m, q) {
   const li = node("li", "mod");
   const latest = m.latest;
   const hd = node("div", "mod__hd");
-  hd.append(node("span", "mod__nm", m.name));
+  // 标题本身是指向详情页的链接：整张卡仍可读、可复制，点标题进入自述 / 信息 / 版本 / 评论 / 共建。
+  const nm = node("a", "mod__nm mod__nm--link", m.name);
+  nm.href = moduleDetailHash(m.id);
+  hd.append(nm);
   const idEl = node("span", "mod__id");
   highlight(idEl, m.id, q);
   hd.append(idEl);
@@ -5697,9 +5832,9 @@ function modRow(m, q) {
   if (latest && latest.time) meta.append(node("span", "mod__meta-date", fmtDate(Number(latest.time))));
   ft.append(meta);
 
-  // 赞、评论、下载都是「对这张卡做的事」，收进同一组靠右（.sp 的 margin-left:auto 挪到了
-  // 组容器上，见 .mod__act）：下载仍是主操作，两枚读数是轻量的、可以先点一下的。
-  const act = engageBar(m);
+  // 点赞、评论只放在详情页：列表卡片不再铺读数与按钮，只保留下载这个主操作。
+  // 组容器保留 .sp（margin-left:auto）让下载按钮仍然靠右对齐。
+  const act = node("div", "mod__act sp");
   const link = latest && safeUrl(latest.zipUrl);
   if (link) {
     const a = node("a", "mod__dl", "下载 ZIP");
@@ -5712,13 +5847,6 @@ function modRow(m, q) {
   li.append(ft);
   // 源码信息与举报收进右上角「更多」：卡片只留主操作，核对类的内容点开才出现。
   li.append(modMenu(m, latest));
-  // 评论面板挂在**这一枚自己的** <li> 里：列表重画时它跟着这一行走，不会留在原地冒充
-  // 别人家的评论区（挂在 body 上的浮层就会）。
-  if (state.commentOpen === m.id) {
-    li.append(commentPanel(m));
-    // 面板挂上去之后按钮才指得到它：aria-controls 指的是文档里真有的那个元素。
-    paintEngage(m.id);
-  }
   return li;
 }
 
@@ -5740,6 +5868,10 @@ function modMenu(m, latest) {
   const autoCheck = autoCheckBlock(m);
   if (autoCheck) panel.append(autoCheck);
   panel.append(repoEvidence(m));
+  // 详情入口：资料共建（完善资料 / 修订记录 / 投票）已收进详情页，卡片菜单只留跳转。
+  const detail = node("a", "mod__menu-detail", "查看模块详情 · 自述 / 信息 / 版本 / 评论 / 共建");
+  detail.href = moduleDetailHash(m.id, "info");
+  panel.append(detail);
   if (canReport) {
     // 举报带着 id 与 versionCode 过去：签名的两个来源就不用用户手打。
     const rep = node("a", "mod__menu-rep", "举报该模块");
@@ -5756,6 +5888,1402 @@ document.addEventListener("click", (e) => {
     if (!d.contains(e.target)) d.open = false;
   }
 });
+
+/* ------------------------------------------------------ 模块详情页（自述 / 信息 / 版本 / 评论 / 共建） */
+
+/**
+ * 详情页地址：tab 在前、id 在后（与 canonicalHash 的稳定顺序一致），
+ * 刷新、收藏、贴给别人都能精确落到同一分段。
+ */
+function moduleDetailHash(id, tab) {
+  const params = new URLSearchParams();
+  params.set("tab", DETAIL_TABS.includes(tab) ? tab : "readme");
+  params.set("id", String(id || ""));
+  return canonicalHash("module", params);
+}
+
+// README 按模块缓存在内存里：同一次会话里来回切 tab 不重复抓。
+const detailView = { id: "", tab: "", missId: "", readme: Object.create(null), feed: Object.create(null) };
+
+/** 从 source 里认出酷安帖子链接（/feed/<数字>）；主页链接、网盘链接都不算。 */
+function coolapkFeedUrlOf(source) {
+  const norm = normalizeCoolapkUrl(String(source || "").trim());
+  if (!norm) return "";
+  try {
+    const u = new URL(norm);
+    return /\/feed\/\d{4,12}(?:[/?#]|$)/.test(u.pathname) ? norm : "";
+  } catch {
+    return "";
+  }
+}
+
+/** 详情页自述 / 原帖通用的简介兜底卡片。 */
+function paintSummaryCard(panel, m, note) {
+  const { card, body } = detailCard("模块简介", true);
+  if (note) body.append(node("p", "detail-note", note));
+  body.append(node("p", "detail-desc", (m.description || "").trim() || "这个模块还没有填写简介。"));
+  const hint = node("p", "detail-note");
+  hint.append("简介可以帮其他人快速了解模块用途；如果它不够完整，可以到 ");
+  const go = node("a", "detail-inline-link", "「共建」");
+  go.href = moduleDetailHash(m.id, "coedit");
+  hint.append(go, " 里补充描述、作者或源码仓库。");
+  body.append(hint);
+  panel.append(card);
+}
+
+/**
+ * 酷安正文富文本：把纯文本里的 http(s) 链接变成可点外链，并把酷安表情短码（如 [耶]）
+ * 换成站点内置的 WebP 表情（随站点打包，不请求酷安图床，也不受 VPN 影响）。
+ * 全部走 textContent / 受控节点，不拼 innerHTML。
+ */
+function appendLinkified(parent, text) {
+  const src = String(text || "");
+  const re = /(https?:\/\/[A-Za-z0-9._~:/?#@!$&'()*+,;=%-]+)|\[([^\[\]\n]{1,24})\]/g;
+  let last = 0;
+  let m;
+  while ((m = re.exec(src))) {
+    if (m.index > last) parent.append(src.slice(last, m.index));
+    if (m[1]) {
+      const raw = m[1];
+      const trimmed = raw.replace(/[),.;:!?]+$/, "");
+      if (trimmed) parent.append(detailExtLink(trimmed, trimmed));
+      if (trimmed.length < raw.length) parent.append(raw.slice(trimmed.length));
+    } else {
+      const name = m[2];
+      const asset = coolapkEmojiAsset(name);
+      if (asset) {
+        const img = node("img", "cp-emoji");
+        img.src = asset;
+        img.alt = `[${name}]`;
+        img.title = name;
+        img.loading = "lazy";
+        img.decoding = "async";
+        img.draggable = false;
+        parent.append(img);
+      } else {
+        parent.append(m[0]);
+      }
+    }
+    last = m.index + m[0].length;
+  }
+  if (last < src.length) parent.append(src.slice(last));
+}
+
+/**
+ * 自述 tab 的第二条来源：模块只填了酷安帖子链接、没有 GitHub 仓库时，
+ * 像 APP 端一样把酷安原帖的标题、作者、正文与配图渲染出来。
+ * 数据是 GitHub Actions 定时抓取生成的站点静态 JSON，不经过 Cloudflare Worker。
+ */
+function paintCoolapkFeedTab(panel, m, feedSrc) {
+  const cached = detailView.feed[m.id];
+  const entry = cached && cached.src === feedSrc ? cached : null;
+
+  if (!entry || entry.status === "loading") {
+    panel.append(node("div", "detail-loading", "正在读取酷安原帖内容…"));
+    if (!entry) {
+      detailView.feed[m.id] = { src: feedSrc, status: "loading" };
+      fetchCoolapkFeed(feedSrc)
+        .then((res) => {
+          detailView.feed[m.id] = res.ok
+            ? { src: feedSrc, status: "ok", data: res.data }
+            : { src: feedSrc, status: "empty", error: res.error || "暂时读不到这篇酷安帖子", code: res.code || "" };
+        })
+        .catch(() => {
+          detailView.feed[m.id] = { src: feedSrc, status: "empty", error: "读取酷安原帖时网络异常" };
+        })
+        .finally(() => {
+          const now = parseHash();
+          if (now.name === "module" && now.params.get("id") === m.id && now.tab === "readme") {
+            const p = $("#detail-panel");
+            if (p) paintDetailTab(m, "readme", p);
+          }
+        });
+    }
+    return;
+  }
+
+  if (entry.status === "empty") {
+    paintSummaryCard(
+      panel,
+      m,
+      `未能读取酷安原帖内容（${entry.error || "酷安暂时没有应答"}），先展示收录时填写的简介。可以点下方链接到酷安原帖查看，或在「共建」里补充说明。`
+    );
+    const src = safeUrl(feedSrc) || safeUrl(m.source);
+    if (src) {
+      const more = node("div", "cp__more");
+      more.append(detailExtLink(src, "在酷安查看原帖 →"));
+      panel.append(more);
+    }
+    return;
+  }
+
+  const post = entry.data;
+  const head = node("div", "detail-readme-hd");
+  head.append(node("span", "detail-readme-src", "来自酷安原帖"));
+  // 优先用索引里登记的原始出处（可能带 `?s=` 分享凭证，网页直开才不会被酷安拦去扫码）
+  const canonical = safeUrl(feedSrc) || safeUrl(post.sourceUrl);
+  if (canonical) head.append(detailExtLink(canonical, canonical.replace(/^https:\/\//, "")));
+  panel.append(head);
+
+  const art = node("article", "cp");
+  const nearChecks = [];
+  if (post.title) art.append(node("h2", "cp__title", post.title));
+  const meta = node("div", "cp__meta");
+  if (post.author && (post.author.nickname || post.author.uid)) {
+    const who = node("span", "cp__author");
+    who.append("作者 ");
+    const uid = String(post.author.uid || "");
+    if (isCoolapkUid(uid)) who.append(detailExtLink(`https://www.coolapk.com/u/${uid}`, post.author.nickname || `UID ${uid}`));
+    else who.append(post.author.nickname || uid);
+    meta.append(who);
+  }
+  if (post.publishedAt > 0) meta.append(node("span", null, fmtDate(post.publishedAt)));
+  if (meta.childNodes.length) art.append(meta);
+  if (post.tags.length) {
+    const tags = node("div", "cp__tags");
+    for (const t of post.tags) tags.append(node("span", "cp__tag", `#${t}#`));
+    art.append(tags);
+  }
+  for (const block of post.blocks) {
+    if (block.type === "text") {
+      const p = node("p", "cp__p");
+      appendLinkified(p, block.text);
+      art.append(p);
+    } else if (block.type === "image") {
+      // 图片由浏览器直接请求酷安图床 image.coolapk.com，不经过 Cloudflare Worker：
+      // Service Worker 在浏览器本地把图片 Accept 改成 */* 并去掉 Referer，避免酷安返回 567。
+      // 接近视口才开始加载，长帖里离得远的图不会抢跑浪费用户流量。
+      const fig = node("figure", "cp__fig");
+      const img = node("img", "cp__img");
+      img.alt = "原帖配图";
+      img.decoding = "async";
+      img.referrerPolicy = "no-referrer";
+      let started = false;
+      const startDirect = () => {
+        if (started) return;
+        started = true;
+        img.src = block.url;
+      };
+      // 不用 IntersectionObserver（部分内嵌浏览器/后台标签页不派发回调），
+      // 改用 scroll / resize 时手量一次位置：接近视口才开始直连，离得远就继续躺着。
+      const nearViewport = () => {
+        if (started || !img.isConnected) return;
+        const r = img.getBoundingClientRect();
+        const visible = (r.width > 0 || r.height > 0) && r.top <= window.innerHeight + 240 && r.bottom >= -240;
+        if (!visible) return;
+        window.removeEventListener("scroll", onScroll, true);
+        window.removeEventListener("resize", onScroll);
+        // 先等 Service Worker 接管（最多 1.5s），让直连请求带上正确的 Accept 头。
+        Promise.race([coolapkImageSwReady, new Promise((r) => setTimeout(r, 1500))]).then(startDirect);
+      };
+      const onScroll = () => nearViewport();
+      window.addEventListener("scroll", onScroll, { passive: true, capture: true });
+      window.addEventListener("resize", onScroll, { passive: true });
+      nearChecks.push(nearViewport);
+      fig.append(img);
+      art.append(fig);
+    }
+  }
+  if (!post.title && !post.blocks.length && !post.tags.length) {
+    art.append(node("p", "cp__empty", "这篇酷安帖子里没有读出正文内容，可以点下方链接到酷安查看原帖。"));
+  }
+  if (post.truncated) art.append(node("p", "cp__note", "原帖内容较长，这里只展示了前面一部分，完整内容请到酷安原帖查看。"));
+  panel.append(art);
+  // 挂进文档后立刻量一次：首屏可见的图不用等滚动事件就开加载。
+  for (const check of nearChecks) check();
+  if (canonical) {
+    const more = node("div", "cp__more");
+    more.append(detailExtLink(canonical, "在酷安查看原帖 →"));
+    panel.append(more);
+  }
+}
+
+function escHtml(s) {
+  return String(s == null ? "" : s).replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+}
+
+/**
+ * 把 Markdown 里的 URL 解析成绝对地址并过白名单：
+ * 只放行 http(s)；图片在 https 页面上只认 https，避免混合内容被浏览器拦掉。
+ * 相对路径按 README 所在的 raw 目录解析，这样 `./img/a.png` 也能显示。
+ */
+function resolveMdUrl(raw, baseUrl, isImage) {
+  const v = String(raw || "").trim().replace(/^<|>$/g, "");
+  if (!v) return "";
+  try {
+    const u = new URL(v, baseUrl || location.href);
+    if (u.protocol !== "https:" && u.protocol !== "http:") return "";
+    if (isImage && u.protocol !== "https:") return "";
+    return u.href;
+  } catch {
+    return "";
+  }
+}
+
+/** 只处理行内语法；输入先整体转义，再只把受控标签拼回去，所以 README 里的 HTML 不会被执行。 */
+function mdInline(text, baseUrl, linkBaseUrl) {
+  const slots = [];
+  const keep = (html) => {
+    slots.push(html);
+    return `\u0000${slots.length - 1}\u0000`;
+  };
+  let s = escHtml(String(text || ""));
+  // 行内代码先藏起来，免得里面的星号/下划线被当成强调。
+  s = s.replace(/`([^`\n]+)`/g, (_, code) => keep(`<code>${code}</code>`));
+  // 图片：![alt](url "title")
+  s = s.replace(/!\[([^\]]*)\]\(([^)\s]+)(?:\s+"[^"]*")?\)/g, (_, alt, url) => {
+    const href = resolveMdUrl(url, baseUrl, true);
+    if (!href) return keep(escHtml(alt));
+    return keep(`<img src="${escHtml(href)}" alt="${escHtml(alt)}" loading="lazy" decoding="async" referrerpolicy="no-referrer">`);
+  });
+  // 链接：[text](url)。链接文字里允许粗体/斜体，但不允许再嵌一层链接。
+  // 相对链接按 GitHub 网页地址解析（raw 目录只用于图片，点相对文档链接不该看到源码原文）。
+  s = s.replace(/\[([^\]]+)\]\(([^)\s]+)(?:\s+"[^"]*")?\)/g, (_, label, url) => {
+    const href = resolveMdUrl(url, linkBaseUrl || baseUrl, false);
+    const inner = label.replace(/\*\*([^*]+)\*\*/g, "<strong>$1</strong>").replace(/~~([^~]+)~~/g, "<del>$1</del>");
+    if (!href) return keep(inner);
+    return keep(`<a href="${escHtml(href)}" target="_blank" rel="noopener noreferrer">${inner}</a>`);
+  });
+  // 裸链接 <https://...>
+  s = s.replace(/&lt;(https?:\/\/[^\s&]+)&gt;/g, (_, url) => keep(`<a href="${escHtml(url)}" target="_blank" rel="noopener noreferrer">${escHtml(url)}</a>`));
+  // 强调 / 删除线
+  s = s.replace(/\*\*([^*\n]+)\*\*/g, "<strong>$1</strong>");
+  s = s.replace(/__([^_\n]+)__/g, "<strong>$1</strong>");
+  s = s.replace(/~~([^~\n]+)~~/g, "<del>$1</del>");
+  s = s.replace(/(^|[^*])\*([^*\n]+)\*/g, "$1<em>$2</em>");
+  s = s.replace(/(^|[^\w])_([^_\n]+)_/g, "$1<em>$2</em>");
+  s = s.replace(/\u0000(\d+)\u0000/g, (_, i) => slots[Number(i)] || "");
+  return s;
+}
+
+/** 极简安全的 Markdown 渲染器：标题、段落、围栏代码、引用、列表、分割线与行内语法。 */
+function renderMarkdown(md, baseUrl, linkBaseUrl) {
+  const art = node("article", "md");
+  const lines = String(md || "").replace(/\r\n?/g, "\n").split("\n");
+  const out = [];
+  let i = 0;
+  // README 里常见的「独占一行的 HTML 标签」（居中 div、徽章 a/img、p 等）：
+  // 本站不执行也不内嵌原始 HTML，这些标签行直接跳过，避免把标签源码当正文显示。
+  const isHtmlTagLine = (line) => /^\s*<\/?[a-zA-Z][\w-]*(\s[^>]*)?\/?>\s*$/.test(line);
+  while (i < lines.length) {
+    const line = lines[i];
+    // 单行 `<h2>标题</h2>` 这种简单 HTML 标题按标题文字渲染，其余独占一行的 HTML 标签直接跳过。
+    const htmlHeading = /^\s*<h([1-6])(?:\s[^>]*)?>(.*?)<\/h\1>\s*$/.exec(line);
+    if (htmlHeading) {
+      const level = Number(htmlHeading[1]);
+      out.push(`<h${level}>${mdInline(htmlHeading[2], baseUrl, linkBaseUrl)}</h${level}>`);
+      i += 1;
+      continue;
+    }
+    if (isHtmlTagLine(line)) {
+      i += 1;
+      continue;
+    }
+    if (/^\s*```/.test(line)) {
+      const lang = line.replace(/^\s*```\s*/, "").trim();
+      const buf = [];
+      i += 1;
+      while (i < lines.length && !/^\s*```/.test(lines[i])) {
+        buf.push(lines[i]);
+        i += 1;
+      }
+      i += 1; // 吃掉结束围栏（没有结束围栏也照常收尾）
+      out.push(`<pre class="md__pre"${lang ? ` data-lang="${escHtml(lang)}"` : ""}><code>${escHtml(buf.join("\n"))}</code></pre>`);
+      continue;
+    }
+    if (!line.trim()) {
+      i += 1;
+      continue;
+    }
+    const h = /^(#{1,6})\s+(.*)$/.exec(line);
+    if (h) {
+      const level = Math.min(6, h[1].length);
+      out.push(`<h${level}>${mdInline(h[2].replace(/\s+#+\s*$/, ""), baseUrl, linkBaseUrl)}</h${level}>`);
+      i += 1;
+      continue;
+    }
+    if (/^\s*([-*_])(\s*\1){2,}\s*$/.test(line)) {
+      out.push("<hr>");
+      i += 1;
+      continue;
+    }
+    if (/^\s*>/.test(line)) {
+      const buf = [];
+      while (i < lines.length && /^\s*>/.test(lines[i])) {
+        buf.push(lines[i].replace(/^\s*>\s?/, ""));
+        i += 1;
+      }
+      out.push(`<blockquote>${buf.map((b) => mdInline(b, baseUrl, linkBaseUrl)).join("<br>")}</blockquote>`);
+      continue;
+    }
+    if (/^\s*([-*+]|\d+[.)])\s+/.test(line)) {
+      const ordered = /^\s*\d+[.)]\s+/.test(line);
+      const items = [];
+      while (i < lines.length && /^\s*([-*+]|\d+[.)])\s+/.test(lines[i])) {
+        items.push(lines[i].replace(/^\s*([-*+]|\d+[.)])\s+/, ""));
+        i += 1;
+      }
+      const tag = ordered ? "ol" : "ul";
+      out.push(`<${tag}>${items.map((it) => `<li>${mdInline(it, baseUrl, linkBaseUrl)}</li>`).join("")}</${tag}>`);
+      continue;
+    }
+    // 普通段落：连续非空行合成一段，单换行保留为 <br>（中文 README 常靠换行断句）。
+    const buf = [];
+    while (
+      i < lines.length &&
+      lines[i].trim() &&
+      !isHtmlTagLine(lines[i]) &&
+      !/^\s*```/.test(lines[i]) &&
+      !/^(#{1,6})\s+/.test(lines[i]) &&
+      !/^\s*>/.test(lines[i]) &&
+      !/^\s*([-*+]|\d+[.)])\s+/.test(lines[i]) &&
+      !/^\s*([-*_])(\s*\1){2,}\s*$/.test(lines[i])
+    ) {
+      buf.push(lines[i]);
+      i += 1;
+    }
+    out.push(`<p>${buf.map((b) => mdInline(b, baseUrl, linkBaseUrl)).join("<br>")}</p>`);
+  }
+  art.innerHTML = out.join("");
+  // 外链统一新窗口打开（innerHTML 里的 a 已带 target，这里只兜底补齐 rel）。
+  for (const a of art.querySelectorAll("a[href]")) {
+    a.target = "_blank";
+    a.rel = "noopener noreferrer";
+  }
+  return art;
+}
+
+/** 把仓库地址拆成 owner/repo：只认 normalizeRepoUrl 归一后的 GitHub 地址。 */
+function detailRepoOwnerRepo(m) {
+  const norm = normalizeRepoUrl(m && m.repoUrl);
+  if (!norm) return "";
+  try {
+    return new URL(norm).pathname.replace(/^\/+|\/+$/g, "").replace(/\.git$/i, "");
+  } catch {
+    return "";
+  }
+}
+
+async function fetchReadmeOne(url, timeoutMs) {
+  const ctrl = new AbortController();
+  const timer = setTimeout(() => ctrl.abort(), timeoutMs);
+  try {
+    const res = await fetch(url, { signal: ctrl.signal, cache: "no-store" });
+    if (!res.ok) throw new Error("readme http " + res.status);
+    const text = await res.text();
+    if (!text.trim() || /^404:\s*Not Found/i.test(text.trim())) throw new Error("readme empty");
+    return text.length > 200000 ? text.slice(0, 200000) : text;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+/**
+ * 读模块的 README：索引里给了 readmeUrl 就用它；否则按 APP 端同一口径，
+ * 从公开 GitHub 仓库根目录试 main / master 两个分支。每条地址同时试直连与当前最快的国内镜像，
+ * 谁先回来用谁（raw.githubusercontent.com 在国内直连经常不通）。
+ * 失败不报错：详情页改用索引里的简介兜底，并提示可以去「共建」补充。
+ */
+async function fetchModuleReadme(m) {
+  const tasks = [];
+  const add = (url, baseUrl, pageBase) => {
+    tasks.push(fetchReadmeOne(url, 8000).then((text) => ({ text, baseUrl, pageBase })));
+    const proxy = mirrorPrefix();
+    if (proxy) {
+      tasks.push(fetchReadmeOne(proxy + url, 8000).then((text) => ({ text, baseUrl, pageBase })));
+    }
+  };
+  const explicit = safeUrl(m.readmeUrl);
+  if (explicit) {
+    const dir = explicit.replace(/[^/]*$/, "");
+    add(explicit, dir, dir);
+  } else {
+    const ownerRepo = detailRepoOwnerRepo(m);
+    if (!ownerRepo) throw new Error("no repo");
+    for (const branch of ["main", "master"]) {
+      const base = `https://raw.githubusercontent.com/${ownerRepo}/${branch}/`;
+      const url = `${base}README.md`;
+      // 明文仓库地址也一并记下：相对图片走 raw，相对文档链接走 GitHub 网页。
+      add(url, base, `https://github.com/${ownerRepo}/blob/${branch}/`);
+    }
+  }
+  if (!tasks.length) throw new Error("no readme source");
+  const hit = await Promise.any(tasks);
+  return hit;
+}
+
+function detailCard(title, wide) {
+  const card = node("section", `dcard${wide ? " dcard--wide" : ""}`);
+  if (title) card.append(node("h2", "dcard__t", title));
+  const body = node("div", "dcard__body");
+  card.append(body);
+  return { card, body };
+}
+
+function detailFact(key, value) {
+  const row = node("div", "dfact");
+  row.append(node("span", "dfact__k", key));
+  const v = node("span", "dfact__v");
+  if (value instanceof Node) v.append(value);
+  else v.textContent = value == null || value === "" ? "未填写" : String(value);
+  row.append(v);
+  return row;
+}
+
+function detailExtLink(href, text) {
+  const a = node("a", "detail-link", text || href);
+  a.href = href;
+  a.target = "_blank";
+  a.rel = "noopener noreferrer";
+  return a;
+}
+
+function paintDetailCommentCount(id) {
+  const el = document.getElementById("detail-tab-n-comments");
+  if (!el) return;
+  const c = state.commentCache && state.commentCache[id] ? state.commentCache[id] : null;
+  const n = c && c.total !== null && c.total !== undefined ? c.total : engageOf({ id }).commentCount;
+  el.textContent = n > 0 ? String(n) : "";
+  el.hidden = !(n > 0);
+}
+
+/** 自述 tab：README（Markdown）优先；没仓库 / 没抓到 / 还在抓时分别给准确说明与简介兜底。 */
+function paintReadmeTab(panel, m) {
+  const repoLink = normalizeRepoUrl(m.repoUrl);
+  const hasRepo = Boolean(repoLink || safeUrl(m.readmeUrl));
+  const feedSrc = coolapkFeedUrlOf(m.source);
+  const entry = detailView.readme[m.id];
+
+  if (!hasRepo) {
+    // 没填 GitHub 仓库：只填了酷安帖子链接的，按 APP 端口径展示酷安原帖内容；两者都没有才退回简介。
+    if (feedSrc) {
+      paintCoolapkFeedTab(panel, m, feedSrc);
+      return;
+    }
+    paintSummaryCard(panel, m, "这个模块还没有登记公开源码仓库，也没有填写酷安帖子链接，下面先展示收录时填写的简介。");
+    return;
+  }
+  if (!entry || entry.status === "loading") {
+    panel.append(node("div", "detail-loading", "正在从 GitHub 仓库读取 README…"));
+    if (!entry) {
+      detailView.readme[m.id] = { status: "loading" };
+      fetchModuleReadme(m)
+        .then((hit) => {
+          detailView.readme[m.id] = { status: "ok", ...hit };
+        })
+        .catch(() => {
+          detailView.readme[m.id] = { status: "empty" };
+        })
+        .finally(() => {
+          const now = parseHash();
+          if (now.name === "module" && now.params.get("id") === m.id && now.tab === "readme") {
+            const p = $("#detail-panel");
+            if (p) paintDetailTab(m, "readme", p);
+          }
+        });
+    }
+    return;
+  }
+  if (entry.status === "empty") {
+    // README 读不到但索引里登记了酷安原帖：改展示原帖内容，别只剩一句简介。
+    if (feedSrc) {
+      paintCoolapkFeedTab(panel, m, feedSrc);
+      return;
+    }
+    paintSummaryCard(
+      panel,
+      m,
+      "未能从源码仓库读取到 README，先展示收录时填写的简介。若你知道正确的仓库或文档位置，可以在「共建」里补充。"
+    );
+    return;
+  }
+  // 成功读到 README
+  const head = node("div", "detail-readme-hd");
+  head.append(node("span", "detail-readme-src", "来自 GitHub 仓库 README"));
+  if (repoLink) head.append(detailExtLink(repoLink, repoLink.replace(/^https:\/\//, "")));
+  panel.append(head);
+  panel.append(renderMarkdown(entry.text, entry.baseUrl, entry.pageBase));
+}
+
+/** 信息 tab：把 APP 端信息页的字段按网页卡片重排，宽屏两列。 */
+function paintInfoTab(panel, m) {
+  const cards = node("div", "detail-cards");
+
+  // 1. 基本资料
+  {
+    const { card, body } = detailCard("基本资料");
+    body.append(detailFact("模块名称", (m.name || "").trim() || "未命名"));
+    body.append(detailFact("模块 ID", node("code", "detail-code", m.id)));
+    const desc = (m.description || "").trim() || "尚未填写简介";
+    body.append(detailFact("简介", desc));
+    const comp = completenessOf(m);
+    const compRow = node("div", "dfact");
+    compRow.append(node("span", "dfact__k", "资料完整度"));
+    const cv = node("span", "dfact__v detail-comp");
+    cv.append(node("b", null, `${comp.filled} / ${comp.total}`));
+    const missing = comp.items.filter((it) => !it.ok);
+    if (missing.length) {
+      const chips = node("span", "detail-miss");
+      for (const it of missing) chips.append(node("span", "detail-miss__chip", `${it.label} 待完善`));
+      cv.append(chips);
+    } else {
+      cv.append(node("span", "detail-ok", "资料完整"));
+    }
+    compRow.append(cv);
+    body.append(compRow);
+    cards.append(card);
+  }
+
+  // 2. 作者与上传者
+  {
+    const { card, body } = detailCard("作者与上传者");
+    const who = whoRow(m);
+    if (who) body.append(who);
+    else body.append(node("p", "detail-note", "作者与上传者都还没有登记署名。"));
+    if (!String(m.author || "").trim()) {
+      body.append(node("p", "detail-note", "模块作者尚未填写；知道的用户可以在「共建」里补充。"));
+    }
+    body.append(
+      node(
+        "p",
+        "detail-note",
+        "作者主页由上传者或社区填写，本站未逐一核实；上传者来自酷安身份核实，点击昵称可打开其酷安主页。"
+      )
+    );
+    cards.append(card);
+  }
+
+  // 3. 出处与仓库
+  {
+    const { card, body } = detailCard("出处与源码");
+    const engagedLikes = engageOf(m).likeCount;
+    const src = safeUrl(m.source);
+    body.append(detailFact("酷安原帖", src ? detailExtLink(src, src) : "未填写"));
+    const repo = normalizeRepoUrl(m.repoUrl);
+    if (repo) body.append(detailFact("源码仓库", detailExtLink(repo, repo.replace(/^https:\/\//, ""))));
+    else body.append(detailFact("源码仓库", m.repoUrl ? m.repoUrl : "未提供公开源码"));
+    if (m.repoLicense) body.append(detailFact("开源许可证", m.repoLicense));
+    if (Number(m.stars) > 0) body.append(detailFact("GitHub 星标", String(Math.floor(Number(m.stars)))));
+    if (engagedLikes > 0) body.append(detailFact("站内点赞", String(engagedLikes)));
+    if (Number(m.comments) > 0) body.append(detailFact("站内评论", String(Math.floor(Number(m.comments)))));
+    if (m.submittedAt) body.append(detailFact("收录时间", fmtDate(Number(m.submittedAt))));
+    const upd = safeUrl(m.updateJson);
+    if (upd) body.append(detailFact("更新检查地址", detailExtLink(upd, upd)));
+    if (m.repoUrl) body.append(repoEvidence(m));
+    cards.append(card);
+  }
+
+  // 4. 自动检查
+  {
+    const ac = autoCheckBlock(m);
+    if (ac) {
+      const { card, body } = detailCard("自动检查");
+      body.append(ac);
+      cards.append(card);
+    }
+  }
+
+  // 5. 资料共建入口
+  {
+    const { card, body } = detailCard("模块资料共建");
+    const comp = completenessOf(m);
+    body.append(
+      node(
+        "p",
+        "detail-desc",
+        `当前资料完整度 ${comp.filled} / ${comp.total}。如果你知道缺失或填错的信息，可以参与补充与纠错。`
+      )
+    );
+    const rules = node("ul", "edit-rules detail-rules");
+    for (const text of [
+      "补充空缺、修正占位内容 → 提交后直接生效（上传者本人的修改也直接生效）。",
+      "改动已有内容 → 进入社区评议：其他已核实（Lv2+）用户投票，认可 ≥3 且领先 ≥3 自动生效，满 7 天按多数票结算。",
+      "每次修改都公开记录修改人、时间与理由，可追溯、可撤销。",
+    ]) {
+      rules.append(node("li", null, text));
+    }
+    body.append(rules);
+    const row = node("div", "detail-actions");
+    const go = node("a", "btn btn--go btn--sm", "完善资料 · 修订记录与投票");
+    go.href = moduleDetailHash(m.id, "coedit");
+    row.append(go);
+    body.append(row);
+    cards.append(card);
+  }
+
+  panel.append(cards);
+}
+
+/** 版本 tab：按 versionCode 降序（同号按时间降序）列出每版，附下载与校验信息。 */
+function paintVersionsTab(panel, m) {
+  const list = Array.isArray(m.versions) ? [...m.versions] : [];
+  if (!list.length) {
+    panel.append(node("div", "detail-note", "这个模块还没有收录任何版本。"));
+    return;
+  }
+  list.sort((a, b) => {
+    const d = Number(b && b.versionCode) - Number(a && a.versionCode);
+    if (Number.isFinite(d) && d) return d;
+    return Number(b && (b.publishedAt || b.time) || 0) - Number(a && (a.publishedAt || a.time) || 0);
+  });
+  const wrap = node("div", "detail-vers");
+  for (let i = 0; i < list.length; i += 1) {
+    const v = list[i] || {};
+    const isLatest = i === 0;
+    const card = node("article", "ver");
+    const hd = node("div", "ver__hd");
+    hd.append(node("h3", "ver__nm", `v${String(v.version || "?").replace(/^v/i, "")}`));
+    if (isLatest) hd.append(node("span", "chip chip--ok", "最新版"));
+    if (v.prerelease === true) hd.append(node("span", "chip chip--pre", "预发布"));
+    card.append(hd);
+    const metas = [];
+    if (v.versionCode !== undefined && v.versionCode !== null && v.versionCode !== "") metas.push(`versionCode ${v.versionCode}`);
+    const stamp = Number(v.publishedAt || v.time);
+    if (Number.isFinite(stamp) && stamp > 0) metas.push(`发布于 ${fmtDate(stamp)}`);
+    const size = Number(v.size);
+    if (v.size !== "" && Number.isFinite(size) && size > 0) metas.push(fmtBytes(size));
+    if (v.repoTag) metas.push(`Release ${v.repoTag}`);
+    if (metas.length) card.append(node("div", "ver__meta", metas.join(" · ")));
+    const hex = String(v.sha256 || "").replace(/^sha256:/i, "");
+    if (SHA256_HEX_RE.test(hex)) {
+      const row = node("div", "ver__sha");
+      row.append(node("span", "ver__sha-k", "sha256"));
+      row.append(node("code", null, hex));
+      card.append(row);
+    }
+    const link = safeUrl(v.zipUrl);
+    if (link) {
+      const row = node("div", "ver__act");
+      const dl = node("a", "mod__dl", "下载 ZIP");
+      dl.href = mirrorDownloadUrl(link);
+      dl.target = "_blank";
+      dl.rel = "noopener noreferrer";
+      row.append(dl);
+      if (state.mirror) row.append(node("span", "ver__mirror", "国内镜像加速"));
+      card.append(row);
+    }
+    wrap.append(card);
+  }
+  panel.append(wrap);
+}
+
+/** 评论 tab：直接复用列表卡里的评论面板（同一套接口、缓存与登录态）。 */
+function paintCommentsTab(panel, m) {
+  const cmt = commentPanel(m);
+  cmt.classList.add("cmt--detail");
+  panel.append(cmt);
+  paintDetailCommentCount(m.id);
+}
+
+/** 共建 tab：复用现有的「完善资料」表单与修订记录 / 投票界面，挂进详情页内。 */
+function paintCoeditTab(panel, m) {
+  const mount = node("div", "edit-mount");
+  mount.id = "detail-edit-mount";
+  panel.append(mount);
+  openEditView(m.id);
+}
+
+function paintDetailTab(m, tab, panel) {
+  panel.textContent = "";
+  if (tab === "readme") paintReadmeTab(panel, m);
+  else if (tab === "info") paintInfoTab(panel, m);
+  else if (tab === "versions") paintVersionsTab(panel, m);
+  else if (tab === "comments") paintCommentsTab(panel, m);
+  else if (tab === "coedit") paintCoeditTab(panel, m);
+}
+
+function paintModuleDetailShell(m, tab) {
+  const root = $("#module-detail");
+  if (!root) return;
+  root.textContent = "";
+  detailView.id = m.id;
+  detailView.tab = tab;
+
+  const back = node("a", "detail__back", "← 返回模块商店");
+  back.href = "#/index";
+  root.append(back);
+
+  // 头部概览
+  const head = node("header", "detail-head");
+  const titleRow = node("div", "detail-head__row");
+  const h1 = node("h1", "detail-head__nm", m.name || m.id);
+  h1.id = "h-module";
+  titleRow.append(h1);
+  const chips = node("div", "detail-head__chips");
+  const idChip = node("span", "mod__id", m.id);
+  chips.append(idChip);
+  if (m.verified) chips.append(node("span", "chip chip--ok", "已核实"));
+  const rc = repoChip(m);
+  if (rc) chips.append(rc);
+  const ac = autoCheckChip(m);
+  if (ac) chips.append(ac);
+  if (m.latest && m.latest.prerelease === true) chips.append(node("span", "chip chip--pre", "预发布"));
+  titleRow.append(chips);
+  head.append(titleRow);
+
+  const descText = (m.description || "").trim();
+  if (descText) head.append(node("p", "detail-head__ds", descText));
+
+  const actions = node("div", "detail-head__act");
+  // 点赞只在详情页出现（列表卡片不再放点赞 / 评论）：按钮文案随点赞态与数量一起变。
+  const likeBtn = node("button", "detail-like");
+  likeBtn.type = "button";
+  const likeIco = icon("heart");
+  const likeTxt = node("span", "detail-like__n");
+  likeBtn.append(likeIco, likeTxt);
+  const paintLike = () => {
+    const e = engageOf(m);
+    const on = e.liked;
+    likeBtn.classList.toggle("is-on", on);
+    likeBtn.setAttribute("aria-pressed", on ? "true" : "false");
+    likeBtn.disabled = e.pending;
+    likeTxt.textContent = e.likeCount > 0 ? `${on ? "已赞" : "点赞"} · ${e.likeCount}` : on ? "已赞" : "点赞";
+    likeBtn.setAttribute(
+      "aria-label",
+      e.likeCount > 0 ? `${on ? "取消点赞" : "点赞"}，当前 ${e.likeCount} 个赞` : on ? "取消点赞" : "点赞"
+    );
+  };
+  likeBtn.addEventListener("click", () => toggleLike(m, paintLike));
+  engagePainters.set(m.id, paintLike);
+  paintLike();
+  actions.append(likeBtn);
+  const latestLink = m.latest && safeUrl(m.latest.zipUrl);
+  if (latestLink) {
+    const dl = node("a", "mod__dl", "下载最新 ZIP");
+    dl.href = mirrorDownloadUrl(latestLink);
+    dl.target = "_blank";
+    dl.rel = "noopener noreferrer";
+    actions.append(dl);
+  }
+  const coedit = node("a", "btn btn--ghost btn--sm", "完善资料 / 共建");
+  coedit.href = moduleDetailHash(m.id, "coedit");
+  actions.append(coedit);
+  head.append(actions);
+  root.append(head);
+  // 进详情页时按模块问一次真实点赞数（列表不再做批量回填）。
+  backfillLikes([m]);
+
+  // tab 条：四枚主 tab + 共建；箭头键按 APG 约定切换。
+  const tabs = node("div", "dtabs");
+  tabs.setAttribute("role", "tablist");
+  tabs.setAttribute("aria-label", "模块详情分段");
+  const tabBtns = [];
+  for (const key of DETAIL_TABS) {
+    const b = node("button", "dtabs__btn");
+    b.type = "button";
+    b.setAttribute("role", "tab");
+    b.dataset.tab = key;
+    const on = key === tab;
+    b.setAttribute("aria-selected", on ? "true" : "false");
+    b.tabIndex = on ? 0 : -1;
+    b.classList.toggle("is-on", on);
+    b.append(node("span", null, DETAIL_TAB_LABELS[key]));
+    if (key === "versions") {
+      const n = Array.isArray(m.versions) ? m.versions.length : 0;
+      if (n > 0) {
+        const c = node("span", "dtabs__n", String(n));
+        b.append(c);
+      }
+    }
+    if (key === "comments") {
+      const c = node("span", "dtabs__n");
+      c.id = "detail-tab-n-comments";
+      const cache = state.commentCache && state.commentCache[m.id];
+      const n = cache && cache.total !== null && cache.total !== undefined ? cache.total : engageOf(m).commentCount;
+      c.textContent = n > 0 ? String(n) : "";
+      c.hidden = !(n > 0);
+      b.append(c);
+    }
+    b.addEventListener("click", () => {
+      if (parseHash().tab === key) return;
+      location.hash = moduleDetailHash(m.id, key).slice(1);
+    });
+    b.addEventListener("keydown", (e) => {
+      const idx = DETAIL_TABS.indexOf(key);
+      let next = null;
+      if (e.key === "ArrowRight") next = DETAIL_TABS[(idx + 1) % DETAIL_TABS.length];
+      else if (e.key === "ArrowLeft") next = DETAIL_TABS[(idx - 1 + DETAIL_TABS.length) % DETAIL_TABS.length];
+      else if (e.key === "Home") next = DETAIL_TABS[0];
+      else if (e.key === "End") next = DETAIL_TABS[DETAIL_TABS.length - 1];
+      if (!next) return;
+      e.preventDefault();
+      const target = tabBtns.find((x) => x.dataset.tab === next);
+      if (target) target.focus();
+      if (next !== parseHash().tab) location.hash = moduleDetailHash(m.id, next).slice(1);
+    });
+    tabBtns.push(b);
+    tabs.append(b);
+  }
+  root.append(tabs);
+
+  const panel = node("div", "detail-panel");
+  panel.id = "detail-panel";
+  panel.setAttribute("role", "tabpanel");
+  panel.setAttribute("aria-label", `${m.name || m.id} · ${DETAIL_TAB_LABELS[tab]}`);
+  root.append(panel);
+  paintDetailTab(m, tab, panel);
+}
+
+function openModuleDetail(params) {
+  const root = $("#module-detail");
+  if (!root) return;
+  const id = String(params.get("id") || "").trim();
+  const asked = params.get("tab");
+  const tab = DETAIL_TABS.includes(asked) ? asked : "readme";
+
+  if (!id) {
+    root.textContent = "";
+    const card = node("div", "edit-card");
+    card.append(node("div", "edit-card__ttl", "缺少模块 ID"));
+    const p = node("p", "edit-empty", "请从模块商店点开某个模块；或检查地址里的 id 参数是否完整。 ");
+    const a = node("a", "btn btn--go btn--sm", "返回模块商店");
+    a.href = "#/index";
+    p.append(a);
+    card.append(p);
+    root.append(card);
+    return;
+  }
+
+  if (!state.index && !state.indexError) {
+    root.textContent = "";
+    root.append(node("div", "edit-card detail-loading", "正在读取模块商店…"));
+    loadIndex().then(() => {
+      const now = parseHash();
+      if (now.name === "module" && now.params.get("id") === id) openModuleDetail(now.params);
+    });
+    return;
+  }
+  const m = indexModuleFor(id);
+  if (!m) {
+    // 本地缓存的索引可能比线上旧一拍（刚收录的模块还不在里面）：第一次没找到时先绕过缓存重拉一次，
+    // 拉回来仍没有才下「不存在」的结论 —— 否则新模块的详情页会被旧缓存误判成已下架。
+    if (detailView.missId !== id) {
+      detailView.missId = id;
+      root.textContent = "";
+      root.append(node("div", "edit-card detail-loading", "正在重新读取模块商店…"));
+      loadIndex().then(() => {
+        const now = parseHash();
+        if (now.name === "module" && now.params.get("id") === id) openModuleDetail(now.params);
+      });
+      return;
+    }
+    root.textContent = "";
+    const card = node("div", "edit-card");
+    card.append(node("div", "edit-card__ttl", state.indexError ? "暂时读不到模块商店" : "模块商店里没有找到这个模块"));
+    const p = node(
+      "p",
+      "edit-empty",
+      state.indexError
+        ? `${state.indexError} 点下面的按钮再试一次，或者稍后再来。 `
+        : `id = ${id} 不在当前模块商店中，可能尚未收录、拼写有误或已被下架。 `
+    );
+    const a = node("a", "btn btn--go btn--sm", "返回模块商店");
+    a.href = "#/index";
+    p.append(a);
+    card.append(p);
+    root.append(card);
+    return;
+  }
+  detailView.missId = "";
+  paintModuleDetailShell(m, tab);
+}
+
+/* ------------------------------------------------------ 模块资料共建（完善资料） */
+
+/**
+ * 可编辑的七个字段（顺序即表单顺序）。
+ * 「补空直接生效、改旧要审核」的分级判据在 Worker（edits.ts）里，不在这里重写一遍：
+ * 页面只负责把当前值与修改理由送上去，并把后端回的 status 如实展示。
+ */
+const EDIT_FIELDS = [
+  { key: "description", label: "模块描述", multiline: true, max: 500, placeholder: "用一两句话说明模块的用途、主要功能或适用场景" },
+  { key: "author", label: "模块作者", max: 80, placeholder: "原作者的署名或酷安昵称" },
+  { key: "authorCoolapkUrl", label: "作者酷安主页", max: 200, placeholder: "https://www.coolapk.com/u/123456" },
+  { key: "authorGithubUrl", label: "作者 GitHub 主页", max: 200, placeholder: "https://github.com/username" },
+  { key: "name", label: "模块名称", max: 80, placeholder: "模块在模块商店里的显示名称" },
+  { key: "source", label: "酷安帖子链接", max: 300, placeholder: "https://www.coolapk.com/feed/65432100" },
+  { key: "repoUrl", label: "源码仓库（GitHub）", max: 300, placeholder: "https://github.com/owner/repo" },
+];
+const EDIT_FIELD_LABELS = Object.fromEntries(EDIT_FIELDS.map((f) => [f.key, f.label]));
+const EDIT_STATUS_LABELS = { applied: "已生效", pending: "待审核", rejected: "已拒绝", reverted: "已撤销" };
+
+/** 身份核实成功后要回到哪里：从「完善资料」页点去验证的，验证完回到那一枚模块的编辑页。 */
+function identityReturnHash() {
+  try {
+    const [, search] = location.hash.replace(/^#\/?/, "").split("?");
+    const params = new URLSearchParams(search || "");
+    if (params.get("next") === "edit") {
+      const id = String(params.get("id") || "").trim();
+      if (id) return `#/edit?id=${encodeURIComponent(id)}`;
+    }
+    // 从详情页「共建」tab 点去核实身份的：核实完回到原模块的共建页。
+    if (params.get("next") === "module") {
+      const id = String(params.get("id") || "").trim();
+      if (id) return moduleDetailHash(id, "coedit");
+    }
+  } catch {
+    /* 地址解析失败就回默认上传页 */
+  }
+  return "";
+}
+
+const editView = { id: "", data: null, error: "", msg: "", tone: "", busy: false, seq: 0 };
+
+/** 共建表单有两个挂载点：独立的 #/edit 页，以及模块详情页的「共建」tab（#/module?tab=coedit&id=）。 */
+function detailEditActive() {
+  const now = parseHash();
+  return now.name === "module" && now.tab === "coedit";
+}
+function editMountRoot() {
+  return detailEditActive() ? $("#detail-edit-mount") : $("#edit-body");
+}
+function editIdentityHref(id) {
+  const next = detailEditActive() ? "module" : "edit";
+  return `#/identity?next=${next}&id=${encodeURIComponent(id)}`;
+}
+
+function editToken() {
+  return state.auth === "in" && state.session && state.session.token ? state.session.token : "";
+}
+
+function formatEditTime(ms) {
+  const n = Number(ms);
+  if (!Number.isFinite(n) || n <= 0) return "";
+  const d = new Date(n);
+  const p = (x) => String(x).padStart(2, "0");
+  return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}`;
+}
+
+/** 当前给表单用的七个字段值：优先取 /edits 回的生效值，接口不可用时退回模块商店里的值。 */
+function editCurrentValues(m) {
+  const base = {
+    name: (m && m.name) || "",
+    author: (m && m.author) || "",
+    authorCoolapkUrl: (m && m.authorCoolapkUrl) || "",
+    authorGithubUrl: (m && m.authorGithubUrl) || "",
+    description: (m && m.description) || "",
+    source: (m && m.source) || "",
+    repoUrl: (m && m.repoUrl) || "",
+  };
+  if (editView.data && editView.data.current && typeof editView.data.current === "object") {
+    return { ...base, ...editView.data.current };
+  }
+  return base;
+}
+
+function openEditView(rawId) {
+  const root = editMountRoot();
+  if (!root) return;
+  const id = String(rawId || "").trim();
+  if (!id) {
+    editView.id = "";
+    editView.data = null;
+    root.textContent = "";
+    const card = node("div", "edit-card");
+    card.append(node("div", "edit-card__ttl", "缺少模块 ID"));
+    const p = node("p", "edit-empty", "请从模块商店点开某个模块，在详情页的「共建」里完善资料。 ");
+    const a = node("a", "mod__who-a", "去模块商店");
+    a.href = "#/index";
+    p.append(a);
+    card.append(p);
+    root.append(card);
+    return;
+  }
+  const idChanged = editView.id !== id;
+  if (idChanged) {
+    editView.id = id;
+    editView.data = null;
+    editView.error = "";
+    editView.msg = "";
+    editView.tone = "";
+  }
+  if (!state.index && !state.indexError) {
+    root.textContent = "";
+    root.append(node("div", "edit-card", "正在读取模块商店…"));
+    loadIndex().then(() => {
+      const now = parseHash();
+      if (now.name === "edit" && now.params.get("id") === id) openEditView(id);
+      if (now.name === "module" && now.tab === "coedit" && now.params.get("id") === id) openEditView(id);
+    });
+    return;
+  }
+  if (idChanged || !editView.data) loadEditRecord(id);
+  paintEditView();
+}
+
+async function loadEditRecord(id) {
+  const seq = ++editView.seq;
+  const res = await fetchModuleEdits(id, editToken());
+  if (seq !== editView.seq || editView.id !== id) return;
+  if (res.ok) {
+    editView.data = res.data;
+    editView.error = "";
+  } else {
+    editView.error = res.message || "资料记录读取失败，请稍后重试。";
+  }
+  const now = parseHash();
+  if (now.name === "edit" || (now.name === "module" && now.tab === "coedit")) paintEditView();
+}
+
+/** 去掉首尾空白、统一换行后再比，避免「只多了个空格/换行」被当成一次修改。 */
+function normalizeEditCompare(v) {
+  return String(v == null ? "" : v).replace(/\r\n?/g, "\n").trim();
+}
+
+function paintEditView() {
+  const root = editMountRoot();
+  const id = editView.id;
+  if (!root || !id) return;
+  root.textContent = "";
+  const m = indexModuleFor(id);
+  if (!m) {
+    const card = node("div", "edit-card");
+    card.append(node("div", "edit-card__ttl", "模块商店里没有找到这个模块"));
+    const p = node("p", "edit-empty", `id = ${id} 不在当前模块商店中，可能尚未收录或已下架。 `);
+    const a = node("a", "mod__who-a", "返回模块商店");
+    a.href = "#/index";
+    p.append(a);
+    card.append(p);
+    root.append(card);
+    return;
+  }
+
+  const token = editToken();
+  const head = node("div", "edit-card");
+  const hd = node("div", "edit-card__hd");
+  hd.append(node("div", "edit-card__ttl", `为「${m.name || m.id}」完善资料`));
+  hd.append(node("code", "edit-card__id", `id: ${m.id}`));
+  head.append(hd);
+  const rules = node("ul", "edit-rules");
+  for (const text of [
+    "需要先核实酷安身份；每次修改都会公开记下修改人、时间和理由，可追溯、可撤销。",
+    "补充空缺（或索引自动补的占位）且格式正确 → 直接生效；改动已有内容 → 进入社区评议，由其他已核实用户投票。",
+    "评议规则：认可票 ≥3 且比反对票多 ≥3 → 自动生效；反对票 ≥3 且比认可票多 ≥3 → 自动拒绝；满 7 天按多数票结算（无人投票则自动拒绝）。上传者本人仍可直接采纳 / 拒绝 / 撤销。",
+    "源码仓库会拿最新模块包的 sha256 去 GitHub 核对，核对不上不会生效；请勿填写不属于该模块的仓库。",
+  ]) {
+    rules.append(node("li", null, text));
+  }
+  head.append(rules);
+  root.append(head);
+
+  if (!token) {
+    const auth = node("div", "edit-card");
+    auth.append(node("div", "edit-card__ttl", "先核实酷安身份"));
+    const p = node("p", "edit-empty", "任何有酷安账号（Lv2 及以上）的人都可以参与完善资料。核实身份后回到这里即可编辑。");
+    const a = node("a", "btn btn--go btn--sm", "去核实身份 →");
+    a.href = editIdentityHref(id);
+    p.append(" ");
+    p.append(a);
+    auth.append(p);
+    root.append(auth);
+    // 未登录也能看修订记录（只读）。
+    if (editView.data) root.append(buildEditHistoryCard(m));
+    return;
+  }
+
+  if (!editView.data && !editView.error) {
+    root.append(node("div", "edit-card", "正在读取资料记录…"));
+    return;
+  }
+  if (!editView.data && editView.error) {
+    const warn = node("div", "edit-msg is-bad", `${editView.error} 已按模块商店里的当前值展示表单，提交时仍会由服务端复核。`);
+    head.append(warn);
+  }
+
+  const current = editCurrentValues(m);
+  const canReview = Boolean(editView.data && editView.data.can_review);
+  const form = node("div", "edit-card");
+  form.append(node("div", "edit-card__ttl", "修改资料"));
+  if (editView.msg) {
+    form.append(node("div", `edit-msg ${editView.tone === "ok" ? "is-ok" : editView.tone === "bad" ? "is-bad" : ""}`, editView.msg));
+  }
+
+  for (const f of EDIT_FIELDS) {
+    const cur = String(current[f.key] || "");
+    const row = node("div", "edit-row");
+    row.dataset.field = f.key;
+    row.dataset.from = cur;
+    const top = node("div", "edit-row__top");
+    const lab = node("label", "edit-row__lab", f.label);
+    const inputId = `edit-f-${f.key}`;
+    lab.htmlFor = inputId;
+    top.append(lab);
+    let stateText;
+    let stateCls;
+    if (canReview) {
+      stateText = "你是上传者 · 修改直接生效";
+      stateCls = "is-add";
+    } else if (!cur.trim()) {
+      stateText = "补充空缺 · 提交后直接生效";
+      stateCls = "is-add";
+    } else {
+      stateText = "修改已有内容 · 进入社区评议（票数达标自动生效）";
+      stateCls = "is-change";
+    }
+    top.append(node("span", `edit-row__state ${stateCls}`, stateText));
+    row.append(top);
+
+    const curLine = node("div", "edit-row__cur");
+    curLine.append("当前：");
+    if (cur) curLine.append(node("code", null, cur));
+    else curLine.append("未填写");
+    row.append(curLine);
+
+    const input = f.multiline ? document.createElement("textarea") : document.createElement("input");
+    if (!f.multiline) input.type = "text";
+    input.id = inputId;
+    input.value = cur;
+    input.placeholder = f.placeholder || "";
+    input.maxLength = f.max || 500;
+    input.dataset.editInput = "1";
+    input.autocomplete = "off";
+    input.spellcheck = false;
+    row.append(input);
+    form.append(row);
+  }
+
+  const reasonRow = node("div", "edit-row");
+  const reasonLab = node("label", "edit-row__lab", "修改理由（必填）");
+  reasonLab.htmlFor = "edit-reason";
+  reasonRow.append(reasonLab);
+  reasonRow.append(node("div", "edit-row__cur", "写清依据或来源（例如「作者在酷安帖里公布了自己的 GitHub」），方便上传者和其他人判断。"));
+  const reasonInput = document.createElement("input");
+  reasonInput.type = "text";
+  reasonInput.id = "edit-reason";
+  reasonInput.maxLength = 200;
+  reasonInput.placeholder = "2–200 字，例如：原帖已删除，这是作者新的发布帖";
+  reasonInput.autocomplete = "off";
+  reasonRow.append(reasonInput);
+  form.append(reasonRow);
+
+  const actions = node("div", "edit-actions");
+  const submitBtn = node("button", "btn btn--go", "提交修改");
+  submitBtn.type = "button";
+  const back = node("a", "btn btn--ghost btn--sm", parseHash().name === "module" ? "返回模块详情" : "返回模块商店");
+  back.href = parseHash().name === "module" ? moduleDetailHash(id, "info") : "#/index";
+  actions.append(submitBtn, back);
+  form.append(actions);
+
+  submitBtn.addEventListener("click", async () => {
+    if (editView.busy) return;
+    const changes = {};
+    for (const f of EDIT_FIELDS) {
+      const row = form.querySelector(`.edit-row[data-field="${CSS.escape(f.key)}"]`);
+      if (!row) continue;
+      const input = row.querySelector("[data-edit-input]");
+      const from = row.dataset.from || "";
+      const to = input ? input.value : "";
+      if (normalizeEditCompare(to) === normalizeEditCompare(from)) continue;
+      changes[f.key] = { from, to };
+    }
+    if (!Object.keys(changes).length) {
+      editView.msg = "还没有改动任何内容。";
+      editView.tone = "bad";
+      const box = form.querySelector(".edit-msg");
+      if (box) {
+        box.className = "edit-msg is-bad";
+        box.textContent = editView.msg;
+      } else {
+        paintEditView();
+      }
+      return;
+    }
+    const reason = reasonInput.value.trim();
+    if (reason.length < 2) {
+      editView.msg = "请填写修改理由（2–200 字），方便上传者和其他人理解这次修改。";
+      editView.tone = "bad";
+      const box = form.querySelector(".edit-msg");
+      if (box) {
+        box.className = "edit-msg is-bad";
+        box.textContent = editView.msg;
+      } else {
+        paintEditView();
+      }
+      reasonInput.focus();
+      return;
+    }
+    editView.busy = true;
+    submitBtn.disabled = true;
+    submitBtn.textContent = "正在提交…";
+    const res = await submitModuleEdit({ token: editToken(), moduleId: id, changes, reason });
+    editView.busy = false;
+    if (!res.ok) {
+      editView.msg = res.message + (res.code === "stale" ? "（已刷新最新资料，请重新确认后再提交）" : "");
+      editView.tone = "bad";
+      if (res.code === "stale") {
+        await loadEditRecord(id);
+        return;
+      }
+      if (res.code === "auth") {
+        paintEditView();
+        return;
+      }
+      submitBtn.disabled = false;
+      submitBtn.textContent = "提交修改";
+      const box = form.querySelector(".edit-msg");
+      if (box) {
+        box.className = "edit-msg is-bad";
+        box.textContent = editView.msg;
+      } else {
+        form.insertBefore(node("div", "edit-msg is-bad", editView.msg), form.children[1] || null);
+      }
+      return;
+    }
+    editView.msg = res.data.message || "修改已提交。";
+    editView.tone = "ok";
+    await loadEditRecord(id);
+    refreshIndexAfterEdit();
+  });
+
+  root.append(form);
+  root.append(buildEditHistoryCard(m));
+}
+
+/** 修改生效后把模块商店刷新一遍（下一次列表渲染就是最新资料；详情页在场时顺手重画当前内容）。 */
+function refreshIndexAfterEdit() {
+  loadIndex()
+    .then(() => {
+      const now = parseHash();
+      if (now.name === "module" && now.params.get("id") === detailView.id) {
+        openModuleDetail(now.params);
+      } else if (now.name === "index") {
+        renderIndex();
+      }
+    })
+    .catch(() => {});
+}
+
+function buildEditHistoryCard(m) {
+  const card = node("div", "edit-card");
+  const edits = (editView.data && Array.isArray(editView.data.edits) && editView.data.edits) || [];
+  const canReview = Boolean(editView.data && editView.data.can_review);
+  const token = editToken();
+  const rule = (editView.data && editView.data.vote_rule) || { min: 3, margin: 3, deadline_days: 7 };
+  const hd = node("div", "edit-card__hd");
+  hd.append(node("div", "edit-card__ttl", `修订记录（${edits.length}）`));
+  if (canReview) {
+    hd.append(node("span", "edit-row__state is-add", "你是上传者：可直接采纳 / 拒绝 / 撤销"));
+  } else if (token) {
+    hd.append(node("span", "edit-row__state", "社区共建：可对「待审核」的修改投认可 / 反对"));
+  } else {
+    hd.append(node("span", "edit-row__state", "核实酷安身份后可参与评议"));
+  }
+  card.append(hd);
+  if (!edits.length) {
+    card.append(node("div", "edit-empty", editView.data ? "还没有人修改过这个模块的资料。" : editView.error || "正在读取修订记录…"));
+    return card;
+  }
+  const list = node("div", "edit-history");
+  for (const e of edits) {
+    const item = node("div", "edit-hist");
+    const top = node("div", "edit-hist__hd");
+    const who = node("span", "edit-hist__who", `${e.editor_nickname || "社区用户"}（UID ${e.editor_uid}）`);
+    const when = node("span", "edit-hist__when", formatEditTime(e.created_at));
+    top.append(who, when);
+    item.append(top);
+    const diff = node("div", "edit-hist__diff");
+    const label = EDIT_FIELD_LABELS[e.field] || e.field;
+    diff.append(`${label}：`);
+    if (e.old_value) diff.append(node("del", null, e.old_value));
+    else diff.append(node("del", null, "（未填写）"));
+    diff.append(" → ");
+    diff.append(node("ins", null, e.new_value || "（空）"));
+    // 社区自动裁决的结果（decided_by=community / community:stale）也让人一眼看明白。
+    const decidedNote =
+      e.decided_by === "community"
+        ? e.status === "applied" ? " · 社区投票通过" : e.status === "rejected" ? " · 社区投票否决" : ""
+        : e.decided_by === "community:stale"
+          ? " · 过期提案（资料已被更新）"
+          : "";
+    const status = node("span", `edit-hist__status is-${e.status}`, `${EDIT_STATUS_LABELS[e.status] || e.status}${decidedNote}`);
+    diff.append(status);
+    item.append(diff);
+    item.append(node("div", "edit-hist__reason", `理由：${e.reason || "（未填写）"}`));
+
+    const votes = e.votes && typeof e.votes === "object" ? e.votes : { yes: 0, no: 0 };
+    const yes = Math.max(0, Number(votes.yes) || 0);
+    const no = Math.max(0, Number(votes.no) || 0);
+    if (e.status === "pending" || yes + no > 0) {
+      const voteLine = node("div", "edit-hist__votes");
+      const mine = e.my_vote === "yes" ? " · 你已认可" : e.my_vote === "no" ? " · 你已反对" : "";
+      let tail = "";
+      if (e.status === "pending") {
+        tail = ` · 认可/反对领先达到 ${rule.margin} 票差额（至少 ${rule.min} 票）自动生效或拒绝，满 ${rule.deadline_days} 天按多数票结算`;
+      }
+      voteLine.append(`社区评议：认可 ${yes} · 反对 ${no}${mine}${tail}`);
+      item.append(voteLine);
+    }
+
+    const btns = node("div", "edit-hist__btns");
+    // 社区投票：自己的提案不能投；pending 才可投；可改票（再点另一项即改票）。
+    if (token && e.can_vote && !canReview) {
+      const addVoteBtn = (text, vote) => {
+        const b = node("button", `edit-hist__btn${e.my_vote === vote ? " is-on" : ""}`, text);
+        b.type = "button";
+        b.setAttribute("aria-pressed", e.my_vote === vote ? "true" : "false");
+        b.addEventListener("click", async () => {
+          if (editView.busy) return;
+          editView.busy = true;
+          const res = await voteModuleEdit({ token: editToken(), id: e.id, vote });
+          editView.busy = false;
+          if (!res.ok) {
+            editView.msg = res.message || "投票失败";
+            editView.tone = "bad";
+            await loadEditRecord(editView.id);
+            return;
+          }
+          editView.msg = res.data.message || "投票已记录";
+          editView.tone = res.data.status === "rejected" ? "" : "ok";
+          await loadEditRecord(editView.id);
+          if (res.data.status === "applied") refreshIndexAfterEdit();
+        });
+        btns.append(b);
+      };
+      addVoteBtn(e.my_vote === "yes" ? "已认可（点此重申）" : "认可", "yes");
+      addVoteBtn(e.my_vote === "no" ? "已反对（点此重申）" : "反对", "no");
+    } else if (!token && e.status === "pending") {
+      const loginHint = node("a", "edit-hist__btn", "核实身份后参与评议");
+      loginHint.href = editIdentityHref(editView.id);
+      btns.append(loginHint);
+    }
+
+    // 上传者直通：采纳 / 拒绝 / 撤销，不必等社区票数。
+    if (canReview) {
+      const addDecideBtn = (text, action, danger) => {
+        const b = node("button", `edit-hist__btn${danger ? " is-danger" : ""}`, text);
+        b.type = "button";
+        b.addEventListener("click", async () => {
+          if (editView.busy) return;
+          editView.busy = true;
+          const res = await decideModuleEdit({ token: editToken(), id: e.id, action });
+          editView.busy = false;
+          if (!res.ok) {
+            editView.msg = res.message || "处理失败";
+            editView.tone = "bad";
+            paintEditView();
+            return;
+          }
+          editView.msg =
+            action === "approve" ? "已采纳，修改已生效。" : action === "reject" ? "已拒绝这条修改。" : "已撤销，资料已恢复。";
+          editView.tone = "ok";
+          await loadEditRecord(editView.id);
+          refreshIndexAfterEdit();
+        });
+        btns.append(b);
+      };
+      if (e.status === "pending") {
+        addDecideBtn("上传者采纳", "approve", false);
+        addDecideBtn("上传者拒绝", "reject", true);
+      } else if (e.status === "applied") {
+        addDecideBtn("撤销", "revert", true);
+      }
+    }
+    if (btns.childNodes.length) item.append(btns);
+    list.append(item);
+  }
+  card.append(list);
+  return card;
+}
 
 /* ------------------------------------------------------ 模块卡上的赞与评论 */
 
@@ -5800,9 +7328,9 @@ function commentPanelId(id) {
 function paintCommentPanel(id) {
   const paint = commentPainters.get(id);
   if (!paint) return false;
-  const root = document.getElementById("mods");
+  // 评论面板既可能挂在列表卡的 <li> 里，也可能挂在详情页的评论 tab 里，按 data-mid 全局现查。
   // data-mid 里的模块 ID 来自外部索引：先 CSS.escape 再拼选择器，别让一个引号拆掉整条选择器。
-  const el = root ? root.querySelector(`.cmt[data-mid="${CSS.escape(String(id))}"]`) : null;
+  const el = document.querySelector(`.cmt[data-mid="${CSS.escape(String(id))}"]`);
   if (!el || !el.isConnected) {
     commentPainters.delete(id);
     return false;
@@ -6234,6 +7762,8 @@ function commentPanel(m) {
     const n = c.total === null ? c.items.length : c.total;
     headN.textContent = n > 0 ? `${n} 条` : "";
     headN.hidden = !(n > 0);
+    // 详情页的「评论」tab 上也有一个计数，跟着同一份 total 同步。
+    paintDetailCommentCount(m.id);
   };
 
   const syncComposer = () => {
@@ -6488,7 +8018,7 @@ function avatarFallback(nickname) {
   return node("span", "cmt__av cmt__av--ph", ch);
 }
 
-/** 索引缓存：模块库一天也改不了几次，同一份 JSON 不必每次进站都重下一遍。
+/** 索引缓存：模块商店一天也改不了几次，同一份 JSON 不必每次进站都重下一遍。
     缓存只负责「先画出来」，随后仍会静默刷新；10 分钟内不再重复请求。 */
 const INDEX_CACHE_KEY = "sukisu-index";
 const INDEX_CACHE_TTL = 10 * 60 * 1000;
@@ -6547,7 +8077,7 @@ async function loadIndex() {
   indexLoad = (async () => {
   const shell = $("#index-state");
   shell.hidden = true;
-  if (!state.index) $("#index-readout").textContent = "正在读模块库…";
+  if (!state.index) $("#index-readout").textContent = "正在读模块商店…";
   $("#index-readout").classList.remove("bad");
   state.indexError = null;
   try {
@@ -6555,7 +8085,7 @@ async function loadIndex() {
     writeIndexCache(state.index);
   } catch (err) {
     state.indexError =
-      err instanceof BackendError ? err.message : "无法读取模块库，可能是网络问题。";
+      err instanceof BackendError ? err.message : "无法读取模块商店，可能是网络问题。";
   }
   // 索引晚到也算数：当前那张卡若已经填了 ID，空着的来源 / 源码仓库 / 作者主页这时补上，
   // 「留空将沿用」那两句提示也才有依据（它们读的就是 state.index）。
@@ -6596,13 +8126,13 @@ function reportTarget() {
   const id = $("#rp-id").value.trim();
   if (!id) return { ok: false, why: "尚未填写模块 ID：签名绑定该 ID 与安装包校验值。" };
   if (!state.index) {
-    return { ok: false, why: "模块库尚未读取完成。签名所需的校验值仅来自模块库，无法读取时无法计算签名。" };
+    return { ok: false, why: "模块商店尚未读取完成。签名所需的校验值仅来自模块商店，无法读取时无法计算签名。" };
   }
   const m = state.index.modules.find((x) => x.id === id);
   if (!m) {
     return {
       ok: false,
-      why: `模块库中没有 id=${id} 的模块。举报仅适用于已收录模块，请从模块库页面复制该行，不要手动输入。`,
+      why: `模块商店中没有 id=${id} 的模块。举报仅适用于已收录模块，请从模块商店页面复制该行，不要手动输入。`,
     };
   }
   const rawVc = $("#rp-vc").value.trim();
@@ -6611,14 +8141,14 @@ function reportTarget() {
     version = m.versions.find((v) => Number(v.versionCode) === Number(rawVc)) || null;
     if (!version) {
       const known = m.versions.map((v) => v.versionCode).sort((a, b) => a - b).join(", ");
-      return { ok: false, why: `该版本不在模块库中；该模块现有 versionCode=${known}。请填写其中一个，或留空以最新版本为准。` };
+      return { ok: false, why: `该版本不在模块商店中；该模块现有 versionCode=${known}。请填写其中一个，或留空以最新版本为准。` };
     }
   } else {
     version = m.latest || m.versions[0] || null;
   }
-  if (!version) return { ok: false, why: "模块库中该模块没有任何版本记录，需要本站处理。" };
+  if (!version) return { ok: false, why: "模块商店中该模块没有任何版本记录，需要本站处理。" };
   if (!SHA256_HEX_RE.test(String(version.sha256 || ""))) {
-    return { ok: false, why: "模块库中该版本缺少完整校验值，无法计算签名。需要本站处理，你无需修改任何内容。" };
+    return { ok: false, why: "模块商店中该版本缺少完整校验值，无法计算签名。需要本站处理，你无需修改任何内容。" };
   }
   return { ok: true, module: m, version, id, sha: String(version.sha256).toLowerCase(), assumed: !rawVc };
 }
@@ -6685,7 +8215,7 @@ function refreshReportForm() {
     !report.busy;
   $("#rp-submit").disabled = !ok;
   $("#rp-vc-help").textContent = target.ok
-    ? `以此版本判定：versionCode=${target.version.versionCode}${target.assumed ? "（模块库中的最新版本，留空时的默认值）" : ""} · 校验值 ${target.sha.slice(0, 12)}…`
+    ? `以此版本判定：versionCode=${target.version.versionCode}${target.assumed ? "（模块商店中的最新版本，留空时的默认值）" : ""} · 校验值 ${target.sha.slice(0, 12)}…`
     : "通常安装的是最新版本，因此留空即以最新版本为准；如需指向旧版本，请填写其 versionCode。";
   paintProof(target);
   const err = $("#rp-error");
@@ -6759,7 +8289,7 @@ function paintReportResult() {
   };
   add("判定", String(r.verdict || "（服务端未提供）"));
   add("责任方", r.owner === "us" ? "本站（需要本站处理，你无需修改任何内容）" : r.owner === "you" ? "你（请按下方提示修改举报材料）" : String(r.owner || "（未提供）"));
-  const pa = String(r.publicAction || ""); add("公开处置", pa ? pa + (pa === "none" ? "（模块库未做任何改动）" : "") : "（未提供）");
+  const pa = String(r.publicAction || ""); add("公开处置", pa ? pa + (pa === "none" ? "（模块商店未做任何改动）" : "") : "（未提供）");
   if (r.reportId) add("记录号", r.reportId);
   box.append(kv);
   box.append(node("p", "field__help", String(r.nextStep || "服务端未提供下一步说明。此项应由服务端返回，缺失需要本站处理。")));
@@ -6781,7 +8311,7 @@ async function submitReport() {
   report.busy = true;
   report.error = "";
   $("#rp-submit").disabled = true;
-  $("#rp-readout").textContent = "正在提交：服务端需读取模块库、获取归档，并在你提交的签名中核对。";
+  $("#rp-readout").textContent = "正在提交：服务端需读取模块商店、获取归档，并在你提交的签名中核对。";
   try {
     const json = await reportModule({
       id: target.id,
@@ -6797,7 +8327,7 @@ async function submitReport() {
     report.nonce = makeNonce();
     paintReportResult();
     $("#rp-readout").textContent = json.established
-      ? "举报成立，已记录。模块库当前尚未变更：下架由自动流程批量提交，无人工审批环节。" +
+      ? "举报成立，已记录。模块商店当前尚未变更：下架由自动流程批量提交，无人工审批环节。" +
         "排队进度可在「处置公示」页面顶部的队列读数中查看；若未显示数字，表示读数尚未更新，并非未受理。"
       : "举报不成立，但仍会留下处理记录；下方为服务端返回的下一步说明。";
   } catch (err) {
@@ -7336,7 +8866,7 @@ function factsLayer(item, ev) {
     ["模块 ID", sel.id || (pkg && pkg.id) || "该处置未按 ID 命中", ""],
     ["版本代号（versionCode）", sel.versionCode || v.versionCode || "未按版本命中", ""],
     ["安装包校验值", sel.sha256 || (pkg && pkg.sha256) || v.sha256 || "未按校验值命中", ""],
-    ["安装包位置", pkg && (pkg.zipUrl || pkg.assetName) ? pkg.assetName || pkg.zipUrl : "未存档，安装包位置只能从模块库历史中查询", pkg && pkg.zipUrl ? pkg.zipUrl : ""],
+    ["安装包位置", pkg && (pkg.zipUrl || pkg.assetName) ? pkg.assetName || pkg.zipUrl : "未存档，安装包位置只能从模块商店历史中查询", pkg && pkg.zipUrl ? pkg.zipUrl : ""],
     ["文件大小", pkg && pkg.size !== undefined && pkg.size !== null ? `${pkg.size} B` : "未记录", ""],
     ["上传时间", pkg && pkg.submittedAt ? String(pkg.submittedAt) : "未记录", ""],
     ["模块来源", (pkg && pkg.source) || "未记录", pkg && pkg.source ? String(pkg.source) : ""],
@@ -7693,7 +9223,7 @@ function renderIncidents() {
       node(
         "p",
         null,
-        "处置记录随模块库一同发布。配置模块库地址后，本页会显示全部处置记录。"
+        "处置记录随模块商店一同发布。配置模块商店地址后，本页会显示全部处置记录。"
       )
     );
     const go = node("a", "btn btn--ghost btn--sm", "查看本站配置");
@@ -8031,7 +9561,7 @@ function renderAbout() {
       node(
         "span",
         null,
-        "在 config.js 中配置模块库地址（INDEX_URL）后，此处将显示订阅地址。"
+        "在 config.js 中配置模块商店地址（INDEX_URL）后，此处将显示订阅地址。"
       )
     );
   }

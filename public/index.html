@@ -3,7 +3,7 @@
   <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content" />
-    <title>酷模 · 公共模块索引</title>
+    <title>酷模 · 模块商店</title>
     <meta
       name="description"
       content="将分散在酷安帖子与网盘中的 KernelSU / Magisk 模块收录到公共索引：上传 ZIP、自动读取信息、查重，通过检查后收录；管理器可直接搜索并一键安装。"
@@ -104,7 +104,7 @@
     <link rel="modulepreload" href="./scripts/moduleprop.js" />
     <link rel="modulepreload" href="./scripts/proof.js" />
     <script type="module" src="./scripts/app.js"></script>
-    <!-- 模块库索引的预取由 app.js 在启动时按 CONFIG.INDEX_URL 发出（单一配置来源，避免这里
+    <!-- 模块商店索引的预取由 app.js 在启动时按 CONFIG.INDEX_URL 发出（单一配置来源，避免这里
          再抄一遍地址导致漂移）；本地 10 分钟内有缓存时不预取，判据与 app.js 的
          INDEX_CACHE_KEY / INDEX_CACHE_TTL 保持一致。 -->
   </head>
@@ -145,11 +145,11 @@
           <span class="plate__lat" id="brand-lat"><span data-w>COOL</span><span data-w>MODULE</span></span>
         </div>
         <!-- 顶栏导航：窄屏放不下时，末尾的项由 JS（layoutNav）收进「⋯」浮层菜单。
-             顺序固定为 上传模块 → 模块库 → 举报与处置 → 管理器下载 → 说明。 -->
+             顺序固定为 上传模块 → 模块商店 → 举报与处置 → 管理器下载 → 说明。 -->
         <div class="nav-wrap">
           <nav class="nav" id="nav" aria-label="站点导航">
             <a href="#/submit">上传模块</a>
-            <a href="#/index">模块库</a>
+            <a href="#/index">模块商店</a>
             <a href="#/moderation?tab=ledger">举报与处置</a>
             <a href="https://github.com/yufeng-liang/TsukiSU/releases/latest" data-manager-download>管理器下载</a>
             <a href="#/about">说明</a>
@@ -302,8 +302,23 @@
             <p class="panel__note" id="meta-note">
               此处为当前编辑的模块，可用左右箭头切换。信息通常从包内的
               <code>module.prop</code> 读取；修改只影响本次提交，不会改动 ZIP 文件。
-              模块 ID 与版本代号通常取自包内、不可修改（包解析失败时才放开手填）；名称、版本名、作者、描述可以改，其中作者与描述留空也合法。
+              模块 ID 与版本代号通常取自包内、不可修改（包解析失败时才放开手填）；名称、版本名、作者、描述可以改。
             </p>
+
+            <!-- 资料完整度：不阻断提交，只提示还缺哪些「能让别人更了解这个模块」的信息。
+                 判据在 app.js 的 completenessOf 一处；暂时不知道的字段可留空，收录后其他人可以补充完善。 -->
+            <div class="complete" id="completeness" aria-live="polite">
+              <div class="complete__hd">
+                <span class="complete__ttl">资料完整度</span>
+                <span class="complete__score" id="complete-score">0 / 7</span>
+              </div>
+              <div class="complete__bar" aria-hidden="true"><i id="complete-fill"></i></div>
+              <div class="complete__chips" id="complete-chips"></div>
+              <p class="complete__tip" id="complete-tip">
+                填得越完整，其他用户和管理器越容易了解这个模块。<b>暂时不知道的字段可以留空</b>——
+                收录后社区其他知情者可以补充和完善（需经核实或归属人确认才生效）。
+              </p>
+            </div>
 
             <div class="stage" id="stage">
               <div class="stage__rail" aria-hidden="true">
@@ -344,14 +359,14 @@
                     <p class="field__err" data-err="versionCode">必须是整数</p>
                   </div>
                   <div class="field span2">
-                    <div class="field__lab"><label for="f-author">模块作者<span class="opt">选填</span></label></div>
+                    <div class="field__lab"><label for="f-author">模块作者<span class="opt">建议填写</span></label></div>
                     <input type="text" id="f-author" data-k="author" placeholder="原作者的署名或酷安昵称" autocomplete="off" />
-                    <p class="field__help">填写<b>原作者</b>，不是上传者本人。</p>
+                    <p class="field__help">填写<b>原作者</b>，不是上传者本人。不知道作者是谁可以留空，收录后可由知情者补充。</p>
                   </div>
                   <!-- 作者主页两格：跟着「模块作者」走，因为说的都是同一个人。选了作者名却没给主页，
                        列表里就只有名字、点不过去；给了主页才画链接，且一律标「未验证」。 -->
                   <div class="field span2">
-                    <div class="field__lab"><label for="f-author-coolapk">作者酷安主页<span class="opt">选填</span></label></div>
+                    <div class="field__lab"><label for="f-author-coolapk">作者酷安主页<span class="opt">建议填写</span></label></div>
                     <input class="mono" type="text" id="f-author-coolapk" data-k="authorCoolapkUrl" placeholder="https://www.coolapk.com/u/123456" autocomplete="off" spellcheck="false" />
                     <p class="field__help">
                       作者<b>本人</b>的酷安主页，例如 <b>https://www.coolapk.com/u/123456</b>，不是模块帖子链接。
@@ -360,7 +375,7 @@
                     <p class="field__err" data-err="authorCoolapkUrl">请填作者的个人主页，如 https://www.coolapk.com/u/123456</p>
                   </div>
                   <div class="field span2">
-                    <div class="field__lab"><label for="f-author-github">作者 GitHub 主页<span class="opt">选填</span></label></div>
+                    <div class="field__lab"><label for="f-author-github">作者 GitHub 主页<span class="opt">建议填写</span></label></div>
                     <input class="mono" type="text" id="f-author-github" data-k="authorGithubUrl" placeholder="https://github.com/username" autocomplete="off" spellcheck="false" />
                     <p class="field__help">
                       作者<b>本人</b>的 GitHub 主页，例如 <b>https://github.com/username</b>；只填到用户名，不要带仓库名。
@@ -369,8 +384,12 @@
                     <p class="field__help" id="author-hint" hidden></p>
                   </div>
                   <div class="field span2">
-                    <div class="field__lab"><label for="f-description">描述<span class="opt">选填</span></label></div>
-                    <textarea id="f-description" data-k="description" placeholder="用一句话说明模块用途" rows="3"></textarea>
+                    <div class="field__lab"><label for="f-description">描述<span class="opt">建议填写</span></label></div>
+                    <textarea id="f-description" data-k="description" placeholder="用一两句话说明模块的用途、主要功能或适用场景" rows="3"></textarea>
+                    <p class="field__help">
+                      一句话说明模块是做什么的、有什么功能，会直接展示在模块商店里。不认识原作者也可以先写功能，
+                      作者信息可留空，收录后由社区补充。
+                    </p>
                   </div>
                 </div>
               </div>
@@ -431,6 +450,7 @@
             <p class="panel__note">
               上传内容会<b style="color: var(--amber)">公开并长期保留</b>，因此提交前需要再次确认。
             </p>
+            <p class="panel__note" id="pack-hint" hidden></p>
 
             <div class="callout callout--auth" id="authbar" hidden>
               <span class="authbar__ico" aria-hidden="true">
@@ -461,7 +481,7 @@
       <section class="view" id="view-index" aria-labelledby="h-index">
         <div class="hero rise">
           <div class="hero__row">
-            <h1 id="h-index">模块<span class="hi">库</span></h1>
+            <h1 id="h-index">模块<span class="hi">商店</span></h1>
             <label class="mirror" for="ck-mirror" title="GitHub 直连在国内不稳定；打开后下载走国内加速镜像（自动选当前最快的线路）">
               <input type="checkbox" id="ck-mirror" />
               <span class="mirror__track" aria-hidden="true"></span>
@@ -529,6 +549,11 @@
         <div class="empty" id="index-state" hidden></div>
       </section>
 
+      <!-- ====================== 02b 模块详情 ====================== -->
+      <section class="view" id="view-module" aria-labelledby="h-module">
+        <div class="detail" id="module-detail"></div>
+      </section>
+
       <!-- ====================== 03 举报与处置 ====================== -->
       <section class="view" id="view-moderation" aria-labelledby="h-moderation">
         <div class="hero rise">
@@ -569,7 +594,7 @@
             <div class="panel rise panel--form">
               <div class="field field--half">
                 <div class="field__lab"><label for="rp-id">被举报的模块 ID<span class="req">*</span></label></div>
-                <input class="mono" type="text" id="rp-id" placeholder="从模块库条目中复制" autocomplete="off" spellcheck="false" required />
+                <input class="mono" type="text" id="rp-id" placeholder="从模块商店条目中复制" autocomplete="off" spellcheck="false" required />
                 <p class="field__help">仅可举报<b>已收录</b>模块；尚未收录的模块请通过上传流程提交。</p>
               </div>
               <div class="field field--half">
@@ -635,8 +660,8 @@
             <div class="panel rise doc">
               <h3><span>后续</span>提交后的处理流程</h3>
               <p>
-                提交本身不会改动模块库。无论举报是否成立，都会先记入<b>待办</b>；
-                此处会显示为「模块库未做任何改动」。
+                提交本身不会改动模块商店。无论举报是否成立，都会先记入<b>待办</b>；
+                此处会显示为「模块商店未做任何改动」。
               </p>
               <p>
                 随后由自动流程处理：定时将待办生成<b>公示</b>记录，再由自动检查独立获取归档模块包，
@@ -687,7 +712,7 @@
             <div class="panel rise doc inc-appeal">
               <h3><span>申诉</span>对处置结果有异议时</h3>
               <p>
-                正式渠道仅有<strong>模块库仓库的 issue（议题）</strong>。模块被下架时，请在议题中说明具体哪一项判定有误，
+                正式渠道仅有<strong>模块商店仓库的 issue（议题）</strong>。模块被下架时，请在议题中说明具体哪一项判定有误，
                 并附上证据；审核未通过、未被收录的情况，请在对应的上传说明中说明。
               </p>
               <p>
@@ -713,6 +738,20 @@
         </div>
       </section>
 
+      <!-- ====================== 模块资料共建 ====================== -->
+      <section class="view" id="view-edit" aria-labelledby="h-edit">
+        <div class="hero rise">
+          <h1 id="h-edit">完善<span class="hi">资料</span></h1>
+          <p class="hero__lede">
+            模块由上传者提交，但上传者未必知道全部信息。<b class="hl">知情的人可以在这里补充或纠正</b>：
+            补充空缺、且通过格式校验的内容会直接生效；改动已有内容会进入社区评议，由其他已核实酷安身份的用户投票 ——
+            认可票领先达到 3 票自动生效，反对票领先达到 3 票自动拒绝，满 7 天按多数票结算。上传者本人也可直接采纳、拒绝或撤销；
+            每次修改都留痕、可查、可撤销。
+          </p>
+        </div>
+        <div id="edit-body" aria-live="polite"></div>
+      </section>
+
       <!-- ====================== 04 说明 ====================== -->
       <section class="view" id="view-about" aria-labelledby="h-about">
         <div class="hero rise">
@@ -723,14 +762,14 @@
         <article class="panel rise doc">
           <h3><span>A</span>好模块并不少</h3>
           <p>
-            KernelSU 与 Magisk 的模块都是 ZIP 文件，管理器从模块库读取，
-            因此可以浏览并一键安装。但许多国内作者制作的模块不在任何模块库中：
+            KernelSU 与 Magisk 的模块都是 ZIP 文件，管理器从模块商店读取，
+            因此可以浏览并一键安装。但许多国内作者制作的模块不在任何模块商店中：
             ZIP 放在网盘，帖子里发一个链接，用户下载后手动刷入。
           </p>
           <ol class="pains">
             <li><span class="pains__txt"><b>正式仓库接收门槛高。</b>要求模块 ID 与仓库名一致，且只有仓库所有者可以提交；个人项目通常不符合这些条件。</span></li>
             <li><span class="pains__txt"><b>网盘链接容易失效。</b>有效期限制、需要转存、分享账号被封，几个月后帖子里只剩一个无法打开的页面。</span></li>
-            <li><span class="pains__txt"><b>难以搜索。</b>模块库中没有条目，只能依赖口口相传；用过的人知道，新用户找不到。</span></li>
+            <li><span class="pains__txt"><b>难以搜索。</b>模块商店中没有条目，只能依赖口口相传；用过的人知道，新用户找不到。</span></li>
           </ol>
 
           <h3><span>B</span>上传之后会发生什么</h3>
@@ -743,7 +782,7 @@
             <li><i>3</i><div><b>自动提交审核</b>只提交模块信息，不包含 ZIP 文件。</div></li>
             <li><i>4</i><div><b>自动检查</b>检查脚本中的危险操作、未声明联网和敏感信息。</div></li>
             <li class="gate"><i>5</i><div><b>更新仅限归属人</b>已收录模块只接受首次上传该模块的酷安账号提交新版本，判定标准与首次上传相同。</div></li>
-            <li><i>6</i><div><b>进入公共模块库</b>管理器可以搜索到，下载地址长期有效。</div></li>
+            <li><i>6</i><div><b>进入公共模块商店</b>管理器可以搜索到，下载地址长期有效。</div></li>
           </ol>
           <div class="callout">
             <b>上传完成不等于立即收录。</b>新模块与更新使用<b>同一套自动检查</b>：
@@ -761,7 +800,7 @@
 
           <h3><span>D</span>为什么要求填写酷安 UID</h3>
           <p>
-            模块库公开，任何人都可以提交内容，因此最关键的是<b>能够找到上传者</b>。
+            模块商店公开，任何人都可以提交内容，因此最关键的是<b>能够找到上传者</b>。
             昵称可以随意填写，酷安 UID 唯一，打开主页即可确认账号身份，平台也可以处理违规账号：
             出现问题时，打开 <code>coolapk.com/u/&lt;UID&gt;</code> 即可核对；社区也可以对具体账号采取措施。
           </p>
@@ -775,7 +814,7 @@
           </div>
 
           <h3><span>E</span>如何添加到管理器</h3>
-          <div id="addsrc">模块库地址尚未配置；配置完成后，这里会显示订阅地址。</div>
+          <div id="addsrc">模块商店地址尚未配置；配置完成后，这里会显示订阅地址。</div>
 
         </article>
       </section>
@@ -785,7 +824,7 @@
         <div class="hero rise">
           <h1 id="h-identity">验证<span class="hi">身份</span></h1>
           <p class="hero__lede" id="identity-lede">
-            完成身份核实与自动检查后，模块包会进入模块库与公开仓库。
+            完成身份核实与自动检查后，模块包会进入模块商店与公开仓库。
             模块在他人设备上以 <b>root 权限</b>运行，恶意模块包可能造成严重影响，
             因此<b>必须能够确认上传者身份</b>。填写酷安 UID，并将本页生成的<b>签名串</b>写入酷安签名；
             系统读取一次签名即可完成核对。此后 <b>90 天内</b>再次上传时，无需重复核实。
@@ -990,7 +1029,7 @@
           <p class="warn__lead">本次上传将立即公开</p>
           <ul class="ticks ticks--flat">
             <li><span class="tick__txt">模块包将<b>公开存储：任何人都可以下载，内容长期保留，提交后不可撤回</b>。</span></li>
-            <li><span class="tick__txt">上传后需通过<b>自动检查</b>才会进入模块库；已收录且有更新来源的模块，仅归属人可以发布新版本。</span></li>
+            <li><span class="tick__txt">上传后需通过<b>自动检查</b>才会进入模块商店；已收录且有更新来源的模块，仅归属人可以发布新版本。</span></li>
           </ul>
           <label class="tick tick--pledge" for="ck-confirm">
             <input type="checkbox" id="ck-confirm" />
@@ -1030,7 +1069,7 @@
     </div>
 
     <footer class="nameplate">
-      <span>COOL MODULE · 公共模块索引</span>
+      <span>COOL MODULE · 公共模块商店</span>
     </footer>
 
     <script>
