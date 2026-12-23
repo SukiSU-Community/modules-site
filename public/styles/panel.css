@@ -2834,7 +2834,7 @@ textarea:focus {
   padding: 12px 14px;
   border: 1px solid var(--amber-line);
   border-radius: var(--r);
-  background: var(--amber-wash);
+  background: linear-gradient(90deg, var(--amber-wash), transparent 78%);
   color: var(--ink-2);
   font-size: 13px;
   line-height: 1.6;
@@ -6350,9 +6350,7 @@ html.kb-open .dock {
   margin: 0 0 20px;
   padding: 17px var(--gut) 18px;
   border-color: var(--amber-edge);
-  background:
-    radial-gradient(125% 150% at 100% 0%, var(--amber-wash) 0%, transparent 58%),
-    var(--panel);
+  background: var(--panel);
 }
 .complete__hd {
   display: flex;
