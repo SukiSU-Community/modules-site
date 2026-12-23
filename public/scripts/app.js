@@ -6715,6 +6715,19 @@ function isTableDelimiterLine(line) {
   return cells.length > 0 && cells.every((c) => /^:?-{1,}:?$/.test(c));
 }
 
+/** 段落/引用内的多行合并：软换行按 GitHub 口径合成空格，硬换行（行尾两空格或反斜杠）才换行。 */
+function joinMdSoftLines(buf, baseUrl, linkBaseUrl) {
+  let html = "";
+  buf.forEach((raw, idx) => {
+    const hard = /(?: {2,}|\\)$/.test(raw);
+    const text = hard ? raw.replace(/(?: {2,}|\\)$/, "") : raw;
+    const prevHard = idx > 0 && /(?: {2,}|\\)$/.test(buf[idx - 1]);
+    if (idx > 0) html += prevHard ? "<br>" : " ";
+    html += mdInline(text, baseUrl, linkBaseUrl);
+  });
+  return html;
+}
+
 /** Markdown 块级渲染：标题、表格、折叠块、居中容器、段落、围栏代码、引用、列表、分割线。 */
 function renderMdBlocks(lines, baseUrl, linkBaseUrl) {
   const out = [];
@@ -6827,7 +6840,7 @@ function renderMdBlocks(lines, baseUrl, linkBaseUrl) {
         buf.push(lines[i].replace(/^\s*>\s?/, ""));
         i += 1;
       }
-      out.push(`<blockquote>${buf.map((b) => mdInline(b, baseUrl, linkBaseUrl)).join("<br>")}</blockquote>`);
+      out.push(`<blockquote>${joinMdSoftLines(buf, baseUrl, linkBaseUrl)}</blockquote>`);
       continue;
     }
     // GitHub 风格的管道表格：表头 + | --- | :---: | 分隔行 + 数据行
@@ -6861,7 +6874,8 @@ function renderMdBlocks(lines, baseUrl, linkBaseUrl) {
       out.push(`<${tag}>${items.map((it) => `<li>${mdInline(it, baseUrl, linkBaseUrl)}</li>`).join("")}</${tag}>`);
       continue;
     }
-    // 普通段落：连续非空行合成一段，单换行保留为 <br>（中文 README 常靠换行断句）。
+    // 普通段落：与 GitHub 一致，单个换行是软换行（合成空格），行尾两空格或反斜杠才是硬换行。
+    // 徽章分行写时会按宽度自然排在同一行，不再一枚占一行。
     const buf = [];
     while (
       i < lines.length &&
@@ -6876,7 +6890,7 @@ function renderMdBlocks(lines, baseUrl, linkBaseUrl) {
       buf.push(lines[i]);
       i += 1;
     }
-    out.push(`<p>${buf.map((b) => mdInline(b, baseUrl, linkBaseUrl)).join("<br>")}</p>`);
+    out.push(`<p>${joinMdSoftLines(buf, baseUrl, linkBaseUrl)}</p>`);
   }
   return out.join("");
 }

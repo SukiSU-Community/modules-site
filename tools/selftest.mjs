@@ -4331,6 +4331,7 @@ async function main() {
     check(
       "详情页自述支持 GitHub 风格表格、徽章嵌套链接与白名单 HTML 标签（<kbd>/<details>/居中容器）",
       /function splitTableRow\(/.test(appSrc) &&
+        /function joinMdSoftLines\(/.test(appSrc) &&
         /function isTableDelimiterLine\(/.test(appSrc) &&
         /md__table-wrap/.test(appSrc) &&
         /unescHtml\(imgUrl\)/.test(appSrc) &&
