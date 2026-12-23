@@ -5691,6 +5691,14 @@ function mirrorDownloadUrl(href) {
   return safeUrl(prefix + clean) || clean;
 }
 
+/** 全站统一的返回胶囊：带左箭头，和详情页「返回模块商店」保持同一套视觉。 */
+function backPill(href, text) {
+  const a = node("a", "detail__back");
+  a.href = href;
+  a.append(icon("arrowLeft"), node("span", null, text));
+  return a;
+}
+
 /** 统一创建模块下载按钮，并记录原始地址，切换镜像开关时原地换 href。 */
 function downloadAnchor(rawHref, text, cls = "mod__dl") {
   const link = safeUrl(rawHref);
@@ -5823,23 +5831,27 @@ function modRow(m, q) {
   const li = node("li", "mod");
   const latest = m.latest;
   const hd = node("div", "mod__hd");
-  // 标题本身是指向详情页的链接：整张卡仍可读、可复制，点标题进入自述 / 信息 / 版本 / 评论 / 共建。
+  // 名称与 ID 留在左侧，状态标签统一收到右侧，标题行更整齐。
+  const ttl = node("div", "mod__ttl");
   const nm = node("a", "mod__nm mod__nm--link", m.name);
   nm.href = moduleDetailHash(m.id);
-  hd.append(nm);
+  ttl.append(nm);
   const idEl = node("span", "mod__id");
   highlight(idEl, m.id, q);
-  hd.append(idEl);
+  ttl.append(idEl);
+  hd.append(ttl);
+  const chips = node("div", "mod__chips");
   if (latest && latest.prerelease === true) {
     const pre = node("span", "chip chip--pre", "预发布");
     pre.title = "最新版来自仓库的 Pre-release（预发布版本），可能不如正式版稳定";
-    hd.append(pre);
+    chips.append(pre);
   }
-  if (m.verified) hd.append(node("span", "chip chip--ok", "已核实"));
+  if (m.verified) chips.append(node("span", "chip chip--ok", "已核实"));
   const rchip = repoChip(m);
-  if (rchip) hd.append(rchip);
+  if (rchip) chips.append(rchip);
   const achip = autoCheckChip(m);
-  if (achip) hd.append(achip);
+  if (achip) chips.append(achip);
+  if (chips.childNodes.length) hd.append(chips);
   li.append(hd);
 
   if (m.description) {
@@ -6732,20 +6744,20 @@ function paintInfoTab(panel, m) {
       node(
         "p",
         "detail-desc",
-        `当前资料完整度 ${comp.filled} / ${comp.total}。如果你知道缺失或填错的信息，可以参与补充与纠错。`
+        `当前资料完整度 ${comp.filled} / ${comp.total}。欢迎一起补充遗漏或订正不准确的地方，让这个模块更容易被大家了解。`
       )
     );
     const rules = node("ul", "edit-rules detail-rules");
     for (const text of [
-      "补充空缺、修正占位内容 → 提交后直接生效（上传者本人的修改也直接生效）。",
-      "改动已有内容 → 进入社区评议：其他已核实（Lv2+）用户投票，认可 ≥3 且领先 ≥3 自动生效，满 7 天按多数票结算。",
-      "每次修改都公开记录修改人、时间与理由，可追溯、可撤销。",
+      "熟悉这个模块？欢迎把你了解的信息分享出来。",
+      "补充空缺或修正明显错误，提交后会立即更新；调整已有内容会由社区伙伴一起确认。",
+      "不用追求一次写全，真实、准确最重要，先从你有把握的地方开始就好。",
     ]) {
       rules.append(node("li", null, text));
     }
     body.append(rules);
     const row = node("div", "detail-actions");
-    const go = node("a", "btn btn--go btn--sm", "完善资料 · 修订记录与投票");
+    const go = node("a", "btn btn--go btn--sm", "一起完善资料");
     go.href = moduleDetailHash(m.id, "coedit");
     row.append(go);
     body.append(row);
@@ -6844,7 +6856,7 @@ function paintModuleDetailShell(m, tab) {
   // 国内镜像开关：和列表页同一个状态，放在返回行右侧，版本卡里不再逐条重复提示。
   const mirror = node("label", "mirror detail__mirror");
   mirror.htmlFor = "detail-ck-mirror";
-  mirror.title = "GitHub 直连在国内不稳定；打开后下载走国内加速镜像（自动选当前最快的线路）";
+  mirror.title = "GitHub 直连在国内不稳定；打开「国内下载加速」后下载走国内加速镜像（自动选当前最快的线路）";
   const mirrorBox = node("input");
   mirrorBox.type = "checkbox";
   mirrorBox.id = "detail-ck-mirror";
@@ -6854,7 +6866,7 @@ function paintModuleDetailShell(m, tab) {
   mirror.append(
     mirrorBox,
     node("span", "mirror__track"),
-    node("span", "mirror__txt", "国内镜像加速")
+    node("span", "mirror__txt", "国内下载加速")
   );
   topbar.append(mirror);
   root.append(topbar);
@@ -6864,17 +6876,15 @@ function paintModuleDetailShell(m, tab) {
   const titleRow = node("div", "detail-head__row");
   const h1 = node("h1", "detail-head__nm", m.name || m.id);
   h1.id = "h-module";
-  titleRow.append(h1);
+  titleRow.append(h1, node("span", "mod__id detail-head__id", m.id));
   const chips = node("div", "detail-head__chips");
-  const idChip = node("span", "mod__id", m.id);
-  chips.append(idChip);
   if (m.verified) chips.append(node("span", "chip chip--ok", "已核实"));
   const rc = repoChip(m);
   if (rc) chips.append(rc);
   const ac = autoCheckChip(m);
   if (ac) chips.append(ac);
   if (m.latest && m.latest.prerelease === true) chips.append(node("span", "chip chip--pre", "预发布"));
-  titleRow.append(chips);
+  if (chips.childNodes.length) titleRow.append(chips);
   head.append(titleRow);
 
   const descText = (m.description || "").trim();
@@ -6986,9 +6996,7 @@ function openModuleDetail(params) {
     const card = node("div", "edit-card");
     card.append(node("div", "edit-card__ttl", "缺少模块 ID"));
     const p = node("p", "edit-empty", "请从模块商店点开某个模块；或检查地址里的 id 参数是否完整。 ");
-    const a = node("a", "btn btn--go btn--sm", "返回模块商店");
-    a.href = "#/index";
-    p.append(a);
+    p.append(backPill("#/index", "返回模块商店"));
     card.append(p);
     root.append(card);
     return;
@@ -7027,9 +7035,7 @@ function openModuleDetail(params) {
         ? `${state.indexError} 点下面的按钮再试一次，或者稍后再来。 `
         : `id = ${id} 不在当前模块商店中，可能尚未收录、拼写有误或已被下架。 `
     );
-    const a = node("a", "btn btn--go btn--sm", "返回模块商店");
-    a.href = "#/index";
-    p.append(a);
+    p.append(backPill("#/index", "返回模块商店"));
     card.append(p);
     root.append(card);
     return;
@@ -7190,8 +7196,7 @@ function paintEditView() {
     const card = node("div", "edit-card");
     card.append(node("div", "edit-card__ttl", "模块商店里没有找到这个模块"));
     const p = node("p", "edit-empty", `id = ${id} 不在当前模块商店中，可能尚未收录或已下架。 `);
-    const a = node("a", "mod__who-a", "返回模块商店");
-    a.href = "#/index";
+    const a = backPill("#/index", "返回模块商店");
     p.append(a);
     card.append(p);
     root.append(card);
@@ -7206,10 +7211,9 @@ function paintEditView() {
   head.append(hd);
   const rules = node("ul", "edit-rules");
   for (const text of [
-    "需要先核实酷安身份；每次修改都会公开记下修改人、时间和理由，可追溯、可撤销。",
-    "补充空缺（或索引自动补的占位）且格式正确 → 直接生效；改动已有内容 → 进入社区评议，由其他已核实用户投票。",
-    "评议规则：认可票 ≥3 且比反对票多 ≥3 → 自动生效；反对票 ≥3 且比认可票多 ≥3 → 自动拒绝；满 7 天按多数票结算（无人投票则自动拒绝）。上传者本人仍可直接采纳 / 拒绝 / 撤销。",
-    "源码仓库会拿最新模块包的 sha256 去 GitHub 核对，核对不上不会生效；请勿填写不属于该模块的仓库。",
+    "欢迎一起完善这份模块资料！你了解的每一条信息，都能帮更多人更准确地找到和使用它。",
+    "补充空缺或修正填写有误的地方，改好后提交即可；补充空缺会立即生效，调整已有内容会交给社区伙伴一起确认。",
+    "不用一次写全，先从你有把握的字段开始；提交前尽量确认信息真实、有依据就好。",
   ]) {
     rules.append(node("li", null, text));
   }
@@ -7218,9 +7222,9 @@ function paintEditView() {
 
   if (!token) {
     const auth = node("div", "edit-card");
-    auth.append(node("div", "edit-card__ttl", "先核实酷安身份"));
-    const p = node("p", "edit-empty", "任何有酷安账号（Lv2 及以上）的人都可以参与完善资料。核实身份后回到这里即可编辑。");
-    const a = node("a", "btn btn--go btn--sm", "去核实身份 →");
+    auth.append(node("div", "edit-card__ttl", "欢迎参与模块共建"));
+    const p = node("p", "edit-empty", "核实酷安身份后，就可以回到这里补充和修订资料了。");
+    const a = node("a", "btn btn--go btn--sm", "核实身份");
     a.href = editIdentityHref(id);
     p.append(" ");
     p.append(a);
@@ -7309,8 +7313,11 @@ function paintEditView() {
   const actions = node("div", "edit-actions");
   const submitBtn = node("button", "btn btn--go", "提交修改");
   submitBtn.type = "button";
-  const back = node("a", "btn btn--ghost btn--sm", parseHash().name === "module" ? "返回模块详情" : "返回模块商店");
-  back.href = parseHash().name === "module" ? moduleDetailHash(id, "info") : "#/index";
+  const back = backPill(
+    parseHash().name === "module" ? moduleDetailHash(id, "info") : "#/index",
+    parseHash().name === "module" ? "返回模块详情" : "返回模块商店"
+  );
+  back.classList.add("edit-actions__back");
   actions.append(submitBtn, back);
   form.append(actions);
 
@@ -7986,8 +7993,8 @@ function commentPanel(m) {
   box.append(ta, bar);
 
   const guest = node("div", "cmt__guest");
-  guest.append(node("span", null, "验证酷安身份后可以在这里评论。"));
-  const guestGo = node("a", "btn btn--ghost btn--sm", "验证酷安身份后可评论");
+  guest.append(node("span", "cmt__guest-txt", "核实酷安身份后，就可以在这里参与评论了。"));
+  const guestGo = node("a", "btn btn--go btn--sm cmt__guest-go", "核实身份");
   guestGo.href = "#/identity";
   guest.append(guestGo);
   composer.append(box, guest);

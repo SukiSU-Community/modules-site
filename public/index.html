@@ -460,8 +460,8 @@
                 </svg>
               </span>
               <div class="authbar__ttl">尚未完成身份核实</div>
-              <a class="btn btn--go btn--sm authbar__cta" href="#/identity">前往核实<span class="authbar__arrow" aria-hidden="true">→</span></a>
-              <p class="authbar__sub">可以先填写内容；点击「上传前确认」时需要完成一次身份核实，此后 <b>90 天</b>内无需重复核实。</p>
+              <a class="btn btn--go btn--sm authbar__cta" href="#/identity">核实身份<span class="authbar__arrow" aria-hidden="true">→</span></a>
+              <p class="authbar__sub">进行模块上传（投稿）之前，我们需要确认、核实上传者酷安身份。</p>
             </div>
 
             <ul class="gate" id="gate" aria-label="提交前自检"></ul>
@@ -482,10 +482,10 @@
         <div class="hero rise">
           <div class="hero__row">
             <h1 id="h-index">模块<span class="hi">商店</span></h1>
-            <label class="mirror" for="ck-mirror" title="GitHub 直连在国内不稳定；打开后下载走国内加速镜像（自动选当前最快的线路）">
+            <label class="mirror" for="ck-mirror" title="GitHub 直连在国内不稳定；打开「国内下载加速」后下载走国内加速镜像（自动选当前最快的线路）">
               <input type="checkbox" id="ck-mirror" />
               <span class="mirror__track" aria-hidden="true"></span>
-              <span class="mirror__txt">国内镜像</span>
+              <span class="mirror__txt">国内下载加速</span>
             </label>
           </div>
           <p class="readout" id="index-readout" aria-live="polite"></p>
@@ -822,7 +822,7 @@
       <!-- ====================== 05 身份验证（前置步骤：不在顶栏里，只能从上传页被送进来） ====================== -->
       <section class="view" id="view-identity" aria-labelledby="h-identity">
         <div class="hero rise">
-          <h1 id="h-identity">验证<span class="hi">身份</span></h1>
+          <h1 id="h-identity">核实<span class="hi">身份</span></h1>
           <p class="hero__lede" id="identity-lede">
             完成身份核实与自动检查后，模块包会进入模块商店与公开仓库。
             模块在他人设备上以 <b>root 权限</b>运行，恶意模块包可能造成严重影响，
@@ -831,7 +831,13 @@
           </p>
         </div>
 
-        <p class="field__help" style="margin:-4px 0 14px"><a href="#/submit">← 返回上传页</a>，稍后再核实。</p>
+        <div class="identity-back">
+          <a class="detail__back" href="#/submit">
+            <svg class="ic" width="15" height="15" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M14.5 5.5 8 12l6.5 6.5" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" /></svg>
+            <span>返回上传页</span>
+          </a>
+          <span class="identity-back__hint">稍后再核实。</span>
+        </div>
 
         <form class="idform rise" id="idform" novalidate>
           <section class="panel" aria-labelledby="pid1t">
@@ -992,20 +998,20 @@
             <circle cx="12" cy="16.2" r="1.1" fill="currentColor" stroke="none" />
           </svg>
           <div>
-            <div class="warn__ttl" id="auth-ttl">身份核实</div>
+            <div class="warn__ttl" id="auth-ttl">核实身份</div>
             <p class="warn__sub">需要核实你的酷安身份；完成一次核实后，90 天内无需重复核实。</p>
           </div>
         </div>
         <div class="warn__body">
           <ul class="ticks ticks--flat">
-            <li><span class="tick__txt">模块在他人设备上以 <b>root 权限</b>运行，因此必须能够确认上传者身份。</span></li>
+            <li><span class="tick__txt">模块在他人设备上以 <b>root 权限</b>运行，因此要确认上传者身份。</span></li>
             <li><span class="tick__txt">核实只需一步：将本页生成的<b>签名串</b>写入酷安签名，系统读取一次即可确认。</span></li>
             <li><span class="tick__txt">核实通过后，右上角会显示<b>酷安头像</b>；点击可查看上传记录或<b>退出当前身份</b>。</span></li>
           </ul>
         </div>
         <div class="warn__ft">
           <button type="button" class="btn btn--ghost" id="auth-later">稍后核实</button>
-          <button type="button" class="btn btn--go" id="auth-go">前往身份核实</button>
+          <button type="button" class="btn btn--go" id="auth-go">核实身份</button>
         </div>
       </div>
     </div>

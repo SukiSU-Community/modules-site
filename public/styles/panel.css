@@ -969,6 +969,7 @@ textarea:focus {
   border-radius: var(--r);
   background: var(--panel-3);
   color: var(--ink);
+  text-decoration: none;
   cursor: pointer;
   transition: transform 0.14s var(--ease), background 0.16s var(--ease),
     border-color 0.16s var(--ease), color 0.16s var(--ease);
@@ -2191,8 +2192,25 @@ textarea:focus {
 }
 .mod__hd {
   display: flex;
-  gap: 10px;
+  gap: 8px 10px;
+  align-items: center;
+  flex-wrap: wrap;
+}
+.mod__ttl {
+  display: flex;
   align-items: baseline;
+  gap: 8px;
+  flex: 1 1 auto;
+  min-width: 0;
+  flex-wrap: wrap;
+}
+.mod__chips {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 6px;
+  flex: 0 0 auto;
+  margin-left: auto;
   flex-wrap: wrap;
 }
 .mod__nm {
@@ -2240,14 +2258,14 @@ textarea:focus {
   gap: 6px;
   color: var(--amber-ink);
   text-decoration: none;
-  background: var(--amber-fill);
-  border: 1px solid color-mix(in srgb, var(--amber-hot) 62%, #000);
+  background: color-mix(in srgb, var(--amber-fill) 68%, #fff);
+  border: 1px solid color-mix(in srgb, var(--amber-hot) 38%, #fff);
   border-radius: var(--r);
   padding: 6px 13px;
   font: 700 12.5px/1.4 var(--sans);
   letter-spacing: 0.01em;
   white-space: nowrap;
-  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.28), 0 6px 16px -10px var(--amber-glow);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.45), 0 4px 12px -10px var(--amber-glow);
   transition: background 0.16s var(--ease), border-color 0.16s var(--ease), color 0.16s var(--ease),
     box-shadow 0.16s var(--ease), transform 0.16s var(--ease);
 }
@@ -2265,9 +2283,9 @@ textarea:focus {
 .mod__dl:hover,
 .mod__dl:focus-visible {
   color: var(--amber-ink);
-  background: var(--amber-hot);
-  border-color: var(--amber-hot);
-  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.34), 0 10px 22px -12px var(--amber-glow);
+  background: var(--amber-fill);
+  border-color: color-mix(in srgb, var(--amber-hot) 62%, #fff);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.5), 0 10px 22px -12px var(--amber-glow);
   transform: translateY(-1px);
 }
 .mod__dl:active {
@@ -2637,18 +2655,28 @@ textarea:focus {
   color: var(--red);
 }
 
-/* 未登录时顶上的那一条：一句说明 + 一个直达身份页的入口。 */
+/* 未登录时的提示条：暖色提示底 + 主操作按钮，和全站按钮保持同一套视觉。 */
 .cmt__guest {
   display: flex;
   align-items: center;
-  gap: 10px;
+  justify-content: space-between;
+  gap: 12px;
   flex-wrap: wrap;
   margin-top: 10px;
-  padding: 10px 12px;
-  border: 1px dashed var(--line);
+  padding: 12px 14px;
+  border: 1px solid var(--amber-line);
   border-radius: var(--r);
-  color: var(--ink-3);
-  font-size: 12.5px;
+  background: var(--amber-wash);
+  color: var(--ink-2);
+  font-size: 13px;
+  line-height: 1.6;
+}
+.cmt__guest-txt {
+  flex: 1 1 180px;
+}
+.cmt__guest-go {
+  flex: 0 0 auto;
+  white-space: nowrap;
 }
 
 .cmt__list {
@@ -6506,6 +6534,20 @@ a.edit-hist__btn {
   outline: none;
   box-shadow: 0 0 0 2px var(--ring);
 }
+.identity-back {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px 10px;
+  margin: -4px 0 14px;
+}
+.identity-back__hint {
+  font-size: 12.5px;
+  color: var(--ink-3);
+}
+.edit-actions .detail__back {
+  align-self: center;
+}
 /* 详情页返回行右侧的镜像开关：保持单行胶囊，不再套用窄屏上下堆叠规则。 */
 .detail__topbar .detail__mirror {
   flex-direction: row;
@@ -6557,6 +6599,11 @@ a.edit-hist__btn {
   flex-wrap: wrap;
   gap: 6px;
   align-items: center;
+  justify-content: flex-end;
+  margin-left: auto;
+}
+.detail-head__id {
+  flex: none;
 }
 .detail-head__ds {
   margin: 8px 0 0;
