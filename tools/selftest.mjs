@@ -1337,18 +1337,20 @@ async function main() {
     /\.bezel__in\s*\{[^}]*flex-wrap: nowrap/.test(panelCss)
   );
   check(
-    "顶栏导航五项按定好的顺序排：上传模块 → 模块商店 → 举报与处置 → 管理器下载 → 说明",
+    "顶栏导航五项按定好的顺序排：上传模块 → 模块商店 → 举报与处置 → TsukiSU管理器 → 说明",
     (() => {
       const nav = (formHtml.match(/<nav class="nav" id="nav"[\s\S]*?<\/nav>/) || [""])[0];
       const labels = [...nav.matchAll(/<a\b[^>]*>([^<]+)<\/a>/g)].map((m) => m[1].trim());
-      return labels.join("→") === "上传模块→模块商店→举报与处置→管理器下载→说明";
+      return labels.join("→") === "上传模块→模块商店→举报与处置→TsukiSU管理器→说明";
     })()
   );
   check(
-    "管理器下载指向本仓库最新 Release：HTML 兜底链接 + config 的仓库与 Release 页都在",
-    /<a href="https:\/\/github\.com\/yufeng-liang\/TsukiSU\/releases\/latest" data-manager-download>管理器下载<\/a>/.test(formHtml) &&
-      CONFIG.MANAGER_REPO === "yufeng-liang/TsukiSU" &&
-      CONFIG.MANAGER_RELEASE_PAGE === "https://github.com/yufeng-liang/TsukiSU/releases/latest"
+    "顶栏「TsukiSU管理器」直达本仓库主页，导语里的同名入口也指向同一地址",
+    /<a href="https:\/\/github\.com\/yufeng-liang\/TsukiSU">TsukiSU管理器<\/a>/.test(formHtml) &&
+      !/data-manager-download/.test(formHtml) &&
+      formHtml.includes(
+        '上传模块包，自动收录到<a href="https://github.com/yufeng-liang/TsukiSU">TsukiSU管理器</a>内置模块商店，可一键安装。'
+      )
   );
   check(
     "导航溢出收进「⋯」：按钮带 aria-haspopup/aria-controls、默认 hidden，菜单是浮层容器",

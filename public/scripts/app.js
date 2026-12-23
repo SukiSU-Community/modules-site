@@ -3213,6 +3213,8 @@ function syncManagerLinks() {
 }
 
 function bindManagerDownload() {
+  // 顶栏改为直达仓库主页后不再有下载链接：没有目标就不去请求 GitHub API。
+  if (!document.querySelector("a[data-manager-download]")) return;
   syncManagerLinks();
   // 链接解析不阻塞首屏：解析到了把 href 换成 APK 直链，没解析到就继续指向 Release 页。
   lookupManagerApk().then(() => syncManagerLinks());
