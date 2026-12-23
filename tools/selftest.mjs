@@ -4315,8 +4315,9 @@ async function main() {
         /function resolveMdUrl\(raw, baseUrl, isImage\)/.test(appSrc) &&
         /if \(u\.protocol !== "https:" && u\.protocol !== "http:"\) return "";/.test(appSrc) &&
         /if \(isImage && u\.protocol !== "https:"\) return "";/.test(appSrc) &&
+        /function sanitizeInlineHtmlTag\(/.test(appSrc) &&
         /function renderMarkdown\(md, baseUrl, linkBaseUrl\)/.test(appSrc) &&
-        /s = escHtml\(String\(text \|\| ""\)\)/.test(appSrc) &&
+        /s = escHtml\(s\)/.test(appSrc) &&
         /https:\/\/raw\.githubusercontent\.com\/\$\{ownerRepo\}\/\$\{branch\}\//.test(appSrc) &&
         /fetchModuleReadme\(m\)/.test(appSrc),
       "README 是外部内容，不先转义/校验 URL 会把脚本带进页面"
@@ -4326,6 +4327,28 @@ async function main() {
       /for \(const branch of \["HEAD", "main", "master"\]\)/.test(appSrc) &&
         /raw\.githubusercontent\.com\/\$\{ownerRepo\}\/\$\{branch\}\//.test(appSrc),
       "main/master 并排抢答会让旧分支的过期 README 抢先显示"
+    );
+    check(
+      "详情页自述支持 GitHub 风格表格、徽章嵌套链接与白名单 HTML 标签（<kbd>/<details>/居中容器）",
+      /function splitTableRow\(/.test(appSrc) &&
+        /function isTableDelimiterLine\(/.test(appSrc) &&
+        /md__table-wrap/.test(appSrc) &&
+        /unescHtml\(imgUrl\)/.test(appSrc) &&
+        /md-badge/.test(appSrc) &&
+        /md-align-center/.test(appSrc) &&
+        /md__details/.test(appSrc) &&
+        /sanitizeInlineHtmlTag\(tag, baseUrl, linkBaseUrl\)/.test(appSrc),
+      "README 里的徽章、表格和 <kbd>/<details> 等标签要像 GitHub 一样渲染，同时不能执行脚本"
+    );
+    check(
+      "版本 tab 按 GitHub Release 判定最新版与 Pre-release，并展示更新日志",
+      /function pickLatestRelease\(/.test(appSrc) &&
+        /const latestRelease = pickLatestRelease\(releases\)/.test(appSrc) &&
+        /chip--pre", "Pre-release"/.test(appSrc) &&
+        /ver__notes/.test(appSrc) &&
+        /fetchModuleReleases\(m\)/.test(appSrc) &&
+        !/const isLatest = i === 0;/.test(appSrc),
+      "最新版必须是正式版（仓库有 Pre-release 时不能被更高的 versionCode 抢走），每条 Release 都要能带出更新日志"
     );
     check(
       "详情页复用评论与共建：评论面板全局按 data-mid 现查，共建表单可挂进详情页",
@@ -4501,6 +4524,33 @@ async function main() {
         /CLOUDFLARE_ACCOUNT_ID/.test(syncWorkflowSrc) &&
         /steps\.sync\.outputs\.changed == 'true'/.test(syncWorkflowSrc),
       "同步脚本不能请求 Cloudflare 镜像，抓取失败不能清掉旧 JSON；索引更新后要能立即触发，数据变化后要在同一工作流里部署（GITHUB_TOKEN 的 push 不会再触发别的 workflow）"
+    );
+    const extrasScriptPath = resolve(dirname(fileURLToPath(import.meta.url)), "sync-module-extras.mjs");
+    const extrasWorkflowPath = resolve(dirname(fileURLToPath(import.meta.url)), "../.github/workflows/sync-module-extras.yml");
+    const extrasScriptSrc = existsSync(extrasScriptPath) ? readFileSync(extrasScriptPath, "utf8") : "";
+    const extrasWorkflowSrc = existsSync(extrasWorkflowPath) ? readFileSync(extrasWorkflowPath, "utf8") : "";
+    check(
+      "README 与 Releases 由 GitHub Actions 同步成静态 JSON：网页只读 Pages 静态文件，不直连 GitHub API、不经过 Worker",
+      extrasScriptSrc.length > 0 &&
+        /join\(ROOT, "public", "data", "readmes"\)/.test(extrasScriptSrc) &&
+        /join\(ROOT, "public", "data", "releases"\)/.test(extrasScriptSrc) &&
+        /function fetchModuleReadmeForSync\(/.test(extrasScriptSrc) &&
+        /function fetchReleasesForRepo\(/.test(extrasScriptSrc) &&
+        /releases\?per_page=\$\{REPO_LIST_LIMIT\}/.test(extrasScriptSrc) &&
+        /for \(const branch of \["HEAD", "main", "master"\]\)/.test(extrasScriptSrc) &&
+        extrasWorkflowSrc.length > 0 &&
+        /cron:/.test(extrasWorkflowSrc) &&
+        /repository_dispatch:/.test(extrasWorkflowSrc) &&
+        /workflow_dispatch:/.test(extrasWorkflowSrc) &&
+        /contents: write/.test(extrasWorkflowSrc) &&
+        /GITHUB_TOKEN: \$\{\{ secrets\.GITHUB_TOKEN \}\}/.test(extrasWorkflowSrc) &&
+        /node tools\/sync-module-extras\.mjs/.test(extrasWorkflowSrc) &&
+        /wrangler@4 pages deploy dist/.test(extrasWorkflowSrc) &&
+        /steps\.sync\.outputs\.changed == 'true'/.test(extrasWorkflowSrc) &&
+        /\.\.\/data\/readmes\//.test(appSrc) &&
+        /\.\.\/data\/releases\//.test(appSrc) &&
+        !/api\.github\.com\/repos\/\$\{[^}]*\}\/releases/.test(appSrc.slice(appSrc.indexOf("async function fetchModuleReleases"), appSrc.indexOf("async function fetchModuleReleases") + 800)),
+      "README/Releases 不能再由浏览器实时打 GitHub；每仓库一次 Releases 请求并缓存为静态 JSON，访问者只读 Cloudflare Pages 静态资源，不占 Worker 额度"
     );
   }
 

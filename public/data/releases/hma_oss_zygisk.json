@@ -1,0 +1,278 @@
+{
+  "ok": true,
+  "id": "hma_oss_zygisk",
+  "repo": "frknkrc44/HMA-OSS",
+  "releases": [
+    {
+      "tag_name": "oss-179",
+      "name": "oss-179",
+      "body": "Prepare the new version (#197) with New Crowdin updates (#193)\n\nWe did so many things in this release, but here is a summary of them, and some behavior changes.\n\nBehavior changes:\n\n- Hiding apps from the Play Store now requires you to use the \"X additional apps invisible\" section to match the presets' behavior. A toggle may be added to ignore the risky apps protection in next releases.\n- This version will not cover the ADB detection through Broadcast events anymore, because it was futile. You should disable USB debugging while not using it, for your safety.\n\nHighlights:\n\n- Rewrite ContentProviderHook to fix all known detections\n- Fix race conditions for Android 12 or below\n- Fix crashes in some Android 12 ROMs\n- Refactor logging options (moved into a separate menu)\n- Fix some permissions related detections (it was a bug caused by Google, this addition patches an Android bug)\n- Add new hooks to cover more areas for potential package detections (more hooks may be added later)\n- Fix vold app data isolation issues for initial sdk < 29 devices (by @Zaptyp)\n- Add another search path for getArchivedPackage (by @ad4mts)\n- Update all dependencies\n- Other fixes, improvements and (maybe) new bugs\n\n---------\n\nCo-authored-by: Patryk <43276401+Zaptyp@users.noreply.github.com>\nCo-authored-by: Ayham <joe0hauk@gmail.com>",
+      "prerelease": false,
+      "published_at": "2026-12-11T12:19:10Z",
+      "created_at": "2026-12-11T12:15:08Z",
+      "html_url": "https://github.com/frknkrc44/HMA-OSS/releases/tag/oss-179"
+    },
+    {
+      "tag_name": "oss-177",
+      "name": "oss-177",
+      "body": "Publish oss-177 release (#183) with Crowdin updates (#188)\n\nChangelog:\n\n- Fix Android 17 QPR3 Beta 4 support\n- Check and fix issues in whole project\n- Add extra settings per-app (you don't need to create settings templates for any app-specific settings anymore, such as android_id)\n- Apply reworks on in-app icons\n- Improve logging performance a bit\n- Cleanup whole project for unused resources\n- Other fixes, improvements and new bugs (?)\n\n---------\n\nCo-Authored-By: ymuuuu <168992349+ymuuuu@users.noreply.github.com>\nCo-authored-by: 由风 <youfeng11@outlook.com>\nCo-authored-by: Dev4Mod <wellingtonmods@gmail.com>",
+      "prerelease": false,
+      "published_at": "2026-11-18T20:40:00Z",
+      "created_at": "2026-11-18T20:13:06Z",
+      "html_url": "https://github.com/frknkrc44/HMA-OSS/releases/tag/oss-177"
+    },
+    {
+      "tag_name": "oss-175",
+      "name": "oss-175",
+      "body": "Prepare for new version (#164) with New Crowdin updates (#160)\n\nWe've implemented so many things in this release, but here are some highlights:\n\n- Add support for Android 17 QPR3 Beta 1 and later (not guaranteed for Beta 4 and above; we can't predict the future)\n- Make system apps visible in the target app list when enabled\n- Remove the WebView protection\n- Try to fix app-list-hiding detection in a better way (it may still be detected on some OEM ROMs because of aggressive inlining)\n- Add hooks for usage stats-based detections\n- Switch to AGP 9.x\n- Refactor the about screen a bit\n- Add new apps to the presets\n- Add support for the external managers (it listens for changes in config.json)\n- Remove some unnecessary hooks\n- Refactor the hooking API a bit\n\nAlso thanks for translators, they did an amazing job to fix existing translations in this release.\n\n---------\n\nCo-authored-by: baaad <verybaaad@outlook.com>\nCo-authored-by: qosq <80569545+qosq@users.noreply.github.com>\nCo-authored-by: MONA <121730102+MeowDump@users.noreply.github.com>\nCo-authored-by: IslamIssa1997 <IslamIssa1997@users.noreply.github.com>\nCo-authored-by: lunar <80996357+mzggr0914@users.noreply.github.com>",
+      "prerelease": false,
+      "published_at": "2026-11-06T10:37:27Z",
+      "created_at": "2026-11-06T10:32:43Z",
+      "html_url": "https://github.com/frknkrc44/HMA-OSS/releases/tag/oss-175"
+    },
+    {
+      "tag_name": "oss-174",
+      "name": "oss-174",
+      "body": "New Crowdin updates (#160)",
+      "prerelease": false,
+      "published_at": "2026-11-06T10:18:01Z",
+      "created_at": "2026-11-06T10:11:21Z",
+      "html_url": "https://github.com/frknkrc44/HMA-OSS/releases/tag/oss-174"
+    },
+    {
+      "tag_name": "oss-173",
+      "name": "oss-173",
+      "body": "Merge the new version\n\nWe changed so many things in this release, but here is a summary:\n\n- Try to patch all known ContentProvider and Broadcast based detections\n- Add 16K page size support\n- Implement another Zygisk framework check, I hope this one will be better than the older one\n- Add new shiny icons, thanks to OukaroMF\n- Add support for Android 17 QPR2\n- Fix light/dark theme bugs\n\naaaand of course other fixes, improvements and new bugs!\n\n---------\n\nCo-authored-by: baaad <verybaaad@outlook.com>\nCo-authored-by: HelloWorld <184126501+helloworld2540@users.noreply.github.com>\nCo-authored-by: OukaroMF <107784230+OukaroMF@users.noreply.github.com>\nCo-authored-by: fawyrad <74280293+fawyrad@users.noreply.github.com>\nCo-authored-by: H3XÐΛΞMѲИ <42803553+H3XDaemon@users.noreply.github.com>",
+      "prerelease": false,
+      "published_at": "2026-09-30T00:43:24Z",
+      "created_at": "2026-09-30T00:38:01Z",
+      "html_url": "https://github.com/frknkrc44/HMA-OSS/releases/tag/oss-173"
+    },
+    {
+      "tag_name": "oss-168",
+      "name": "oss-168",
+      "body": "New Crowdin updates (#125) with Prepare the new Zygisk version (#128)\n\nWe fixed a few possible detection points and (I hope) improved whole code quality.\n\nYou can read https://github.com/frknkrc44/HMA-OSS/pull/128 for more details.\n\nCo-authored-by: Nờ Lê Lộc <141159425+nleloc@users.noreply.github.com>\nCo-authored-by: Sherry <77902908+yiteei@users.noreply.github.com>\nand others; who contributed as developer, tester, translator or user.",
+      "prerelease": false,
+      "published_at": "2026-09-13T20:03:29Z",
+      "created_at": "2026-09-13T19:57:09Z",
+      "html_url": "https://github.com/frknkrc44/HMA-OSS/releases/tag/oss-168"
+    },
+    {
+      "tag_name": "oss-166",
+      "name": "oss-166",
+      "body": "New Crowdin updates (#117) with new Zygisk version (#119)\n\nTry to add \"Fix the issue\" button for HMA/HMAL\nAdd \"reset config\" option\nAdd \"ignore for presets\" option (the listed apps will be ignored from the presets)\nFix Android 12 startActivity detection\nFix Termux crash for F-Droid version\nFix JsonConfig cast check crash\nFix getFileName(...) crash\nFix dark theme selector\nReorganize the settings screen\nAdd sub-menu indicators\nAdd preset cache (again)\nOptimize logging\nImport translations\nOther fixes and improvements",
+      "prerelease": false,
+      "published_at": "2026-08-09T11:46:07Z",
+      "created_at": "2026-08-09T11:26:38Z",
+      "html_url": "https://github.com/frknkrc44/HMA-OSS/releases/tag/oss-166"
+    },
+    {
+      "tag_name": "oss-164",
+      "name": "oss-164",
+      "body": "New Crowdin updates (#97) with Replace the LSPosed backend (#84)",
+      "prerelease": false,
+      "published_at": "2026-07-10T08:23:38Z",
+      "created_at": "2026-07-10T08:19:37Z",
+      "html_url": "https://github.com/frknkrc44/HMA-OSS/releases/tag/oss-164"
+    },
+    {
+      "tag_name": "oss-162",
+      "name": "oss-162",
+      "body": "",
+      "prerelease": false,
+      "published_at": "2026-06-28T13:52:06Z",
+      "created_at": "2026-06-28T13:45:32Z",
+      "html_url": "https://github.com/frknkrc44/HMA-OSS/releases/tag/oss-162"
+    },
+    {
+      "tag_name": "oss-161",
+      "name": "oss-161",
+      "body": "Backport Zygisk changes to LSPosed-based manager (#96) with Crowdin updates (#82)\n\nCo-authored-by: OukaroMF <107784230+OukaroMF@users.noreply.github.com>",
+      "prerelease": false,
+      "published_at": "2026-04-20T09:27:20Z",
+      "created_at": "2026-04-20T09:22:19Z",
+      "html_url": "https://github.com/frknkrc44/HMA-OSS/releases/tag/oss-161"
+    },
+    {
+      "tag_name": "oss-158",
+      "name": "oss-158",
+      "body": "Refactor to support Work Profile and Private Space (#80)\n\n* Note that \"Force stop and launch\" and \"Launch\" options will not launch the target app when it is in the work profile or private space, it will only save the configuration. This issue will be addressed later.\n\n---------\n\nCo-authored-by: frknkrc44 <krc440002@gmail.com>",
+      "prerelease": false,
+      "published_at": "2026-02-18T16:56:05Z",
+      "created_at": "2026-02-18T16:50:26Z",
+      "html_url": "https://github.com/frknkrc44/HMA-OSS/releases/tag/oss-158"
+    },
+    {
+      "tag_name": "oss-157",
+      "name": "oss-157",
+      "body": "Merge oss_next changes (#78) with #79 and #76\n\n- Fix crash when a misconfigured backup was restored\n- Add extra MT Manager packages into the sus_apps\n- New Crowdin updates (big thanks to the translators for their effort)",
+      "prerelease": false,
+      "published_at": "2026-02-14T14:40:14Z",
+      "created_at": "2026-02-14T14:35:00Z",
+      "html_url": "https://github.com/frknkrc44/HMA-OSS/releases/tag/oss-157"
+    },
+    {
+      "tag_name": "oss-154",
+      "name": "oss-154",
+      "body": "Fix compatibility with Samsung (#74) with oss_next changes (#75) and Crowdin updates (#72)\n\nCo-authored-by: 清 <48470201+SoClear@users.noreply.github.com>",
+      "prerelease": false,
+      "published_at": "2026-02-05T17:09:03Z",
+      "created_at": "2026-02-05T17:03:33Z",
+      "html_url": "https://github.com/frknkrc44/HMA-OSS/releases/tag/oss-154"
+    },
+    {
+      "tag_name": "oss-151",
+      "name": "oss-151",
+      "body": "Merge hotfix (#69) with Crowdin updates (#67)\n\n* Add configLock to filter count\n* Add PM event count increaser to getPackageStates\n* Improve writeConfig",
+      "prerelease": false,
+      "published_at": "2026-01-28T09:49:59Z",
+      "created_at": "2026-01-28T09:44:59Z",
+      "html_url": "https://github.com/frknkrc44/HMA-OSS/releases/tag/oss-151"
+    },
+    {
+      "tag_name": "oss-149",
+      "name": "oss-149",
+      "body": "Merge new oss-next changes (#66) with new Crowdin updates (#64)\n\n- Remove the old style filter count\n- Fix a possible detection hole\n- Add filter stats (these stats can be wrong sometimes - especially for the disabled apps, it will be fixed later)\n- Move some of logs into the new verbose channel (this type of logs will be available for debug builds)\n- Other fixes and improvements",
+      "prerelease": false,
+      "published_at": "2026-01-27T12:41:26Z",
+      "created_at": "2026-01-27T12:36:08Z",
+      "html_url": "https://github.com/frknkrc44/HMA-OSS/releases/tag/oss-149"
+    },
+    {
+      "tag_name": "oss-147",
+      "name": "oss-147",
+      "body": "Merge new changes\n\n- New Crowdin updates (#59)\n- Revamped doc layout (#60 - Neebe3289)\n- Merge oss-next changes (#61)\n  - Upload translators.json for RB compatibility\n  - Add cache for presets (it will decrease the boot time)\n  - Add threads for presets again (I assume it was required from beginning)\n  - Other fixes and improvements\n- Add more Detectors (#62 - Yurii0307)\n- Remove animations when it's disabled in system settings (#63 - stevenxxiu)\n\nCo-authored-by: Neebe3289 <neebexd@gmail.com>\nCo-authored-by: Yurii0307 <nguyenvovantai1@gmail.com>\nCo-authored-by: Steven Xu <stevenxxiu@users.noreply.github.com>",
+      "prerelease": false,
+      "published_at": "2026-01-13T13:51:33Z",
+      "created_at": "2026-01-13T13:44:51Z",
+      "html_url": "https://github.com/frknkrc44/HMA-OSS/releases/tag/oss-147"
+    },
+    {
+      "tag_name": "oss-141",
+      "name": "oss-141",
+      "body": "OneUI fixes and other improvements (#58) with Crowdin updates (#57)\n\n- Remove split APK checks for preset lists, it will reduce boot time a lot (also remove thread for loading the preset lists, looks like it is not required anymore)\n- Remove applyPostResolutionFilter hook for Samsung stock ROM\n- Improve several preset loaders\n- Add new apps into preset lists\n- Other fixes and improvements",
+      "prerelease": false,
+      "published_at": "2026-01-06T14:37:01Z",
+      "created_at": "2026-01-06T14:31:52Z",
+      "html_url": "https://github.com/frknkrc44/HMA-OSS/releases/tag/oss-141"
+    },
+    {
+      "tag_name": "oss-139",
+      "name": "oss-139",
+      "body": "Prepare for a new version (#56) with Crowdin updates (#52)\n\n- Add applyPostResolutionFilter to prevent querying activities (fixes #55)\n- Fix several theming issues\n- Fix \"module not activated\" issue after boot\n- Other fixes and improvements",
+      "prerelease": false,
+      "published_at": "2026-01-05T21:12:36Z",
+      "created_at": "2026-01-05T21:07:34Z",
+      "html_url": "https://github.com/frknkrc44/HMA-OSS/releases/tag/oss-139"
+    },
+    {
+      "tag_name": "oss-137",
+      "name": "oss-137",
+      "body": "Welcome to new version (#51) with Crowdin updates (#47)\n\n- Fix crash-like feature\n- Redesign AppSettingsFragment\n- Try to reduce the memory usage on boot\n- Try to adapt the IzzyOnDroid requirements\n- Add \"error-only log\" feature\n- Add some new hooks to cover more install source checks\n- Fix Xiaomi related crashes for app icon loader\n- Add new apps into preset lists (#49)\n- Add \"Bulk config wizard\"\n- Other fixes and improvements",
+      "prerelease": false,
+      "published_at": "2025-12-31T08:43:03Z",
+      "created_at": "2025-12-31T08:38:19Z",
+      "html_url": "https://github.com/frknkrc44/HMA-OSS/releases/tag/oss-137"
+    },
+    {
+      "tag_name": "oss-135",
+      "name": "oss-135",
+      "body": "Prepare for a new version (#43) with Crowdin updates (#40)\n\n- Add an experimental \"Restrict Zygote permissions\" setting (it basically removes some permissions before the app launched), it can cause crashes/false positives.\n- Add \"extra opposite app list\" setting*\n  This option will allow you to:\n  - Make additional apps visible in blacklist mode\n  - Make additional apps invisible in whitelist mode\n- Add presets back into the app settings when using the whitelist mode (presets will act like blacklist mode)\n- Add new apps into presets (thanks to Jan, Ok and F640)\n- Fix logs screen crash\n- Speed up the load\n\n\\* Note that the non-opposite extra apps has more priority",
+      "prerelease": false,
+      "published_at": "2025-12-20T17:31:59Z",
+      "created_at": "2025-12-20T17:27:27Z",
+      "html_url": "https://github.com/frknkrc44/HMA-OSS/releases/tag/oss-135"
+    },
+    {
+      "tag_name": "oss-133",
+      "name": "oss-133",
+      "body": "Several changes\n\n- Add different launcher icons\n- Improve input method preset\n- Improve settings hiding\n- Add new translations\n- Add \"Random SSAID\" option in settings templates\n- Other fixes and improvements",
+      "prerelease": false,
+      "published_at": "2025-12-01T19:09:30Z",
+      "created_at": "2025-12-01T19:02:52Z",
+      "html_url": "https://github.com/frknkrc44/HMA-OSS/releases/tag/oss-133"
+    },
+    {
+      "tag_name": "oss-130",
+      "name": "oss-130",
+      "body": "New Crowdin updates (#34) with code updates (#35)\n\nCode update PR: https://github.com/frknkrc44/HMA-OSS/pull/35",
+      "prerelease": false,
+      "published_at": "2025-11-17T20:27:12Z",
+      "created_at": "2025-11-17T20:20:01Z",
+      "html_url": "https://github.com/frknkrc44/HMA-OSS/releases/tag/oss-130"
+    },
+    {
+      "tag_name": "oss-127",
+      "name": "oss-127",
+      "body": "Fix some HMA issues and add new functions (#33) with translation updates (#32)\n\n- Fix AppSettingsFragment crash for uninstalled apps\n- Remove package from search query if uninstalled\n- Refresh + sort list when the package status changed\n- Add \"Clear uninstalled app configs\" option\n- Remove LSPlant dependent apps from suspicious apps list\n- Fix some of detections by reverting dev options changes, but do not remove them\n- Optimize imports",
+      "prerelease": false,
+      "published_at": "2025-10-28T09:25:11Z",
+      "created_at": "2025-10-28T09:21:51Z",
+      "html_url": "https://github.com/frknkrc44/HMA-OSS/releases/tag/oss-127"
+    },
+    {
+      "tag_name": "oss-125",
+      "name": "oss-125",
+      "body": "",
+      "prerelease": false,
+      "published_at": "2025-10-24T23:54:21Z",
+      "created_at": "2025-10-24T23:47:02Z",
+      "html_url": "https://github.com/frknkrc44/HMA-OSS/releases/tag/oss-125"
+    },
+    {
+      "tag_name": "oss-123",
+      "name": "oss-123",
+      "body": "New Crowdin updates (#29) with code updates\n\n* Add more apps into presets",
+      "prerelease": false,
+      "published_at": "2025-10-12T17:49:50Z",
+      "created_at": "2025-10-12T17:44:43Z",
+      "html_url": "https://github.com/frknkrc44/HMA-OSS/releases/tag/oss-123"
+    },
+    {
+      "tag_name": "oss-121",
+      "name": "oss-121",
+      "body": "Add new apps into presets, move detector/checker apps into new preset\n\nThis commit also fixes the apps are not hidden from the Play Store.\n\nNOTE: DO NOT enable the \"Detector/Checker apps\" preset for the Play Store, otherwise you cannot check for the Play Integrity.",
+      "prerelease": false,
+      "published_at": "2025-10-11T14:07:30Z",
+      "created_at": "2025-10-11T14:00:37Z",
+      "html_url": "https://github.com/frknkrc44/HMA-OSS/releases/tag/oss-121"
+    },
+    {
+      "tag_name": "oss-120",
+      "name": "oss-120",
+      "body": "Refactor deps, fix Play Integrity checker issue (#28)\n\n* Remove unnecessary dependencies, begin to update current dependencies, convert AboutActivity to AboutFragment\n\n* Fix the Play Integrity checker not working (it adds Play Store to risky package list too)",
+      "prerelease": false,
+      "published_at": "2025-10-11T11:39:28Z",
+      "created_at": "2025-10-11T11:33:49Z",
+      "html_url": "https://github.com/frknkrc44/HMA-OSS/releases/tag/oss-120"
+    },
+    {
+      "tag_name": "oss-119",
+      "name": "oss-119",
+      "body": "Fix 2 detection points, add new apps to presets, add new animations",
+      "prerelease": false,
+      "published_at": "2025-10-10T23:44:34Z",
+      "created_at": "2025-10-10T23:39:52Z",
+      "html_url": "https://github.com/frknkrc44/HMA-OSS/releases/tag/oss-119"
+    },
+    {
+      "tag_name": "oss-118",
+      "name": "oss-118",
+      "body": "New Crowdin updates (#27) with code updates\n\n* Add more apps into presets, fix manage apps screen not visible sometimes",
+      "prerelease": false,
+      "published_at": "2025-10-08T23:21:40Z",
+      "created_at": "2025-10-08T23:16:32Z",
+      "html_url": "https://github.com/frknkrc44/HMA-OSS/releases/tag/oss-118"
+    },
+    {
+      "tag_name": "oss-116",
+      "name": "oss-116",
+      "body": "Big update\n\n- Try to fix bootloop issue on Android 11 MIUI\n- Do not hook for app data isolation if not enabled\n- Do not enforce pre-30 data isolation for system apps\n- Add theme colors again\n- Fix some layout problems\n- Update translations\n- Other fixes and improvements",
+      "prerelease": false,
+      "published_at": "2025-10-03T00:24:55Z",
+      "created_at": "2025-10-03T00:20:09Z",
+      "html_url": "https://github.com/frknkrc44/HMA-OSS/releases/tag/oss-116"
+    }
+  ],
+  "syncedAt": "2026-12-23T15:46:03.982Z"
+}

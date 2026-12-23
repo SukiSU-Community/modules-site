@@ -3662,7 +3662,7 @@ function mineRow(row) {
   head.append(node("span", "mine__id", row.id));
   // 模块名是记录页最想先看到的那一格：没有它，一行「abcdef12」认不出是哪一枚。
   if (row.name) head.append(node("span", "mine__name", row.name));
-  if (row.prerelease === true) head.append(node("span", "chip chip--pre", "预发布"));
+  if (row.prerelease === true) head.append(node("span", "chip chip--pre", "Pre-release"));
   li.append(head);
   const bits = [];
   bits.push(
@@ -5997,7 +5997,7 @@ function modRow(m, q) {
   hd.append(ttl);
   const chips = node("div", "mod__chips");
   if (latest && latest.prerelease === true) {
-    const pre = node("span", "chip chip--pre", "预发布");
+    const pre = node("span", "chip chip--pre", "Pre-release");
     pre.title = "最新版来自仓库的 Pre-release（预发布版本），可能不如正式版稳定";
     chips.append(pre);
   }
@@ -6098,8 +6098,51 @@ function moduleDetailHash(id, tab) {
   return canonicalHash("module", params);
 }
 
-// README 按模块缓存在内存里：同一次会话里来回切 tab 不重复抓。
-const detailView = { id: "", tab: "", missId: "", readme: Object.create(null), feed: Object.create(null) };
+// README 与 Releases 按模块缓存在内存里：同一次会话里来回切 tab 不重复抓。
+// 真正的数据由 GitHub Actions 定时生成到 /data/readmes 与 /data/releases，详情页只读静态 JSON。
+const detailView = {
+  id: "",
+  tab: "",
+  missId: "",
+  readme: Object.create(null),
+  releases: Object.create(null),
+  feed: Object.create(null),
+};
+
+/** 读 Cloudflare Pages 上的站点静态 JSON；不存在或形状不对就返回 null，不抛错。 */
+async function fetchStaticJson(relPath) {
+  try {
+    const target = new URL(relPath, import.meta.url).href;
+    const res = await fetch(target, { headers: { Accept: "application/json" }, cache: "no-cache" });
+    if (!res.ok) return null;
+    const body = await res.json();
+    return body && typeof body === "object" ? body : null;
+  } catch {
+    return null;
+  }
+}
+
+/** 版本条目对应的 GitHub Release 标签；checksums.txt@<branch> 不是 Release。 */
+function releaseTagOfVersion(v) {
+  const tag = String((v && v.repoTag) || "").trim();
+  if (!tag || /^checksums\.txt@/i.test(tag)) return "";
+  return tag;
+}
+
+function moduleHasGithubReleases(m) {
+  if (!detailRepoOwnerRepo(m)) return false;
+  const list = Array.isArray(m && m.versions) ? m.versions : [];
+  return list.some((v) => Boolean(releaseTagOfVersion(v)));
+}
+
+/** 读静态 Releases（一次同步覆盖该仓库最近 30 个 Release），浏览器不直接请求 GitHub API。 */
+async function fetchModuleReleases(m) {
+  const id = String((m && m.id) || "").trim();
+  if (!id) return null;
+  const body = await fetchStaticJson(`../data/releases/${encodeURIComponent(id)}.json`);
+  if (!body || body.ok !== true || !Array.isArray(body.releases)) return null;
+  return body.releases.filter((r) => r && typeof r === "object" && typeof r.tag_name === "string" && r.tag_name.trim());
+}
 
 /** 从 source 里认出酷安帖子链接（/feed/<数字>）；主页链接、网盘链接都不算。 */
 function coolapkFeedUrlOf(source) {
@@ -6516,62 +6559,241 @@ function resolveMdUrl(raw, baseUrl, isImage) {
   }
 }
 
-/** 只处理行内语法；输入先整体转义，再只把受控标签拼回去，所以 README 里的 HTML 不会被执行。 */
+function unescHtml(s) {
+  return String(s || "")
+    .replace(/&amp;/g, "&")
+    .replace(/&lt;/g, "<")
+    .replace(/&gt;/g, ">")
+    .replace(/&quot;/g, '"')
+    .replace(/&#39;/g, "'");
+}
+
+function parseHtmlAttrs(raw) {
+  const out = Object.create(null);
+  const re = /([a-zA-Z_:][\w:.-]*)(?:\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'=<>`]+)))?/g;
+  let m;
+  while ((m = re.exec(String(raw || "")))) {
+    out[m[1].toLowerCase()] = m[2] !== undefined ? m[2] : m[3] !== undefined ? m[3] : m[4] !== undefined ? m[4] : "";
+  }
+  return out;
+}
+
+/**
+ * 只放行 README 里常见的无害 HTML 标签（徽章 <img>/<a>、快捷键 <kbd>、<sub>/<sup>、
+ * 折叠 <details>/<summary>、居中容器等），属性走站点同一套 URL 白名单。
+ * 其它标签一律去掉，不把原始 HTML 直接塞进页面。
+ */
+function sanitizeInlineHtmlTag(raw, baseUrl, linkBaseUrl) {
+  const m = /^<\s*(\/?)\s*([a-zA-Z][a-zA-Z0-9]*)\b([^>]*)>$/.exec(String(raw || "").trim());
+  if (!m) return "";
+  const closing = m[1] === "/";
+  const tag = m[2].toLowerCase();
+  const attrs = closing ? Object.create(null) : parseHtmlAttrs(m[3] || "");
+  if (closing) {
+    if (tag === "center") return "</div>";
+    const closable = new Set([
+      "kbd", "sub", "sup", "b", "strong", "i", "em", "code", "del", "s", "mark",
+      "small", "span", "u", "abbr", "a", "details", "summary", "p", "div",
+    ]);
+    return closable.has(tag) ? `</${tag}>` : "";
+  }
+  if (tag === "br") return "<br>";
+  if (tag === "img") {
+    const src = resolveMdUrl(attrs.src || "", baseUrl, true);
+    if (!src) return "";
+    const dims = [];
+    for (const key of ["width", "height"]) {
+      const val = String(attrs[key] || "").trim();
+      if (/^\d{1,4}(?:px)?$/i.test(val)) dims.push(` ${key}="${escHtml(val)}"`);
+    }
+    return `<img src="${escHtml(src)}" alt="${escHtml(attrs.alt || "")}"${dims.join("")} loading="lazy" decoding="async" referrerpolicy="no-referrer">`;
+  }
+  if (tag === "a") {
+    const href = resolveMdUrl(attrs.href || "", linkBaseUrl || baseUrl, false);
+    return href ? `<a href="${escHtml(href)}" target="_blank" rel="noopener noreferrer">` : "<a>";
+  }
+  if (tag === "center") return '<div class="md-align-center">';
+  if (tag === "p" || tag === "div") {
+    const align = String(attrs.align || "").toLowerCase();
+    return /^(center|left|right)$/.test(align) ? `<${tag} class="md-align-${align}">` : `<${tag}>`;
+  }
+  if (tag === "details") return attrs.open !== undefined ? '<details class="md__details" open>' : '<details class="md__details">';
+  if (tag === "summary") return "<summary>";
+  const allowed = new Set(["kbd", "sub", "sup", "b", "strong", "i", "em", "code", "del", "s", "mark", "small", "span", "u", "abbr"]);
+  if (!allowed.has(tag)) return "";
+  if (tag === "abbr" && attrs.title) return `<abbr title="${escHtml(attrs.title)}">`;
+  return `<${tag}>`;
+}
+
+/** 处理行内 Markdown 与白名单 HTML；原始文本先转义，再只把受控标签拼回去，所以 README 里的脚本不会被执行。 */
 function mdInline(text, baseUrl, linkBaseUrl) {
   const slots = [];
   const keep = (html) => {
     slots.push(html);
     return `\u0000${slots.length - 1}\u0000`;
   };
-  let s = escHtml(String(text || ""));
-  // 行内代码先藏起来，免得里面的星号/下划线被当成强调。
-  s = s.replace(/`([^`\n]+)`/g, (_, code) => keep(`<code>${code}</code>`));
+  let s = String(text == null ? "" : text);
+  // 行内代码先藏起来，免得里面的星号/下划线/尖括号被当成语法。
+  s = s.replace(/`([^`\n]+)`/g, (_, code) => keep(`<code>${escHtml(code)}</code>`));
+  // 裸链接 <https://...>
+  s = s.replace(/<(https?:\/\/[^\s<>]+)>/g, (_, url) => {
+    const href = resolveMdUrl(unescHtml(url), linkBaseUrl || baseUrl, false);
+    if (!href) return escHtml(url);
+    return keep(`<a href="${escHtml(href)}" target="_blank" rel="noopener noreferrer">${escHtml(unescHtml(url))}</a>`);
+  });
+  // 常见 HTML 标签先收进占位符；不认识的标签去掉，不把原始标签塞进 innerHTML。
+  s = s.replace(/<\/?[a-zA-Z][^>\n]*>/g, (tag) => {
+    const safe = sanitizeInlineHtmlTag(tag, baseUrl, linkBaseUrl);
+    return safe === "" ? "" : keep(safe);
+  });
+  s = escHtml(s);
+  // 徽章：[![alt](图片)](链接) —— 必须先于普通图片/链接处理，否则嵌套的链接目标会乱掉。
+  s = s.replace(/\[!\[([^\]]*)\]\(([^)\s]+)(?:\s+"[^"]*")?\)\]\(([^)\s]+)(?:\s+"[^"]*")?\)/g, (_, alt, imgUrl, linkUrl) => {
+    const src = resolveMdUrl(unescHtml(imgUrl), baseUrl, true);
+    if (!src) return keep(alt);
+    const img = `<img class="md-badge-img" src="${escHtml(src)}" alt="${alt}" loading="lazy" decoding="async" referrerpolicy="no-referrer">`;
+    const href = resolveMdUrl(unescHtml(linkUrl), linkBaseUrl || baseUrl, false);
+    if (!href) return keep(img);
+    return keep(`<a class="md-badge" href="${escHtml(href)}" target="_blank" rel="noopener noreferrer">${img}</a>`);
+  });
   // 图片：![alt](url "title")
   s = s.replace(/!\[([^\]]*)\]\(([^)\s]+)(?:\s+"[^"]*")?\)/g, (_, alt, url) => {
-    const href = resolveMdUrl(url, baseUrl, true);
-    if (!href) return keep(escHtml(alt));
-    return keep(`<img src="${escHtml(href)}" alt="${escHtml(alt)}" loading="lazy" decoding="async" referrerpolicy="no-referrer">`);
+    const href = resolveMdUrl(unescHtml(url), baseUrl, true);
+    if (!href) return keep(alt);
+    return keep(`<img src="${escHtml(href)}" alt="${alt}" loading="lazy" decoding="async" referrerpolicy="no-referrer">`);
   });
-  // 链接：[text](url)。链接文字里允许粗体/斜体，但不允许再嵌一层链接。
+  // 链接：[text](url)。链接文字里允许粗体/删除线，但不允许再嵌一层链接。
   // 相对链接按 GitHub 网页地址解析（raw 目录只用于图片，点相对文档链接不该看到源码原文）。
   s = s.replace(/\[([^\]]+)\]\(([^)\s]+)(?:\s+"[^"]*")?\)/g, (_, label, url) => {
-    const href = resolveMdUrl(url, linkBaseUrl || baseUrl, false);
+    const href = resolveMdUrl(unescHtml(url), linkBaseUrl || baseUrl, false);
     const inner = label.replace(/\*\*([^*]+)\*\*/g, "<strong>$1</strong>").replace(/~~([^~]+)~~/g, "<del>$1</del>");
     if (!href) return keep(inner);
     return keep(`<a href="${escHtml(href)}" target="_blank" rel="noopener noreferrer">${inner}</a>`);
   });
-  // 裸链接 <https://...>
-  s = s.replace(/&lt;(https?:\/\/[^\s&]+)&gt;/g, (_, url) => keep(`<a href="${escHtml(url)}" target="_blank" rel="noopener noreferrer">${escHtml(url)}</a>`));
   // 强调 / 删除线
   s = s.replace(/\*\*([^*\n]+)\*\*/g, "<strong>$1</strong>");
   s = s.replace(/__([^_\n]+)__/g, "<strong>$1</strong>");
   s = s.replace(/~~([^~\n]+)~~/g, "<del>$1</del>");
   s = s.replace(/(^|[^*])\*([^*\n]+)\*/g, "$1<em>$2</em>");
   s = s.replace(/(^|[^\w])_([^_\n]+)_/g, "$1<em>$2</em>");
-  s = s.replace(/\u0000(\d+)\u0000/g, (_, i) => slots[Number(i)] || "");
+  // 占位符可能嵌套（例如链接文字里有 <kbd> 或行内代码），多还原几轮直到没有占位符。
+  for (let pass = 0; pass < 6 && /\u0000\d+\u0000/.test(s); pass += 1) {
+    s = s.replace(/\u0000(\d+)\u0000/g, (_, i) => slots[Number(i)] || "");
+  }
   return s;
 }
 
-/** 极简安全的 Markdown 渲染器：标题、段落、围栏代码、引用、列表、分割线与行内语法。 */
-function renderMarkdown(md, baseUrl, linkBaseUrl) {
-  const art = node("article", "md");
-  const lines = String(md || "").replace(/\r\n?/g, "\n").split("\n");
+function splitTableRow(line) {
+  let s = String(line || "").trim();
+  if (s.startsWith("|")) s = s.slice(1);
+  if (s.endsWith("|") && !s.endsWith("\\|")) s = s.slice(0, -1);
+  const cells = [];
+  let cur = "";
+  let code = false;
+  for (let i = 0; i < s.length; i += 1) {
+    const ch = s[i];
+    if (ch === "\\" && s[i + 1] === "|") {
+      cur += "|";
+      i += 1;
+      continue;
+    }
+    if (ch === "`") code = !code;
+    if (ch === "|" && !code) {
+      cells.push(cur.trim());
+      cur = "";
+      continue;
+    }
+    cur += ch;
+  }
+  cells.push(cur.trim());
+  return cells;
+}
+
+function isTableDelimiterLine(line) {
+  if (!line || !line.includes("|") || !line.includes("-")) return false;
+  const cells = splitTableRow(line);
+  return cells.length > 0 && cells.every((c) => /^:?-{1,}:?$/.test(c));
+}
+
+/** Markdown 块级渲染：标题、表格、折叠块、居中容器、段落、围栏代码、引用、列表、分割线。 */
+function renderMdBlocks(lines, baseUrl, linkBaseUrl) {
   const out = [];
   let i = 0;
-  // README 里常见的「独占一行的 HTML 标签」（居中 div、徽章 a/img、p 等）：
-  // 本站不执行也不内嵌原始 HTML，这些标签行直接跳过，避免把标签源码当正文显示。
   const isHtmlTagLine = (line) => /^\s*<\/?[a-zA-Z][\w-]*(\s[^>]*)?\/?>\s*$/.test(line);
+  const inlineTagLineNames = new Set(["img", "a", "span", "kbd", "sub", "sup", "b", "strong", "i", "em", "code", "del", "s", "small", "mark", "u", "abbr"]);
   while (i < lines.length) {
     const line = lines[i];
-    // 单行 `<h2>标题</h2>` 这种简单 HTML 标题按标题文字渲染，其余独占一行的 HTML 标签直接跳过。
-    const htmlHeading = /^\s*<h([1-6])(?:\s[^>]*)?>(.*?)<\/h\1>\s*$/.exec(line);
+    if (!line.trim()) {
+      i += 1;
+      continue;
+    }
+    // 折叠块：<details>…<summary>…</summary>…</details>
+    const detOpen = /^\s*<details\b([^>]*)>\s*$/i.exec(line);
+    if (detOpen) {
+      let j = i + 1;
+      let depth = 1;
+      while (j < lines.length) {
+        if (/^\s*<details\b/i.test(lines[j])) depth += 1;
+        else if (/^\s*<\/details\s*>\s*$/i.test(lines[j])) {
+          depth -= 1;
+          if (depth === 0) break;
+        }
+        j += 1;
+      }
+      if (j < lines.length) {
+        const inner = lines.slice(i + 1, j);
+        i = j + 1;
+        const openAttr = /\bopen\b/i.test(detOpen[1] || "") ? " open" : "";
+        let summaryHtml = "";
+        let rest = inner;
+        const firstSummary = /^\s*<summary\b[^>]*>(.*?)<\/summary>\s*$/i.exec(inner[0] || "");
+        if (firstSummary) {
+          summaryHtml = mdInline(firstSummary[1], baseUrl, linkBaseUrl);
+          rest = inner.slice(1);
+        }
+        out.push(`<details class="md__details"${openAttr}>${summaryHtml ? `<summary>${summaryHtml}</summary>` : ""}${renderMdBlocks(rest, baseUrl, linkBaseUrl)}</details>`);
+        continue;
+      }
+    }
+    // 单行居中/对齐容器：<p align="center"><img ...></p>
+    const oneLineBox = /^\s*<(p|div|center)(?:\s+align\s*=\s*["']?(center|left|right)["']?)?\s*>([\s\S]+?)<\/\1\s*>\s*$/i.exec(line);
+    if (oneLineBox) {
+      const tag = oneLineBox[1].toLowerCase();
+      const align = String(oneLineBox[2] || (tag === "center" ? "center" : "")).toLowerCase();
+      const inner = mdInline(oneLineBox[3], baseUrl, linkBaseUrl);
+      out.push(align ? `<div class="md-align-${align}">${inner}</div>` : `<p>${inner}</p>`);
+      i += 1;
+      continue;
+    }
+    // 多行容器：<p align="center"> / <div align="center"> / <center>
+    const boxOpen = /^\s*<(p|div|center)(?:\s+align\s*=\s*["']?(center|left|right)["']?)?\s*>\s*$/i.exec(line);
+    if (boxOpen) {
+      const tag = boxOpen[1].toLowerCase();
+      const closeRe = new RegExp(`^\\s*</${tag}\\s*>\\s*$`, "i");
+      let j = i + 1;
+      while (j < lines.length && !closeRe.test(lines[j])) j += 1;
+      if (j < lines.length) {
+        const inner = lines.slice(i + 1, j);
+        const align = String(boxOpen[2] || (tag === "center" ? "center" : "")).toLowerCase();
+        i = j + 1;
+        out.push(`<div${align ? ` class="md-align-${align}"` : ""}>${renderMdBlocks(inner, baseUrl, linkBaseUrl)}</div>`);
+        continue;
+      }
+    }
+    // 单行 <h2>标题</h2> 这种简单 HTML 标题按标题文字渲染。
+    const htmlHeading = /^\s*<h([1-6])(?:\s[^>]*)?>(.*?)<\/h\1>\s*$/i.exec(line);
     if (htmlHeading) {
       const level = Number(htmlHeading[1]);
       out.push(`<h${level}>${mdInline(htmlHeading[2], baseUrl, linkBaseUrl)}</h${level}>`);
       i += 1;
       continue;
     }
+    // 独占一行的 <img> 等行内标签要保留渲染；其余未知块级标签行直接跳过，避免露出标签源码。
     if (isHtmlTagLine(line)) {
+      const tagName = (/^\s*<\/?([a-zA-Z][\w-]*)/.exec(line) || [])[1] || "";
+      if (inlineTagLineNames.has(tagName.toLowerCase())) {
+        out.push(`<p>${mdInline(line, baseUrl, linkBaseUrl)}</p>`);
+      }
       i += 1;
       continue;
     }
@@ -6585,10 +6807,6 @@ function renderMarkdown(md, baseUrl, linkBaseUrl) {
       }
       i += 1; // 吃掉结束围栏（没有结束围栏也照常收尾）
       out.push(`<pre class="md__pre"${lang ? ` data-lang="${escHtml(lang)}"` : ""}><code>${escHtml(buf.join("\n"))}</code></pre>`);
-      continue;
-    }
-    if (!line.trim()) {
-      i += 1;
       continue;
     }
     const h = /^(#{1,6})\s+(.*)$/.exec(line);
@@ -6610,6 +6828,26 @@ function renderMarkdown(md, baseUrl, linkBaseUrl) {
         i += 1;
       }
       out.push(`<blockquote>${buf.map((b) => mdInline(b, baseUrl, linkBaseUrl)).join("<br>")}</blockquote>`);
+      continue;
+    }
+    // GitHub 风格的管道表格：表头 + | --- | :---: | 分隔行 + 数据行
+    if (line.includes("|") && i + 1 < lines.length && isTableDelimiterLine(lines[i + 1])) {
+      const headers = splitTableRow(line);
+      const delims = splitTableRow(lines[i + 1]);
+      const aligns = delims.map((d) => (/^:-+:$/.test(d) ? "center" : /-+:$/.test(d) ? "right" : /^:-+/.test(d) ? "left" : ""));
+      let j = i + 2;
+      const rows = [];
+      while (j < lines.length && lines[j].trim() && lines[j].includes("|")) {
+        rows.push(splitTableRow(lines[j]));
+        j += 1;
+      }
+      i = j;
+      const alignClass = (k) => (aligns[k] ? ` class="md-align-${aligns[k]}"` : "");
+      const head = headers.map((cell, k) => `<th${alignClass(k)}>${mdInline(cell, baseUrl, linkBaseUrl)}</th>`).join("");
+      const bodyRows = rows
+        .map((row) => `<tr>${headers.map((_, k) => `<td${alignClass(k)}>${mdInline(row[k] || "", baseUrl, linkBaseUrl)}</td>`).join("")}</tr>`)
+        .join("");
+      out.push(`<div class="md__table-wrap"><table><thead><tr>${head}</tr></thead><tbody>${bodyRows}</tbody></table></div>`);
       continue;
     }
     if (/^\s*([-*+]|\d+[.)])\s+/.test(line)) {
@@ -6640,7 +6878,17 @@ function renderMarkdown(md, baseUrl, linkBaseUrl) {
     }
     out.push(`<p>${buf.map((b) => mdInline(b, baseUrl, linkBaseUrl)).join("<br>")}</p>`);
   }
-  art.innerHTML = out.join("");
+  return out.join("");
+}
+
+/** 安全的 GitHub 风格 Markdown 渲染器：表格、徽章、<kbd>/<details> 等常见 README 结构。 */
+function renderMarkdown(md, baseUrl, linkBaseUrl) {
+  const art = node("article", "md");
+  const lines = String(md || "")
+    .replace(/\r\n?/g, "\n")
+    .replace(/<!--[\s\S]*?-->/g, "")
+    .split("\n");
+  art.innerHTML = renderMdBlocks(lines, baseUrl, linkBaseUrl);
   // 外链统一新窗口打开（innerHTML 里的 a 已带 target，这里只兜底补齐 rel）。
   for (const a of art.querySelectorAll("a[href]")) {
     a.target = "_blank";
@@ -6675,13 +6923,26 @@ async function fetchReadmeOne(url, timeoutMs) {
 }
 
 /**
- * 读模块的 README：索引里给了 readmeUrl 就用它；否则先按 GitHub 的 HEAD（仓库默认分支）读，
- * 失败才依次退回 main / master。不能把 main、master 并排跑：有些仓库默认分支是 docs 等，
- * 旧 master 仍然能读到一份过期 README，谁先回来用谁就会把旧文档显示出来。
- * 每条地址同时试直连与当前最快的国内镜像，谁先回来用谁（raw.githubusercontent.com 在国内直连经常不通）。
+ * 读模块的 README：
+ *   1. 先读 GitHub Actions 定时生成的静态文件 /data/readmes/<id>.json（Cloudflare Pages 托管，
+ *      不经过 Worker，不消耗访问者的 GitHub 额度；跟酷安原帖正文走同一套静态同步思路）；
+ *   2. 静态文件还没生成（比如刚收录的新模块）时，才直连 raw.githubusercontent.com 兜底：
+ *      索引里给了 readmeUrl 就用它，否则按 HEAD → main → master 顺序试，
+ *      每条地址同时试直连与当前最快的国内镜像，谁先回来用谁。
  * 失败不报错：详情页改用索引里的简介兜底，并提示可以去「共建」补充。
  */
 async function fetchModuleReadme(m) {
+  const id = String((m && m.id) || "").trim();
+  if (id) {
+    const snap = await fetchStaticJson(`../data/readmes/${encodeURIComponent(id)}.json`);
+    if (snap && snap.ok === true && typeof snap.text === "string" && snap.text.trim()) {
+      return {
+        text: snap.text,
+        baseUrl: typeof snap.baseUrl === "string" ? snap.baseUrl : "",
+        pageBase: typeof snap.pageBase === "string" ? snap.pageBase : "",
+      };
+    }
+  }
   const race = (ownerRepo, branch) => {
     const tasks = [];
     const base = `https://raw.githubusercontent.com/${ownerRepo}/${branch}/`;
@@ -6776,7 +7037,7 @@ function paintReadmeTab(panel, m) {
     return;
   }
   if (!entry || entry.status === "loading") {
-    panel.append(node("div", "detail-loading", "正在从 GitHub 仓库读取 README…"));
+    panel.append(node("div", "detail-loading", "正在读取 README…"));
     if (!entry) {
       detailView.readme[m.id] = { status: "loading" };
       fetchModuleReadme(m)
@@ -6930,8 +7191,65 @@ function paintInfoTab(panel, m) {
   panel.append(cards);
 }
 
-/** 版本 tab：按 versionCode 降序（同号按时间降序）列出每版，附下载与校验信息。 */
+function releaseTagKey(tag) {
+  return String(tag || "").trim().toLowerCase();
+}
+
+function releaseLooseKey(tag) {
+  return releaseTagKey(tag).replace(/^v/, "");
+}
+
+/** GitHub 的「最新正式版」：优先正式版，只有仓库全是 Pre-release 时才退回预发布。 */
+function pickLatestRelease(releases) {
+  const usable = (Array.isArray(releases) ? releases : []).filter(
+    (r) => r && !r.draft && typeof r.tag_name === "string" && r.tag_name.trim()
+  );
+  if (!usable.length) return null;
+  const stable = usable.filter((r) => r.prerelease !== true);
+  const pool = stable.length ? stable : usable;
+  let best = null;
+  let bestAt = -1;
+  for (const rel of pool) {
+    const at = Date.parse(rel.published_at || rel.created_at || "") || 0;
+    if (!best || at > bestAt) {
+      best = rel;
+      bestAt = at;
+    }
+  }
+  return best;
+}
+
+function buildReleaseMaps(releases) {
+  const exact = new Map();
+  const loose = new Map();
+  for (const rel of Array.isArray(releases) ? releases : []) {
+    if (!rel || typeof rel.tag_name !== "string" || !rel.tag_name.trim()) continue;
+    const exactKey = releaseTagKey(rel.tag_name);
+    if (!exact.has(exactKey)) exact.set(exactKey, rel);
+    const looseKey = releaseLooseKey(rel.tag_name);
+    if (looseKey && !loose.has(looseKey)) loose.set(looseKey, rel);
+  }
+  return { exact, loose };
+}
+
+function releaseForVersion(v, maps) {
+  const tag = releaseTagOfVersion(v);
+  if (!tag) return null;
+  return maps.exact.get(releaseTagKey(tag)) || maps.loose.get(releaseLooseKey(tag)) || null;
+}
+
+function releaseWebUrl(rel, m) {
+  const raw = safeUrl(rel && rel.html_url);
+  if (raw && /^https:\/\/github\.com\//i.test(raw)) return raw;
+  const tag = String((rel && rel.tag_name) || "").trim();
+  const repo = normalizeRepoUrl(m && m.repoUrl);
+  if (!repo || !tag) return "";
+  return `${repo.replace(/\/$/, "")}/releases/tag/${encodeURIComponent(tag)}`;
+}
+
+/** 版本 tab：按 versionCode 降序列出每版，有 GitHub Release 时补上标签、更新日志与 Release 链接。 */
 function paintVersionsTab(panel, m) {
+  panel.textContent = "";
   const list = Array.isArray(m.versions) ? [...m.versions] : [];
   if (!list.length) {
     panel.append(node("div", "detail-note", "这个模块还没有收录任何版本。"));
@@ -6942,31 +7260,104 @@ function paintVersionsTab(panel, m) {
     if (Number.isFinite(d) && d) return d;
     return Number(b && (b.publishedAt || b.time) || 0) - Number(a && (a.publishedAt || a.time) || 0);
   });
+
+  const relEntry = detailView.releases[m.id];
+  const releases = relEntry && relEntry.status === "ok" && Array.isArray(relEntry.data) ? relEntry.data : null;
+  const releaseMaps = buildReleaseMaps(releases);
+  const latestRelease = pickLatestRelease(releases);
+  const infos = list.map((v) => {
+    const rel = releases ? releaseForVersion(v, releaseMaps) : null;
+    const isPre = rel ? rel.prerelease === true : v && v.prerelease === true;
+    return { v, rel, isPre };
+  });
+
+  // 最新版：优先认 GitHub Release 的正式版；还没拿到 Release 数据时按索引的 m.latest（正式版优先）。
+  let latestInfo = null;
+  if (latestRelease) {
+    latestInfo =
+      infos.find((info) => info.rel && releaseTagKey(info.rel.tag_name) === releaseTagKey(latestRelease.tag_name)) || null;
+  }
+  if (!latestInfo) {
+    latestInfo =
+      infos.find((info) => info.v === m.latest && !info.isPre) ||
+      infos.find((info) => !info.isPre) ||
+      infos.find((info) => info.v === m.latest) ||
+      infos[0] ||
+      null;
+  }
+
   const wrap = node("div", "detail-vers");
-  for (let i = 0; i < list.length; i += 1) {
-    const v = list[i] || {};
-    const isLatest = i === 0;
+  for (const info of infos) {
+    const { v, rel, isPre } = info;
+    const isLatest = info === latestInfo;
     const card = node("article", "ver");
+    if (isLatest) card.classList.add("ver--latest");
+    if (isPre) card.classList.add("ver--pre");
     const link = safeUrl(v.zipUrl);
     const hd = node("div", "ver__hd");
     const hdMain = node("div", "ver__hd-main");
     hdMain.append(node("h3", "ver__nm", `v${String(v.version || "?").replace(/^v/i, "")}`));
     if (isLatest) hdMain.append(node("span", "chip chip--ok", "最新版"));
-    if (v.prerelease === true) hdMain.append(node("span", "chip chip--pre", "预发布"));
+    if (isPre) {
+      const pre = node("span", "chip chip--pre", "Pre-release");
+      pre.title = "GitHub Pre-release（预发布版本），可能不如正式版稳定";
+      hdMain.append(pre);
+    }
     hd.append(hdMain);
     if (link) {
       const dl = downloadAnchor(link, "下载 ZIP", "mod__dl ver__dl");
       if (dl) hd.append(dl);
     }
     card.append(hd);
+
     const metas = [];
     if (v.versionCode !== undefined && v.versionCode !== null && v.versionCode !== "") metas.push(`versionCode ${v.versionCode}`);
-    const stamp = Number(v.publishedAt || v.time);
+    const relStamp = rel ? Date.parse(rel.published_at || rel.created_at || "") : NaN;
+    const stamp = Number(v.publishedAt || v.time) || (Number.isFinite(relStamp) ? relStamp : 0);
     if (Number.isFinite(stamp) && stamp > 0) metas.push(`发布于 ${fmtDate(stamp)}`);
     const size = Number(v.size);
     if (v.size !== "" && Number.isFinite(size) && size > 0) metas.push(fmtBytes(size));
     if (v.repoTag) metas.push(`Release ${v.repoTag}`);
     if (metas.length) card.append(node("div", "ver__meta", metas.join(" · ")));
+
+    if (rel) {
+      const relBox = node("div", "ver__rel");
+      const bodyText = String(rel.body || "").trim();
+      const ghUrl = releaseWebUrl(rel, m);
+      const repoBase = normalizeRepoUrl(m.repoUrl);
+      const mdBase = repoBase ? `${repoBase.replace(/\/$/, "")}/` : "";
+      if (bodyText) {
+        const det = node("details", "ver__notes");
+        det.open = isLatest;
+        det.append(node("summary", "ver__notes-sum", "更新日志"));
+        const notesBody = node("div", "ver__notes-body");
+        notesBody.append(renderMarkdown(bodyText, mdBase, mdBase));
+        if (ghUrl) {
+          const foot = node("div", "ver__notes-foot");
+          const a = node("a", "ver__rel-link", "在 GitHub 查看这条 Release →");
+          a.href = ghUrl;
+          a.target = "_blank";
+          a.rel = "noopener noreferrer";
+          foot.append(a);
+          notesBody.append(foot);
+        }
+        det.append(notesBody);
+        relBox.append(det);
+      } else {
+        const row = node("div", "ver__rel-empty");
+        row.append(node("span", "ver__rel-empty-t", "这个 Release 没有填写更新日志"));
+        if (ghUrl) {
+          const a = node("a", "ver__rel-link", "在 GitHub 查看 →");
+          a.href = ghUrl;
+          a.target = "_blank";
+          a.rel = "noopener noreferrer";
+          row.append(a);
+        }
+        relBox.append(row);
+      }
+      card.append(relBox);
+    }
+
     const hex = String(v.sha256 || "").replace(/^sha256:/i, "");
     if (SHA256_HEX_RE.test(hex)) {
       const row = node("div", "ver__sha");
@@ -6977,6 +7368,30 @@ function paintVersionsTab(panel, m) {
     wrap.append(card);
   }
   panel.append(wrap);
+
+  const shouldSync = moduleHasGithubReleases(m);
+  if (shouldSync && !relEntry) {
+    detailView.releases[m.id] = { status: "loading" };
+    fetchModuleReleases(m)
+      .then((data) => {
+        detailView.releases[m.id] = { status: data ? "ok" : "empty", data: data || [] };
+      })
+      .catch(() => {
+        detailView.releases[m.id] = { status: "empty", data: [] };
+      })
+      .finally(() => {
+        const now = parseHash();
+        if (now.name === "module" && now.params.get("id") === m.id && now.tab === "versions") {
+          const p = $("#detail-panel");
+          if (p) paintDetailTab(m, "versions", p);
+        }
+      });
+    panel.append(node("p", "ver__rel-state detail-note", "正在读取 GitHub Release 更新日志…"));
+  } else if (shouldSync && relEntry && relEntry.status === "loading") {
+    panel.append(node("p", "ver__rel-state detail-note", "正在读取 GitHub Release 更新日志…"));
+  } else if (shouldSync && relEntry && relEntry.status === "empty") {
+    panel.append(node("p", "ver__rel-state detail-note", "暂时没有同步到 GitHub Release 更新日志，下次同步后可见。"));
+  }
 }
 
 /** 评论 tab：直接复用列表卡里的评论面板（同一套接口、缓存与登录态）。 */
@@ -7046,7 +7461,11 @@ function paintModuleDetailShell(m, tab) {
   if (rc) chips.append(rc);
   const ac = autoCheckChip(m);
   if (ac) chips.append(ac);
-  if (m.latest && m.latest.prerelease === true) chips.append(node("span", "chip chip--pre", "预发布"));
+  if (m.latest && m.latest.prerelease === true) {
+    const pre = node("span", "chip chip--pre", "Pre-release");
+    pre.title = "最新版来自仓库的 Pre-release（预发布版本），可能不如正式版稳定";
+    chips.append(pre);
+  }
   if (chips.childNodes.length) titleRow.append(chips);
   head.append(titleRow);
 

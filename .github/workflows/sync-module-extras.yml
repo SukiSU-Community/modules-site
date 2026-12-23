@@ -1,0 +1,113 @@
+# 模块 README 与 GitHub Releases 静态同步 + 有数据变化时自动部署 Pages。
+#
+# 触发方式：
+#   1. schedule：每 6 小时兜底扫一次（错开酷安同步的整点）；
+#   2. repository_dispatch（coolapk-index-updated）：索引改动合进 main 后立即触发；
+#   3. workflow_dispatch：Actions 页面手动触发。
+#
+# 为什么不靠 push 自动触发部署：本工作流用 GITHUB_TOKEN 提交静态 JSON，而 GitHub 不会让
+# GITHUB_TOKEN 产生的 push 再去触发别的 workflow；所以数据变化后必须在同一个 workflow 里直接部署。
+#
+# 这样做的好处：详情页只读 Cloudflare Pages 的静态 JSON，不直接请求 GitHub，也不经过 Worker，
+# 不消耗访问者的 GitHub API 额度，也不消耗 Worker 请求额度。Releases 每个仓库一次请求拿 30 条。
+
+name: sync-module-extras
+
+on:
+  schedule:
+    - cron: "41 */6 * * *"
+  repository_dispatch:
+    types: [coolapk-index-updated]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: sync-module-extras
+  cancel-in-progress: false
+
+jobs:
+  sync:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      PAGES_PROJECT: ${{ vars.PAGES_PROJECT || 'cool-module' }}
+      PAGES_BRANCH: ${{ github.event_name == 'workflow_dispatch' && github.ref_name || 'main' }}
+    steps:
+      - name: 检出代码
+        uses: actions/checkout@v4
+
+      - name: 安装 Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+
+      - name: 抓取 README 与 Releases 并生成静态 JSON
+        id: sync
+        shell: bash
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          node tools/sync-module-extras.mjs
+          if git diff --quiet -- public/data/readmes public/data/releases && [ -z "$(git status --porcelain -- public/data/readmes public/data/releases)" ]; then
+            echo "changed=false" >> "$GITHUB_OUTPUT"
+            echo "README / Release 静态数据没有变化，不提交也不部署"
+          else
+            echo "changed=true" >> "$GITHUB_OUTPUT"
+            echo "检测到 README / Release 静态数据有变化，将提交并部署"
+          fi
+
+      - name: 提交有变化的静态数据
+        if: steps.sync.outputs.changed == 'true'
+        shell: bash
+        run: |
+          set -euo pipefail
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add public/data/readmes public/data/releases
+          git commit -m "chore: 同步 README 与 Release 静态数据"
+          git push origin "HEAD:${GITHUB_REF_NAME}"
+
+      - name: 检查 Cloudflare 自动部署凭据
+        id: cf
+        shell: bash
+        env:
+          CF_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CF_ACCOUNT: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+        run: |
+          set -euo pipefail
+          if [ -n "${CF_TOKEN:-}" ] && [ -n "${CF_ACCOUNT:-}" ]; then
+            echo "ready=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "ready=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: 数据有变化但缺少部署凭据时标红提示
+        if: steps.sync.outputs.changed == 'true' && steps.cf.outputs.ready != 'true'
+        shell: bash
+        run: |
+          echo "::error::README / Release 静态数据已更新并提交，但 modules-site 仓库缺少 CLOUDFLARE_API_TOKEN 或 CLOUDFLARE_ACCOUNT_ID，网页没有自动部署。请补上这两个 Secrets 后重跑本工作流。"
+          exit 1
+
+      - name: 安装依赖
+        if: steps.sync.outputs.changed == 'true' && steps.cf.outputs.ready == 'true'
+        run: npm ci
+
+      - name: 构建站点
+        if: steps.sync.outputs.changed == 'true' && steps.cf.outputs.ready == 'true'
+        run: node tools/build.mjs
+
+      - name: 自动部署到 Cloudflare Pages
+        if: steps.sync.outputs.changed == 'true' && steps.cf.outputs.ready == 'true'
+        shell: bash
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+        run: |
+          set -euo pipefail
+          npx --yes wrangler@4 pages deploy dist \
+            --project-name="$PAGES_PROJECT" \
+            --branch="$PAGES_BRANCH" \
+            --commit-dirty=true

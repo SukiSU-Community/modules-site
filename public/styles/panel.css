@@ -7174,6 +7174,12 @@ a.edit-hist__btn {
   background: var(--panel);
   padding: 13px var(--gut);
 }
+.ver--latest {
+  border-color: var(--amber-line);
+}
+.ver--pre {
+  border-color: var(--amber-line);
+}
 .ver__hd {
   display: flex;
   align-items: flex-start;
@@ -7204,6 +7210,119 @@ a.edit-hist__btn {
   color: var(--ink-3);
   font: 400 11.5px/1.7 var(--mono);
   overflow-wrap: anywhere;
+}
+.ver__rel {
+  margin-top: 9px;
+  padding-top: 9px;
+  border-top: 1px dashed var(--line);
+}
+.ver__notes-sum {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  list-style: none;
+  color: var(--ink-2);
+  font: 600 12.5px/1.5 var(--sans);
+  cursor: pointer;
+  user-select: none;
+}
+.ver__notes-sum::-webkit-details-marker {
+  display: none;
+}
+.ver__notes-sum::before {
+  content: "▸";
+  color: var(--amber);
+  font-size: 11px;
+  transition: transform 0.16s var(--ease);
+}
+.ver__notes[open] > .ver__notes-sum::before {
+  transform: rotate(90deg);
+}
+.ver__notes-sum:hover {
+  color: var(--ink);
+}
+.ver__notes-body {
+  margin-top: 8px;
+  padding: 10px 12px;
+  border: 1px solid var(--line);
+  border-radius: var(--r);
+  background: var(--well);
+  color: var(--ink-2);
+  font-size: 12.5px;
+  line-height: 1.75;
+  overflow-wrap: anywhere;
+}
+.ver__notes-body .md {
+  border: 0;
+  border-radius: 0;
+  background: none;
+  padding: 0;
+  font-size: 12.5px;
+  line-height: 1.75;
+  color: inherit;
+}
+.ver__notes-body .md h1,
+.ver__notes-body .md h2,
+.ver__notes-body .md h3,
+.ver__notes-body .md h4,
+.ver__notes-body .md h5,
+.ver__notes-body .md h6 {
+  margin: 0.8em 0 0.35em;
+  font-size: 13.5px;
+  border-bottom: 0;
+  padding-bottom: 0;
+}
+.ver__notes-body .md h1:first-child,
+.ver__notes-body .md h2:first-child,
+.ver__notes-body .md h3:first-child {
+  margin-top: 0;
+}
+.ver__notes-body .md p {
+  margin: 0.45em 0;
+}
+.ver__notes-body .md ul,
+.ver__notes-body .md ol {
+  margin: 0.45em 0;
+  padding-left: 1.35em;
+}
+.ver__notes-body .md li {
+  margin: 0.2em 0;
+}
+.ver__notes-body .md blockquote {
+  margin: 0.6em 0;
+  padding: 5px 10px;
+}
+.ver__notes-body .md table {
+  font-size: 12px;
+}
+.ver__notes-body .md th,
+.ver__notes-body .md td {
+  padding: 5px 8px;
+}
+.ver__notes-foot {
+  margin-top: 10px;
+  padding-top: 8px;
+  border-top: 1px dashed var(--line);
+}
+.ver__rel-empty {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 10px;
+  color: var(--ink-3);
+  font-size: 12px;
+}
+.ver__rel-link {
+  color: var(--amber);
+  font: 600 12px/1.5 var(--sans);
+  text-decoration: none;
+}
+.ver__rel-link:hover {
+  text-decoration: underline;
+}
+.ver__rel-state {
+  margin: 4px 0 0;
+  font-size: 12px;
 }
 .ver__sha {
   display: flex;
@@ -7318,11 +7437,107 @@ a.edit-hist__btn {
   height: auto;
   border-radius: 6px;
   margin: 0.4em 0;
+  vertical-align: middle;
 }
-.md table {
-  display: block;
+.md a.md-badge {
+  display: inline-flex;
+  align-items: center;
+  margin: 2px 5px 2px 0;
+  vertical-align: middle;
+}
+.md a.md-badge img,
+.md img.md-badge-img {
+  margin: 0;
+  border: 0;
+  border-radius: 0;
+}
+.md kbd {
+  display: inline-block;
+  padding: 1px 6px;
+  border: 1px solid var(--line-2);
+  border-bottom-width: 2px;
+  border-radius: 5px;
+  background: var(--well);
+  color: var(--ink);
+  font: 600 11.5px/1.5 var(--mono);
+  box-shadow: inset 0 -1px 0 var(--line);
+}
+.md sub,
+.md sup {
+  font-size: 75%;
+  line-height: 0;
+}
+.md mark {
+  padding: 0 2px;
+  border-radius: 3px;
+  background: var(--amber-wash);
+  color: inherit;
+}
+.md abbr[title] {
+  text-decoration: underline dotted;
+  cursor: help;
+}
+.md .md-align-center {
+  text-align: center;
+}
+.md .md-align-right {
+  text-align: right;
+}
+.md .md-align-left {
+  text-align: left;
+}
+.md__table-wrap {
+  margin: 0.9em 0;
   max-width: 100%;
   overflow-x: auto;
+  -webkit-overflow-scrolling: touch;
+}
+.md table {
+  display: table;
+  width: 100%;
+  min-width: max-content;
+  border-collapse: collapse;
+  border-spacing: 0;
+  font-size: 13px;
+  line-height: 1.65;
+}
+.md th,
+.md td {
+  padding: 7px 11px;
+  border: 1px solid var(--line);
+  text-align: left;
+  vertical-align: top;
+}
+.md th {
+  background: var(--well);
+  color: var(--ink);
+  font-weight: 700;
+}
+.md tbody tr:nth-child(2n) td {
+  background: var(--panel-2);
+}
+.md th.md-align-center,
+.md td.md-align-center {
+  text-align: center;
+}
+.md th.md-align-right,
+.md td.md-align-right {
+  text-align: right;
+}
+.md__details {
+  margin: 0.8em 0;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--panel-2);
+  padding: 8px 12px;
+}
+.md__details > summary {
+  cursor: pointer;
+  color: var(--ink);
+  font-weight: 600;
+}
+.md__details[open] > summary {
+  margin-bottom: 8px;
 }
 
 /* 详情页里的评论面板与共建表单：去掉卡片内边距那一套，直接铺在版心里 */
