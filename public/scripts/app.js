@@ -5419,7 +5419,16 @@ function autoCheckChip(m) {
   const ac = m.autoCheck;
   const info = ac && AUTO_CHECK_RISK[ac.risk];
   if (!info) return null;
-  return node("span", `chip ${info.chip}`, `自动检查 · ${info.label}`);
+  // 自动检查详情做成标签自带的浮层：卡片菜单只留跳转与举报，点标签就地展开检查结果。
+  const det = node("details", "mod__ac");
+  const sum = node("summary", `chip ${info.chip} mod__ac-sum`);
+  sum.append(node("span", null, `自动检查 · ${info.label}`));
+  sum.title = "查看自动检查详情";
+  const pop = node("div", "mod__ac-menu");
+  const block = autoCheckBlock(m);
+  if (block) pop.append(block);
+  det.append(sum, pop);
+  return det;
 }
 
 /** 自动检查块：风险等级 + 能力标签 + 检查时间 + 免责声明。opts.showHead=false 时由外层卡片标题行承载结论。 */
@@ -5894,7 +5903,7 @@ function modRow(m, q) {
   return li;
 }
 
-/** 卡片右上角的「更多」：源码信息与举报都收在这一层里。 */
+/** 卡片右上角的「更多」：只放查看详情与举报；自动检查内容改由「自动检查」标签浮层展示。 */
 function modMenu(m, latest) {
   const canReport = Boolean(latest && SHA256_HEX_RE.test(String(latest.sha256 || "")));
   const det = node("details", "mod__more");
@@ -5906,14 +5915,11 @@ function modMenu(m, latest) {
   });
   const sum = node("summary", "mod__more-sum");
   sum.setAttribute("aria-label", "更多");
-  sum.title = "源码信息与举报";
+  sum.title = "查看模块详情与举报";
   det.append(sum);
   const panel = node("div", "mod__menu");
-  const autoCheck = autoCheckBlock(m);
-  if (autoCheck) panel.append(autoCheck);
-  panel.append(repoEvidence(m));
   // 详情入口：资料共建（完善资料 / 修订记录 / 投票）已收进详情页，卡片菜单只留跳转。
-  const detail = node("a", "mod__menu-detail", "查看模块详情 · 自述 / 信息 / 版本 / 评论 / 共建");
+  const detail = node("a", "mod__menu-detail", "查看模块详情");
   detail.href = moduleDetailHash(m.id, "info");
   panel.append(detail);
   if (canReport) {
@@ -5926,9 +5932,9 @@ function modMenu(m, latest) {
   return det;
 }
 
-/* 点开一张卡的「更多」后，点页面别处就收起来：原生 details 不会自己关。 */
+/* 点开「更多」或自动检查标签后，点页面别处就收起来：原生 details 不会自己关。 */
 document.addEventListener("click", (e) => {
-  for (const d of document.querySelectorAll("details.mod__more[open]")) {
+  for (const d of document.querySelectorAll("details.mod__more[open], details.mod__ac[open]")) {
     if (!d.contains(e.target)) d.open = false;
   }
 });

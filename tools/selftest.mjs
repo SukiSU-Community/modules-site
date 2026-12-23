@@ -2374,6 +2374,10 @@ async function main() {
     appSrc.indexOf("function modMenu("),
     appSrc.indexOf("\n}", appSrc.indexOf("function modMenu("))
   );
+  const autoCheckChipBody = appSrc.slice(
+    appSrc.indexOf("function autoCheckChip("),
+    appSrc.indexOf("\n}", appSrc.indexOf("function autoCheckChip("))
+  );
   check(
     "列表行两个身份：作者拆成酷安/GitHub 两条链接，上传者有 UID 才有链接，声明链接一律标「未核实」",
     whoBody.includes("作者：") &&
@@ -2390,15 +2394,20 @@ async function main() {
     whoBody.slice(0, 80)
   );
   check(
-    "作者主页不再单开一块：两平台链接并进署名行，源码信息与举报都收进右上角「更多」",
+    "作者主页不再单开一块：两平台链接并进署名行；「更多」只留详情与举报，自动检查改由标签浮层承载",
     !appSrc.includes("作者主页（由上传者代填，未核实）") &&
       !appSrc.includes("function authorEvidence(") &&
       modRowBody.includes("whoRow(m)") &&
       modRowBody.includes("modMenu(m, latest)") &&
       !modRowBody.includes("authorEvidence(m)") &&
       !modRowBody.includes("by ${m.author}") &&
-      modMenuBody.includes("repoEvidence(m)") &&
-      modMenuBody.includes("举报该模块"),
+      !modMenuBody.includes("repoEvidence(m)") &&
+      !modMenuBody.includes("autoCheckBlock(m)") &&
+      modMenuBody.includes('"查看模块详情"') &&
+      modMenuBody.includes("举报该模块") &&
+      autoCheckChipBody.includes('node("details", "mod__ac")') &&
+      autoCheckChipBody.includes('node("div", "mod__ac-menu")') &&
+      autoCheckChipBody.includes("autoCheckBlock(m)"),
     modRowBody.slice(0, 80)
   );
   const authorCoolapkInput = /<input[^>]*id="f-author-coolapk"[^>]*>/.exec(appHtml)?.[0] || "";
