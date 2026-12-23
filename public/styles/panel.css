@@ -1974,17 +1974,18 @@ textarea:focus {
   margin-left: auto;
 }
 .filters__clear {
-  padding: 6px 12px;
+  padding: 5px 11px;
   font-size: 12px;
 }
 .frow {
   display: flex;
-  align-items: center;
+  align-items: flex-start;
   gap: 10px;
   min-width: 0;
 }
 .flab {
   flex: 0 0 auto;
+  padding-top: 7px;
   font: 600 11px/1.4 var(--mono);
   letter-spacing: 0.08em;
   color: var(--ink-3);
@@ -1992,15 +1993,11 @@ textarea:focus {
 }
 .fchips {
   display: flex;
+  flex-wrap: wrap;
   gap: 6px;
   flex: 1 1 auto;
   min-width: 0;
-  overflow-x: auto;
   padding: 2px 1px 3px;
-  scrollbar-width: none;
-}
-.fchips::-webkit-scrollbar {
-  display: none;
 }
 .fchip {
   appearance: none;
@@ -2046,6 +2043,9 @@ textarea:focus {
   flex-direction: column;
   gap: 5px;
   min-width: 0;
+}
+.fsel > .flab {
+  padding-top: 0;
 }
 .fsel select {
   width: 100%;
