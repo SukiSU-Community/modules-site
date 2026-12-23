@@ -185,10 +185,26 @@ function feedAvatarUrl(raw) {
   }
 }
 
+function feedDateStringMs(raw) {
+  const s = feedStr(raw);
+  if (!/^\d{4}-\d{2}-\d{2}/.test(s)) return 0;
+  const iso = s.includes("T") || s.includes(" ") ? s.replace(" ", "T") : `${s}T00:00:00`;
+  const withZone = /(?:Z|[+-]\d{2}:?\d{2})$/i.test(iso) ? iso : `${iso}+08:00`;
+  const ms = Date.parse(withZone);
+  return Number.isFinite(ms) && ms > 0 ? ms : 0;
+}
+
+/** 酷安发帖时间：优先 create_time 等发帖时间戳；不能拿 lastupdate（最后修改时间）冒充发帖时间。 */
 function feedTimestamp(data) {
-  for (const key of ["dateline", "lastupdate", "create_time", "createTime", "post_time"]) {
-    const n = Number(data[key]);
+  for (const key of ["create_time", "createTime", "post_time", "published_at", "pubdate", "dateline"]) {
+    const raw = data[key];
+    if (raw === undefined || raw === null || raw === "") continue;
+    const n = Number(raw);
     if (Number.isFinite(n) && n > 0) return n < 1e12 ? Math.round(n * 1000) : Math.round(n);
+  }
+  for (const key of ["dateline", "date", "publish_date", "created_at"]) {
+    const ms = feedDateStringMs(data[key]);
+    if (ms) return ms;
   }
   return 0;
 }

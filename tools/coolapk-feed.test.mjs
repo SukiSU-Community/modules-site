@@ -48,6 +48,26 @@ describe("buildCoolapkFeedView（酷安帖子 → 安全块列表）", () => {
     assert.ok(!view.blocks.some((b) => b.type === "text" && /<[a-z/]/i.test(b.text)));
   });
 
+  test("发帖时间优先用 create_time，不被 lastupdate 覆盖；无时间戳时可用 dateline 日期兜底", () => {
+    const liveShape = buildCoolapkFeedView(
+      feedData({ dateline: "2026-11-07", create_time: 1794006104, lastupdate: 1798017693 }),
+      "74901050"
+    );
+    assert.equal(liveShape.publishedAt, 1794006104000);
+
+    const dateOnly = buildCoolapkFeedView(
+      feedData({ dateline: "2026-11-07", create_time: undefined, lastupdate: 1798017693 }),
+      "74901051"
+    );
+    assert.equal(dateOnly.publishedAt, Date.parse("2026-11-07T00:00:00+08:00"));
+
+    const updatedOnly = buildCoolapkFeedView(
+      feedData({ dateline: "", create_time: undefined, lastupdate: 1798017693 }),
+      "74901052"
+    );
+    assert.equal(updatedOnly.publishedAt, 0);
+  });
+
   test("图片只认 https：酷安 http 抬成 https，其他 http 图丢弃", () => {
     const view = buildCoolapkFeedView(
       feedData({

@@ -6935,6 +6935,14 @@ a.edit-hist__btn {
   font: 700 18px/1.45 var(--sans);
   color: var(--ink);
 }
+.cp__title a {
+  color: inherit;
+  text-decoration: none;
+  overflow-wrap: anywhere;
+}
+.cp__title a:hover {
+  text-decoration: underline;
+}
 .cp__meta {
   display: flex;
   flex-wrap: wrap;
@@ -6983,16 +6991,52 @@ a.edit-hist__btn {
   margin: 12px 0;
   padding: 0;
 }
+/* 不强制铺满宽度：竖屏截图按 max-height 缩到自然宽度并居中，避免两侧出现大片留白/底色条。 */
 .cp__img {
   display: block;
-  width: 100%;
+  width: auto;
   max-width: 100%;
   height: auto;
   max-height: 760px;
-  object-fit: contain;
+  margin: 0 auto;
   border: 1px solid var(--line);
   border-radius: 8px;
   background: var(--well);
+}
+.cp__img[hidden] {
+  display: none;
+}
+.cp__img-err {
+  min-height: 140px;
+  padding: 16px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  border: 1px dashed var(--line);
+  border-radius: 8px;
+  background: var(--well);
+  color: var(--ink-3);
+  font-size: 12.5px;
+  line-height: 1.7;
+  text-align: center;
+}
+.cp__img-err[hidden] {
+  display: none;
+}
+.cp__retry {
+  appearance: none;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  background: var(--panel);
+  color: var(--amber);
+  font: 600 12.5px/1.6 var(--sans);
+  padding: 4px 14px;
+  cursor: pointer;
+}
+.cp__retry:hover {
+  border-color: var(--amber);
 }
 /* 酷安表情：和 APP 端一样按 1.35 字高内联显示，资源来自站点内置 WebP */
 .cp-emoji {

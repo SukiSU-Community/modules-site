@@ -4399,17 +4399,25 @@ async function main() {
         /\.\.\/data\/coolapk-feeds\/\$\{feedId\}\.json/.test(apiSrc) &&
         !/url\("\/coolapk-feed"\)/.test(apiSrc) &&
         /fetchCoolapkFeed\(feedSrc\)/.test(appSrc) &&
-        /img\.src = block\.url/.test(appSrc) &&
+        /loadImage\(\)/.test(appSrc) &&
+        /img\.src = url/.test(appSrc) &&
         /getBoundingClientRect\(\)/.test(appSrc) &&
         /window\.addEventListener\("scroll", onScroll/.test(appSrc) &&
+        /window\.removeEventListener\("scroll", onScroll/.test(appSrc) &&
+        /if \(!img\.isConnected\)/.test(appSrc) &&
+        /cp__img-err/.test(appSrc) &&
+        /cp__retry/.test(appSrc) &&
         /function coolapkFeedUrlOf\(source\)/.test(appSrc) &&
         /paintCoolapkFeedTab\(panel, m, feedSrc\)/.test(appSrc) &&
         cpSrc.length > 0 &&
         !/innerHTML|outerHTML|insertAdjacentHTML/.test(cpSrc) &&
         /cp__title/.test(cpSrc) &&
+        /appendLinkified\(titleEl, post\.title\)/.test(cpSrc) &&
         /cp__img/.test(cpSrc) &&
         /appendLinkified\(/.test(cpSrc) &&
         /\.cp__img\s*\{/.test(cssSrc) &&
+        /\.cp__img\[hidden\]\s*\{/.test(cssSrc) &&
+        /\.cp__img-err\s*\{/.test(cssSrc) &&
         /\.cp__tag\s*\{/.test(cssSrc),
       "只填酷安帖子链接的模块不能只剩一句简介；原帖正文来自外部，必须用 textContent / 受控节点渲染，且必须走静态 JSON 而不是 Worker"
     );

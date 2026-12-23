@@ -6027,7 +6027,11 @@ function paintCoolapkFeedTab(panel, m, feedSrc) {
 
   const art = node("article", "cp");
   const nearChecks = [];
-  if (post.title) art.append(node("h2", "cp__title", post.title));
+  if (post.title) {
+    const titleEl = node("h2", "cp__title");
+    appendLinkified(titleEl, post.title);
+    art.append(titleEl);
+  }
   const meta = node("div", "cp__meta");
   if (post.author && (post.author.nickname || post.author.uid)) {
     const who = node("span", "cp__author");
@@ -6039,7 +6043,7 @@ function paintCoolapkFeedTab(panel, m, feedSrc) {
   }
   if (post.publishedAt > 0) meta.append(node("span", null, fmtDate(post.publishedAt)));
   if (meta.childNodes.length) art.append(meta);
-  if (post.tags.length) {
+  if (Array.isArray(post.tags) && post.tags.length) {
     const tags = node("div", "cp__tags");
     for (const t of post.tags) tags.append(node("span", "cp__tag", `#${t}#`));
     art.append(tags);
@@ -6058,33 +6062,77 @@ function paintCoolapkFeedTab(panel, m, feedSrc) {
       img.alt = "原帖配图";
       img.decoding = "async";
       img.referrerPolicy = "no-referrer";
+      const errBox = node("div", "cp__img-err");
+      errBox.hidden = true;
+      errBox.append(node("span", null, "图片加载失败，可尝试关闭 VPN 后重试，或到酷安原帖查看。"));
+      const retryBtn = node("button", "cp__retry", "重试");
+      retryBtn.type = "button";
+      errBox.append(retryBtn);
       let started = false;
-      const startDirect = () => {
+      let attempt = 0;
+      let removed = false;
+      let onScroll = () => {};
+      const stopWatching = () => {
+        if (removed) return;
+        removed = true;
+        window.removeEventListener("scroll", onScroll, true);
+        window.removeEventListener("resize", onScroll);
+      };
+      const loadImage = () => {
         if (started) return;
         started = true;
-        img.src = block.url;
+        attempt += 1;
+        let url = block.url;
+        if (attempt > 1) {
+          try {
+            const u = new URL(block.url);
+            u.searchParams.set("_cp_retry", String(attempt));
+            url = u.href;
+          } catch {
+            // 保留原地址
+          }
+        }
+        errBox.hidden = true;
+        img.hidden = false;
+        img.src = url;
       };
-      // 不用 IntersectionObserver（部分内嵌浏览器/后台标签页不派发回调），
-      // 改用 scroll / resize 时手量一次位置：接近视口才开始直连，离得远就继续躺着。
+      img.addEventListener("load", () => {
+        img.hidden = false;
+        errBox.hidden = true;
+      });
+      img.addEventListener("error", () => {
+        if (!img.getAttribute("src")) return;
+        img.hidden = true;
+        errBox.hidden = false;
+      });
+      retryBtn.addEventListener("click", () => {
+        started = false;
+        loadImage();
+      });
       const nearViewport = () => {
-        if (started || !img.isConnected) return;
+        if (started) return;
+        if (!img.isConnected) {
+          stopWatching();
+          return;
+        }
         const r = img.getBoundingClientRect();
         const visible = (r.width > 0 || r.height > 0) && r.top <= window.innerHeight + 240 && r.bottom >= -240;
         if (!visible) return;
-        window.removeEventListener("scroll", onScroll, true);
-        window.removeEventListener("resize", onScroll);
+        stopWatching();
         // 先等 Service Worker 接管（最多 1.5s），让直连请求带上正确的 Accept 头。
-        Promise.race([coolapkImageSwReady, new Promise((r) => setTimeout(r, 1500))]).then(startDirect);
+        Promise.race([coolapkImageSwReady, new Promise((r2) => setTimeout(r2, 1500))]).then(() => {
+          if (img.isConnected) loadImage();
+        });
       };
-      const onScroll = () => nearViewport();
+      onScroll = () => nearViewport();
       window.addEventListener("scroll", onScroll, { passive: true, capture: true });
       window.addEventListener("resize", onScroll, { passive: true });
       nearChecks.push(nearViewport);
-      fig.append(img);
+      fig.append(img, errBox);
       art.append(fig);
     }
   }
-  if (!post.title && !post.blocks.length && !post.tags.length) {
+  if (!post.title && !post.blocks.length && !(post.tags && post.tags.length)) {
     art.append(node("p", "cp__empty", "这篇酷安帖子里没有读出正文内容，可以点下方链接到酷安查看原帖。"));
   }
   if (post.truncated) art.append(node("p", "cp__note", "原帖内容较长，这里只展示了前面一部分，完整内容请到酷安原帖查看。"));
