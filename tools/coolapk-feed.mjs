@@ -1,11 +1,11 @@
 // 酷安原帖 → 站点静态 JSON 的抓取与清洗。
 //
-// 与 contrib/worker/src/coolapk.ts 里的读取/清洗逻辑保持同一口径：
-// 1. 优先用移动 UA + 原始分享链接（保留 ?s= 凭证）抓酷安网页，从内嵌 JSON 的
-//    responseData.data 取帖子数据；
-// 2. 拿不到再回落到桌面 UA 的 https://www.coolapk.com/feed/<id> XHR 信封；
-// 3. 把正文整理成「文字 / 图片」块列表，供前端用 textContent / 受控节点渲染。
-// 这个脚本只在 GitHub Actions 或本地同步时运行，不部署到 Cloudflare Worker。
+// 抓取按「成功率优先」依次尝试（只在 GitHub Actions 或本地同步时运行，不部署到 Worker）：
+// 1. 移动 UA（Android）+ 原始分享链接（保留 ?s= 凭证）+ XHR 头：大部分能直接拿到 JSON 包装；
+// 2. 参考 coolapk-desktop 的网页版兜底：iPhone UA + XHR + X-App-Id: com.coolapk.market；
+// 3. 带 s 的原始链接用普通移动网页抓一次，兼容上游直接返回服务端渲染 HTML 的情况；
+// 4. 最后回落到桌面 UA 的 https://www.coolapk.com/feed/<id> XHR 信封。
+// 5. 把正文整理成「文字 / 图片」块列表，供前端用 textContent / 受控节点渲染。
 
 const MAX_FEED_BODY_BYTES = 2 * 1024 * 1024;
 const COOLAPK_FEED_TIMEOUT_MS = 15000;
@@ -21,6 +21,11 @@ const FEED_ENTITIES = { amp: "&", lt: "<", gt: ">", quot: '"', apos: "'", nbsp: 
 
 const COOLAPK_HTML_MOBILE_UA =
   "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Mobile Safari/537.36";
+// coolapk-desktop 的 fetch_external_page 使用的移动 UA；与 XHR + X-App-Id 组合作为第二路兜底。
+const COOLAPK_HTML_IPHONE_UA =
+  "Mozilla/5.0 (iPhone; CPU iPhone OS 17_4 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.4 Mobile/15E148 Safari/604.1";
+const COOLAPK_DESKTOP_UA =
+  "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36";
 
 function isAbortLike(err) {
   return err && (err.name === "TimeoutError" || err.name === "AbortError");
@@ -62,10 +67,9 @@ export function feedIdFromSource(source) {
   return m ? m[1] : "";
 }
 
-function coolapkFeedHeaders() {
+function coolapkFeedHeaders(ua = COOLAPK_DESKTOP_UA) {
   return {
-    "user-agent":
-      "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36",
+    "user-agent": ua,
     accept: "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
     "accept-language": "zh-CN,zh;q=0.9",
     referer: "https://www.coolapk.com/",
@@ -73,13 +77,27 @@ function coolapkFeedHeaders() {
   };
 }
 
-function coolapkHtmlFeedHeaders() {
-  return {
-    "user-agent": COOLAPK_HTML_MOBILE_UA,
+function coolapkHtmlFeedHeaders(ua = COOLAPK_HTML_MOBILE_UA, xhr = true) {
+  const headers = {
+    "user-agent": ua,
     accept: "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
     "accept-language": "zh-CN,zh;q=0.9",
     referer: "https://www.coolapk.com/",
+  };
+  if (xhr) headers["x-requested-with"] = "XMLHttpRequest";
+  return headers;
+}
+
+// 与 coolapk-desktop 的 fetch_external_page 保持同一种网页版识别方式：
+// 移动 UA + XHR + X-App-Id，可以让网页端按动态接口口径返回完整 JSON。
+function coolapkIphoneWebFeedHeaders() {
+  return {
+    "user-agent": COOLAPK_HTML_IPHONE_UA,
+    accept: "text/html,application/xhtml+xml;q=0.9,*/*;q=0.8",
+    "accept-language": "zh-CN,zh;q=0.9",
+    referer: "https://www.coolapk.com/",
     "x-requested-with": "XMLHttpRequest",
+    "x-app-id": "com.coolapk.market",
   };
 }
 
@@ -927,109 +945,230 @@ function normalizeFeedSource(source, feedId) {
   if (!raw) return "";
   let u;
   try {
-    u = new URL(raw);
+    u = new URL(/^https?:\/\//i.test(raw) ? raw : `https://${raw}`);
   } catch {
     return "";
   }
   if (u.protocol !== "https:" && u.protocol !== "http:") return "";
   if (feedIdFromSource(u.href) !== feedId) return "";
-  return u.href;
+  // 统一到 www 主站，避免 m 子域重定向时把 ?s= 分享参数丢掉。
+  const canonical = new URL(COOLAPK_FEED_BASE + feedId);
+  canonical.search = u.search;
+  return canonical.href;
 }
 
-async function fetchCoolapkHtmlFeed(source, feedId, fetchImpl, timeoutMs) {
-  const src = normalizeFeedSource(source, feedId);
-  if (!src) return null;
-  let res;
-  try {
-    res = await fetchImpl(src, { headers: coolapkHtmlFeedHeaders(), signal: AbortSignal.timeout(timeoutMs) });
-  } catch {
-    return null;
+function serializeFeedNode(node) {
+  if (!node) return "";
+  if (node.tag === "#text") return node.text || "";
+  if (node.tag === "#root") return (node.children || []).map(serializeFeedNode).join("");
+  const attrs = node.attrs ? ` ${String(node.attrs).trim()}` : "";
+  if (FEED_VOID_TAGS.has(node.tag)) return `<${node.tag}${attrs}>`;
+  return `<${node.tag}${attrs}>${(node.children || []).map(serializeFeedNode).join("")}</${node.tag}>`;
+}
+
+function collectFeedNodesByTag(node, tag, out = []) {
+  if (!node) return out;
+  if (node.tag === tag) out.push(node);
+  for (const c of node.children || []) collectFeedNodesByTag(c, tag, out);
+  return out;
+}
+
+function findFeedNodeByClass(root, className) {
+  const re = new RegExp(`(?:^|\\s)${className}(?:\\s|$)`);
+  return findFeedNode(root, (n) => n.tag !== "#text" && re.test(feedNodeClass(n)));
+}
+
+/** 解析酷安服务端渲染的帖子页（某些出口 / 非 XHR 请求会直接返回完整 HTML）。 */
+export function parseCoolapkFeedHtml(html, feedId) {
+  const text = String(html ?? "");
+  if (!text || !/id\s*=\s*["']feed-detail["']/i.test(text)) return null;
+  const root = parseFeedHtmlFragment(text);
+  const detail = findFeedNode(root, (n) => feedNodeAttr(n, "id").trim() === "feed-detail");
+  if (!detail) return null;
+  const messageNode = findFeedNodeByClass(detail, "feed-article-message");
+  if (!messageNode) return null;
+  const message = (messageNode.children || []).map(serializeFeedNode).join("");
+  if (!message || (!feedPlainText(message) && !/<img\b/i.test(message))) return null;
+
+  const titleNode = findFeedNodeByClass(detail, "message-title");
+  const title = titleNode ? feedPlainText(feedNodeText(titleNode)) : "";
+
+  let username = "";
+  let dateline = "";
+  const userNode = findFeedNodeByClass(detail, "username-item");
+  if (userNode) {
+    const ps = collectFeedNodesByTag(userNode, "p");
+    username = ps[0] ? feedPlainText(feedNodeText(ps[0])) : "";
+    const dateText = ps[1] ? feedNodeText(ps[1]) : feedNodeText(userNode);
+    const m = /(\d{4}-\d{2}-\d{2})/.exec(dateText);
+    if (m) dateline = m[1];
   }
-  if (!res.ok || res.status === 567) return null;
-  let text;
-  try {
-    text = await res.text();
-  } catch {
-    return null;
-  }
-  if (!text || text.length > MAX_FEED_BODY_BYTES) return null;
-  const trimmed = text.trim();
-  if (trimmed.startsWith("{")) {
-    try {
-      const classified = classifyCoolapkFeed(JSON.parse(trimmed));
-      if (classified?.kind === "ok") return { kind: "ok", data: classified.data };
-      if (classified?.kind === "not_found") return { kind: "not_found" };
-    } catch {
-      // 继续按页面里嵌的 responseData 找
-    }
-  }
-  const responseData = extractJsonObjectAfter(text, "responseData");
-  if (responseData && typeof responseData === "object" && !Array.isArray(responseData)) {
-    const data = responseData.data;
+  const avatarNode = findFeedNodeByClass(detail, "avatar-item");
+  const avatarImg = avatarNode ? findFeedNode(avatarNode, (n) => n.tag === "img") : null;
+  const coverNode = findFeedNodeByClass(detail, "message-cover");
+  const coverImg = coverNode ? findFeedNode(coverNode, (n) => n.tag === "img") : null;
+
+  return {
+    id: feedId,
+    message_title: title,
+    message,
+    username,
+    userAvatar: avatarImg ? feedNodeAttr(avatarImg, "src") : "",
+    dateline,
+    pic: coverImg ? feedNodeAttr(coverImg, "src") : "",
+  };
+}
+
+function feedDataFromJsonValue(value, feedId) {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return null;
+  const direct = classifyCoolapkFeed(value);
+  if (direct) return direct;
+  for (const candidate of [value.responseData, value.data]) {
+    if (!candidate || typeof candidate !== "object" || Array.isArray(candidate)) continue;
+    const classified = classifyCoolapkFeed(candidate);
+    if (classified) return classified;
+    const data =
+      candidate.data && typeof candidate.data === "object" && !Array.isArray(candidate.data)
+        ? candidate.data
+        : candidate;
     if (data && typeof data === "object" && !Array.isArray(data) && data.id !== undefined && data.id !== null) {
-      return { kind: "ok", data };
+      if (String(data.id) === String(feedId) || data.message || data.message_title) return { kind: "ok", data };
     }
   }
-  if (/内容不存在|已被删除/.test(text) && !/扫码查看详情/.test(text)) return { kind: "not_found" };
   return null;
 }
 
-async function fetchCoolapkXhrFeed(feedId, fetchImpl, timeoutMs) {
-  if (!FEED_ID_SHAPE.test(feedId)) return { kind: "unavailable", reason: "出处链接里没有可用的帖子号" };
+function parseCoolapkFeedPayload(text, feedId) {
+  const trimmed = String(text ?? "").trim();
+  if (!trimmed) return { kind: "unavailable", reason: "酷安返回了空页面", retryable: false };
+  if (trimmed.startsWith("{")) {
+    try {
+      const fromJson = feedDataFromJsonValue(JSON.parse(trimmed), feedId);
+      if (fromJson) return fromJson;
+    } catch {
+      // 不是完整 JSON，继续按页面里嵌的 responseData / HTML 找
+    }
+  }
+  const responseData = extractJsonObjectAfter(trimmed, "responseData");
+  if (responseData && typeof responseData === "object" && !Array.isArray(responseData)) {
+    const fromEmbedded = feedDataFromJsonValue(responseData, feedId);
+    if (fromEmbedded) return fromEmbedded;
+  }
+  const htmlData = parseCoolapkFeedHtml(trimmed, feedId);
+  if (htmlData) return { kind: "ok", data: htmlData };
+  if (/扫码查看详情|请用酷安手机APP扫码查看|请用酷安APP查看/.test(trimmed)) {
+    return {
+      kind: "unavailable",
+      reason: "这篇酷安帖子需要有效的 s 分享参数（请从酷安 App 重新分享获取完整链接）",
+      retryable: false,
+      shareRequired: true,
+    };
+  }
+  if (/内容不存在|已被删除/.test(trimmed)) return { kind: "not_found" };
+  if (/验证码|captcha|verify|checkcode/i.test(trimmed) && trimmed.length < 300000) {
+    return { kind: "unavailable", reason: "酷安要求验证码或触发了风控拦截", retryable: false };
+  }
+  return { kind: "unavailable", reason: "酷安返回了读不懂的页面", retryable: false };
+}
+
+async function fetchCoolapkCandidate(url, headers, feedId, fetchImpl, timeoutMs) {
   let res;
   try {
-    res = await fetchImpl(COOLAPK_FEED_BASE + feedId, {
-      headers: coolapkFeedHeaders(),
-      signal: AbortSignal.timeout(timeoutMs),
-    });
+    res = await fetchImpl(url, { headers, signal: AbortSignal.timeout(timeoutMs) });
   } catch (e) {
     return {
       kind: "unavailable",
       reason: isAbortLike(e)
         ? `酷安应答超时（${timeoutMs}ms 内没回）`
         : `酷安不可达（${e instanceof Error ? e.message : String(e)}）`,
+      retryable: true,
     };
   }
-  if (res.status === 567) return { kind: "unavailable", reason: "酷安把这次读取当机器请求拦掉了（HTTP 567）" };
-  if (!res.ok) return { kind: "unavailable", reason: `酷安返回 HTTP ${res.status}` };
-  let body;
+  if (res.status === 567) {
+    return { kind: "unavailable", reason: "酷安把这次读取当机器请求拦掉了（HTTP 567）", retryable: false };
+  }
+  if (res.status === 429 || res.status >= 500) {
+    return { kind: "unavailable", reason: `酷安返回 HTTP ${res.status}`, retryable: true };
+  }
+  if (!res.ok) return { kind: "unavailable", reason: `酷安返回 HTTP ${res.status}`, retryable: false };
+
+  let text;
   try {
     const len = Number(res.headers.get("content-length") ?? "");
-    if (Number.isFinite(len) && len > MAX_FEED_BODY_BYTES) return { kind: "unavailable", reason: "酷安应答过大" };
-    const text = await res.text();
-    if (text.length > MAX_FEED_BODY_BYTES) return { kind: "unavailable", reason: "酷安应答过大" };
-    body = JSON.parse(text);
+    if (Number.isFinite(len) && len > MAX_FEED_BODY_BYTES) {
+      return { kind: "unavailable", reason: "酷安应答过大", retryable: false };
+    }
+    text = await res.text();
+    if (text.length > MAX_FEED_BODY_BYTES) {
+      return { kind: "unavailable", reason: "酷安应答过大", retryable: false };
+    }
   } catch (e) {
     return {
       kind: "unavailable",
       reason: isAbortLike(e)
         ? `酷安应答超时（正文在 ${timeoutMs}ms 内没读完）`
         : `酷安应答读不懂（${e instanceof Error ? e.message : String(e)}）`,
+      retryable: true,
     };
   }
-  const c = classifyCoolapkFeed(body);
-  if (!c) return { kind: "unavailable", reason: "酷安应答里没有读得懂的帖子正文" };
-  if (c.kind === "not_found") return { kind: "not_found" };
-  return { kind: "ok", data: c.data };
+  return parseCoolapkFeedPayload(text, feedId);
 }
 
 /**
  * 抓取并清洗一篇酷安帖子。
  * 返回 { ok:true, ...view }；失败返回 { ok:false, code:'bad_source'|'not_found'|'unavailable', error }。
  */
-export async function fetchCoolapkFeedView(source, fetchImpl = globalThis.fetch, timeoutMs = COOLAPK_FEED_TIMEOUT_MS) {
+export async function fetchCoolapkFeedView(
+  source,
+  fetchImpl = globalThis.fetch,
+  timeoutMs = COOLAPK_FEED_TIMEOUT_MS,
+  options = {}
+) {
   const src = String(source ?? "").trim();
   const feedId = feedIdFromSource(src);
   if (!FEED_ID_SHAPE.test(feedId)) {
     return { ok: false, code: "bad_source", error: "出处链接里没有可用的帖子号" };
   }
-  let res = await fetchCoolapkHtmlFeed(src, feedId, fetchImpl, timeoutMs);
-  if (!res) res = await fetchCoolapkXhrFeed(feedId, fetchImpl, timeoutMs);
-  if (res.kind === "not_found") {
-    return { ok: false, code: "not_found", error: "这篇帖子在酷安已经读不到了（已删除或审核中）" };
+  const canonical = COOLAPK_FEED_BASE + feedId;
+  const sourceUrl = normalizeFeedSource(src, feedId) || canonical;
+  const attempts = [
+    // 1. 原来的主路径：Android 移动 UA + 原始链接（保留 s）+ XHR
+    { url: sourceUrl, headers: coolapkHtmlFeedHeaders(COOLAPK_HTML_MOBILE_UA, true) },
+    // 2. coolapk-desktop 的网页版兜底头部：iPhone UA + XHR + X-App-Id
+    { url: sourceUrl, headers: coolapkIphoneWebFeedHeaders() },
+    // 3. 某些出口不认 XHR 头也仍会回完整服务端渲染 HTML，交给 parseCoolapkFeedHtml
+    { url: sourceUrl, headers: coolapkHtmlFeedHeaders(COOLAPK_HTML_MOBILE_UA, false) },
+    // 4. 最后才回落到不带 s 的 www 帖子地址（桌面 UA + XHR，兼容旧网页接口行为）
+    { url: canonical, headers: coolapkFeedHeaders() },
+  ];
+  const seen = new Set();
+  const candidates = attempts.filter(({ url, headers }) => {
+    const key = [url, headers["user-agent"], headers["x-requested-with"] || "", headers["x-app-id"] || ""].join("\n");
+    if (seen.has(key)) return false;
+    seen.add(key);
+    return true;
+  });
+
+  const retries = Number.isInteger(options.retries) && options.retries >= 0 ? options.retries : 1;
+  const retryDelayMs =
+    Number.isFinite(options.retryDelayMs) && options.retryDelayMs >= 0 ? options.retryDelayMs : 600;
+  let last = null;
+
+  for (const candidate of candidates) {
+    for (let attempt = 0; attempt <= retries; attempt += 1) {
+      const res = await fetchCoolapkCandidate(candidate.url, candidate.headers, feedId, fetchImpl, timeoutMs);
+      if (res.kind === "ok") return buildCoolapkFeedView(res.data, feedId);
+      if (res.kind === "not_found") {
+        return { ok: false, code: "not_found", error: "这篇帖子在酷安已经读不到了（已删除或审核中）" };
+      }
+      last = res;
+      // 遇到「必须用 App 扫码」的分享墙时，换 UA / 去 XHR 头都不会变出正文，直接给出明确原因。
+      if (res.shareRequired) {
+        return { ok: false, code: "unavailable", error: res.reason || "这篇酷安帖子需要带 s 分享参数的完整链接才能读取" };
+      }
+      if (!res.retryable || attempt >= retries) break;
+      if (retryDelayMs > 0) await new Promise((r) => setTimeout(r, retryDelayMs));
+    }
   }
-  if (res.kind !== "ok") {
-    return { ok: false, code: "unavailable", error: res.reason || "酷安暂时没有应答" };
-  }
-  return buildCoolapkFeedView(res.data, feedId);
+  return { ok: false, code: "unavailable", error: last?.reason || "酷安暂时没有应答" };
 }

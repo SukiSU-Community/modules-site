@@ -30,6 +30,27 @@ function htmlFor(data) {
   return `<script>coolApk_cache=${JSON.stringify({ responseData: { data } })};</script>`;
 }
 
+function ssrHtmlFor(data) {
+  const title = String(data.message_title ?? "");
+  const dateline = typeof data.dateline === "string" ? data.dateline : "2026-11-01";
+  return `<!doctype html><html><body>
+    <div id="feed-detail">
+      <div class="message-cover"><img src="http://image.coolapk.com/feed/cover.png" alt=""></div>
+      <div class="message-title"><p>${title}</p></div>
+      <div class="common-userinfo-group">
+        <div class="userinfo-item">
+          <div class="avatar-item"><img src="http://avatar.coolapk.com/a.jpg" alt=""></div>
+          <div class="username-item"><p>${data.username}</p><p>${dateline}<span>Redmi K70</span></p></div>
+        </div>
+      </div>
+      <div class="feed-article-message">
+        <p>服务端渲染正文 <img class="feed-emoji" src="http://static.coolapk.com/emoticons/v9/x.png" alt="doge"></p>
+        <div class="message-image-item"><img class="message-image" src="//image.coolapk.com/feed/a.png.m.jpg" alt=""></div>
+      </div>
+    </div>
+  </body></html>`;
+}
+
 describe("buildCoolapkFeedView（酷安帖子 → 安全块列表）", () => {
   test("标题/实体解干净，标签剥掉，正文文字与图片按原顺序排好", () => {
     const view = buildCoolapkFeedView(feedData(), "74400001");
@@ -176,6 +197,68 @@ describe("fetchCoolapkFeedView", () => {
     assert.equal(res.code, "not_found");
     assert.equal(calls.length, 2);
     assert.match(calls[1], /coolapk\.com\/feed\/74400002$/);
+  });
+
+  test("主路径失败时使用 coolapk-desktop 同款 iPhone UA + XHR + X-App-Id 兜底", async () => {
+    const seen = [];
+    const fetchImpl = async (url, init) => {
+      seen.push({ url: String(url), headers: init?.headers || {} });
+      if (seen.length === 1) return new Response("<html>占位页</html>", { headers: { "content-type": "text/html" } });
+      return new Response(htmlFor(feedData()), { headers: { "content-type": "text/html" } });
+    };
+    const res = await fetchCoolapkFeedView("https://www.coolapk.com/feed/74400003?s=share", fetchImpl);
+    assert.equal(res.ok, true);
+    assert.equal(seen.length, 2);
+    assert.match(seen[1].url, /\?s=share$/);
+    assert.match(String(seen[1].headers["user-agent"]), /iPhone/);
+    assert.equal(seen[1].headers["x-app-id"], "com.coolapk.market");
+    assert.equal(seen[1].headers["x-requested-with"], "XMLHttpRequest");
+  });
+
+  test("网页返回服务端渲染 HTML 时也能解析标题、作者、时间与图文块", async () => {
+    let calls = 0;
+    const fetchImpl = async (url, init) => {
+      calls += 1;
+      if (calls <= 2) return new Response("<html>占位页</html>", { headers: { "content-type": "text/html" } });
+      assert.equal(init?.headers?.["x-requested-with"], undefined);
+      return new Response(ssrHtmlFor(feedData()), { headers: { "content-type": "text/html" } });
+    };
+    const res = await fetchCoolapkFeedView("https://m.coolapk.com/feed/74400004?s=share", fetchImpl);
+    assert.equal(res.ok, true);
+    assert.equal(calls, 3);
+    assert.equal(res.title, "改造 SukiSU-Ultra & 模块云备份");
+    assert.equal(res.author.nickname, "彧祜");
+    assert.equal(res.publishedAt, Date.parse("2026-11-01T00:00:00+08:00"));
+    assert.ok(res.blocks.some((b) => b.type === "text" && b.text.includes("服务端渲染正文")));
+    assert.ok(res.blocks.some((b) => b.type === "image" && b.url.includes("image.coolapk.com/feed/a.png.m.jpg")));
+  });
+
+  test("无 s 链接遇到酷安扫码分享墙时立刻给出明确原因，不反复发请求", async () => {
+    let calls = 0;
+    const fetchImpl = async () => {
+      calls += 1;
+      return new Response("<html>请用酷安手机APP扫码查看详情</html>", { headers: { "content-type": "text/html" } });
+    };
+    const res = await fetchCoolapkFeedView("https://www.coolapk.com/feed/74400005", fetchImpl);
+    assert.equal(res.ok, false);
+    assert.equal(res.code, "unavailable");
+    assert.match(res.error, /s 分享参数/);
+    assert.equal(calls, 1);
+  });
+
+  test("网络临时异常会重试一次，仍失败再换备用路径", async () => {
+    let calls = 0;
+    const fetchImpl = async () => {
+      calls += 1;
+      if (calls === 1) throw new TypeError("fetch failed");
+      return new Response(htmlFor(feedData()), { headers: { "content-type": "text/html" } });
+    };
+    const res = await fetchCoolapkFeedView("https://www.coolapk.com/feed/74400006?s=share", fetchImpl, undefined, {
+      retries: 1,
+      retryDelayMs: 0,
+    });
+    assert.equal(res.ok, true);
+    assert.equal(calls, 2);
   });
 
   test("非酷安帖子链接不发起网络请求", async () => {
