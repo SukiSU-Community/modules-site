@@ -321,8 +321,10 @@ npx wrangler pages deploy dist --project-name=cool-module --commit-dirty=true
 
 触发方式有三种：
 
-- `modules-repo` 的 `json/modules.json` 合进 `main` 后，由该仓库的 `Notify Modules Site` 工作流发送
-  `repository_dispatch`（事件 `coolapk-index-updated`），立即同步；
+- `modules-repo` 的 `json/modules.json` 更新后立即同步：人工合入时由该仓库的 `Notify Modules Site`
+  工作流监听 push 发送 `repository_dispatch`（事件 `coolapk-index-updated`）；索引 PR 由
+  `audit.yml` 自动合并时（用 `GITHUB_TOKEN` 合并的 push 不会触发其他 workflow），由
+  `audit.yml` 的 `merge-index` 作业在合并后直接发送同一个 `repository_dispatch`；
 - 每 6 小时定时兜底同步一次；
 - 在 Actions 页面手动 `workflow_dispatch` 触发。
 
