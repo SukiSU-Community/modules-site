@@ -17,14 +17,14 @@
           "name": "HMA-OSS-ZYGISK-oss-179-debug.zip",
           "browser_download_url": "https://github.com/frknkrc44/HMA-OSS/releases/download/oss-179/HMA-OSS-ZYGISK-oss-179-debug.zip",
           "size": 10571154,
-          "download_count": 20157,
+          "download_count": 20310,
           "digest": "sha256:eb5b034f6b0c743625d616f73169f703ec59f978cc43132af74cb3f927bcf775"
         },
         {
           "name": "HMA-OSS-ZYGISK-oss-179-release.zip",
           "browser_download_url": "https://github.com/frknkrc44/HMA-OSS/releases/download/oss-179/HMA-OSS-ZYGISK-oss-179-release.zip",
           "size": 2631968,
-          "download_count": 123237,
+          "download_count": 124165,
           "digest": "sha256:c7b99d668db58bb0acb51cbb01859b8c7736b978957d4dcad83bd177edb65e4d"
         }
       ]
@@ -42,14 +42,14 @@
           "name": "HMA-OSS-ZYGISK-oss-177-debug.zip",
           "browser_download_url": "https://github.com/frknkrc44/HMA-OSS/releases/download/oss-177/HMA-OSS-ZYGISK-oss-177-debug.zip",
           "size": 10425736,
-          "download_count": 24354,
+          "download_count": 24355,
           "digest": "sha256:0303d37a7cd02dcbe18e90e72843851a885f9ac9a1bd470434957c03df839120"
         },
         {
           "name": "HMA-OSS-ZYGISK-oss-177-release.zip",
           "browser_download_url": "https://github.com/frknkrc44/HMA-OSS/releases/download/oss-177/HMA-OSS-ZYGISK-oss-177-release.zip",
           "size": 2597526,
-          "download_count": 168701,
+          "download_count": 168736,
           "digest": "sha256:fad6d3224398f09ad2fbbd52ee5328b9b38fc6ad65d751cb6a8e8acfec1fd770"
         }
       ]
@@ -67,14 +67,14 @@
           "name": "HMA-OSS-ZYGISK-oss-175-debug.zip",
           "browser_download_url": "https://github.com/frknkrc44/HMA-OSS/releases/download/oss-175/HMA-OSS-ZYGISK-oss-175-debug.zip",
           "size": 10439858,
-          "download_count": 11820,
+          "download_count": 11821,
           "digest": "sha256:87d1a685bf068fe3cfce919c407ba511a74dbefdd445524f3011eceabf8fc9e7"
         },
         {
           "name": "HMA-OSS-ZYGISK-oss-175-release.zip",
           "browser_download_url": "https://github.com/frknkrc44/HMA-OSS/releases/download/oss-175/HMA-OSS-ZYGISK-oss-175-release.zip",
           "size": 2582384,
-          "download_count": 106572,
+          "download_count": 106577,
           "digest": "sha256:772517a459915de1b0c68e23dfb2aeb259c33c02e2fe057875b24aa31ebf66da"
         }
       ]
@@ -124,7 +124,7 @@
           "name": "HMA-OSS-ZYGISK-oss-173-release.zip",
           "browser_download_url": "https://github.com/frknkrc44/HMA-OSS/releases/download/oss-173/HMA-OSS-ZYGISK-oss-173-release.zip",
           "size": 2743824,
-          "download_count": 140390,
+          "download_count": 140393,
           "digest": "sha256:be364502b3d34510c856a742bbb67d91560ec033dcaef06e431991a1ba3a98ec"
         }
       ]
@@ -174,7 +174,7 @@
           "name": "HMA-OSS-ZYGISK-oss-166-release.zip",
           "browser_download_url": "https://github.com/frknkrc44/HMA-OSS/releases/download/oss-166/HMA-OSS-ZYGISK-oss-166-release.zip",
           "size": 2588471,
-          "download_count": 61285,
+          "download_count": 61289,
           "digest": "sha256:fb4f845688c2a1d2a8880c6c68b40903e1aa1319dc8c2dd275e0f3162a9ce605"
         }
       ]
@@ -199,7 +199,7 @@
           "name": "HMA-OSS-ZYGISK-oss-164-release.zip",
           "browser_download_url": "https://github.com/frknkrc44/HMA-OSS/releases/download/oss-164/HMA-OSS-ZYGISK-oss-164-release.zip",
           "size": 2573721,
-          "download_count": 48560,
+          "download_count": 48561,
           "digest": "sha256:4bf157db64f0daa59137436fef8eafeb3180d0fd545ca2e1196b47aa8abef9fa"
         }
       ]
@@ -425,5 +425,5 @@
       "assets": []
     }
   ],
-  "syncedAt": "2026-12-24T10:53:36.739Z"
+  "syncedAt": "2026-12-24T14:21:17.013Z"
 }
