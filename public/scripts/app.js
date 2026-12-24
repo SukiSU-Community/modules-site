@@ -7086,9 +7086,16 @@ async function fetchReadmeOne(url, timeoutMs) {
  * 失败不报错：详情页改用索引里的简介兜底，并提示可以去「共建」补充。
  */
 async function fetchModuleReadme(m) {
+  // 整个 README 加载（静态快照 + 显式地址 + 仓库分支 + 镜像）共享 15 秒预算，
+  // 避免每一层各自超时叠加成半分钟以上的“正在读取 README…”。
+  const deadline = Date.now() + 15000;
+  const remainingBudget = () => deadline - Date.now();
   const id = String((m && m.id) || "").trim();
-  if (id) {
-    const snap = await fetchStaticJson(`../data/readmes/${encodeURIComponent(id)}.json`);
+  if (id && remainingBudget() > 0) {
+    const snap = await fetchStaticJson(
+      `../data/readmes/${encodeURIComponent(id)}.json`,
+      Math.min(6000, Math.max(1, remainingBudget())),
+    );
     if (snap && snap.ok === true && typeof snap.text === "string" && snap.text.trim()) {
       const ownerRepo = detailRepoOwnerRepo(m);
       const baseUrl =
@@ -7102,28 +7109,34 @@ async function fetchModuleReadme(m) {
   }
   // 只有开启「国内下载加速」时才把回退的 raw 请求交给镜像；关闭就只走 GitHub 官方地址。
   const addReadmeTask = (tasks, url, baseUrl, pageBase) => {
-    tasks.push(fetchReadmeOne(url, 8000).then((text) => ({ text, baseUrl, pageBase })));
+    const budget = remainingBudget();
+    if (budget <= 0) return;
+    const timeout = Math.min(8000, budget);
+    tasks.push(fetchReadmeOne(url, timeout).then((text) => ({ text, baseUrl, pageBase })));
     if (!state.mirror) return;
     const proxied = mirrorDownloadUrl(url);
     if (proxied && proxied !== url) {
-      tasks.push(fetchReadmeOne(proxied, 8000).then((text) => ({ text, baseUrl, pageBase })));
+      tasks.push(fetchReadmeOne(proxied, timeout).then((text) => ({ text, baseUrl, pageBase })));
     }
   };
   const race = (ownerRepo, branch) => {
     const tasks = [];
     const base = `https://raw.githubusercontent.com/${ownerRepo}/${branch}/`;
     addReadmeTask(tasks, `${base}README.md`, base, `https://github.com/${ownerRepo}/blob/${branch}/`);
+    if (!tasks.length) return Promise.reject(new Error("readme budget exhausted"));
     return Promise.any(tasks);
   };
   const explicit = safeUrl(m.readmeUrl);
-  if (explicit) {
+  if (explicit && remainingBudget() > 0) {
     const dir = explicit.replace(/[^/]*$/, "");
     const tasks = [];
     addReadmeTask(tasks, explicit, dir, dir);
-    try {
-      return await Promise.any(tasks);
-    } catch {
-      // 索引登记的 README 地址可能过期；失败后继续用源码仓库根目录的 README 兜底。
+    if (tasks.length) {
+      try {
+        return await Promise.any(tasks);
+      } catch {
+        // 索引登记的 README 地址可能过期；失败后继续用源码仓库根目录的 README 兜底。
+      }
     }
   }
   const ownerRepo = detailRepoOwnerRepo(m);
@@ -7131,6 +7144,7 @@ async function fetchModuleReadme(m) {
   // HEAD 会落到仓库真正的默认分支（例如 LSPosed/LSPosed 的默认分支是 docs）；
   // 只有它读不到时才回退到旧口径 main / master。
   for (const branch of ["HEAD", "main", "master"]) {
+    if (remainingBudget() <= 0) break;
     try {
       return await race(ownerRepo, branch);
     } catch {
