@@ -4610,6 +4610,51 @@ async function main() {
         /clearSessionCheck\(\);/.test(appSrc),
       "缓存键 / 写入点 / 清理点缺了一项"
     );
+    check(
+      "未登录访客进详情页不再请求 /likes：索引里已经带了点赞数，只有登录访客才回填「我赞过没有」",
+      /if \(state\.auth === "in" && state\.session && state\.session\.token\) backfillLikes\(\[m\]\);/.test(appSrc),
+      "backfillLikes([m]) 还对所有访客无条件调用"
+    );
+
+    // ---- 把最高频的只读接口搬去 Cloudflare Pages 静态托管 ----
+    // 索引、公示、证据原来经 Pages 网关（Pages Functions）转 Worker，每次网页打开或管理器轮询都
+    // 记一次请求额度；改由 GitHub Actions 同步成 public/data/ 下的静态文件后，静态请求免费且不限量。
+    const repoRoot = resolve(dirname(fileURLToPath(import.meta.url)), "..");
+    const dataSyncSrc = readFileSync(resolve(repoRoot, "tools/sync-module-data.mjs"), "utf8");
+    const dataSyncWfPath = resolve(repoRoot, ".github/workflows/sync-module-data.yml");
+    const dataSyncWf = existsSync(dataSyncWfPath) ? readFileSync(dataSyncWfPath, "utf8") : "";
+    const headersSrc = readFileSync(resolve(repoRoot, "public/_headers"), "utf8");
+    check(
+      "索引与公示指向本站静态快照，公示与证据地址由 INDEX_URL 同目录推导",
+      /INDEX_URL: "https:\/\/cool-module\.pages\.dev\/data\/index\.json"/.test(configSrc) &&
+        /DISPOSITIONS_URL: ""/.test(configSrc) &&
+        dispositionsUrl() === "https://cool-module.pages.dev/data/dispositions.json" &&
+        evidenceUrlFor(`evidence/${"a".repeat(64)}.json`) ===
+          `https://cool-module.pages.dev/data/evidence/${"a".repeat(64)}.json`,
+      `INDEX_URL=${CONFIG.INDEX_URL} dispositionsUrl=${dispositionsUrl()}`
+    );
+    check(
+      "静态数据文件已就位，且 _headers 给它们配了短缓存与跨域头",
+      existsSync(resolve(repoRoot, "public/data/index.json")) &&
+        existsSync(resolve(repoRoot, "public/data/dispositions.json")) &&
+        /\/data\/index\.json\n\s+Cache-Control: public, max-age=60, must-revalidate\n\s+Access-Control-Allow-Origin: \*/.test(headersSrc) &&
+        /\/data\/dispositions\.json\n\s+Cache-Control: public, max-age=60, must-revalidate\n\s+Access-Control-Allow-Origin: \*/.test(headersSrc) &&
+        /\/data\/evidence\/\*\n\s+Cache-Control: public, max-age=300, must-revalidate\n\s+Access-Control-Allow-Origin: \*/.test(headersSrc),
+      "public/data/index.json 或 dispositions.json 缺失，或 _headers 规则没接上"
+    );
+    check(
+      "sync-module-data 工作流：定时 + 索引更新触发，只向 Worker 取合并索引，公示/证据走 GitHub raw，有变化才提交并部署",
+      dataSyncWf.length > 0 &&
+        /cron: "9,24,39,54 \* \* \* \*"/.test(dataSyncWf) &&
+        /types: \[coolapk-index-updated\]/.test(dataSyncWf) &&
+        /node tools\/sync-module-data\.mjs/.test(dataSyncWf) &&
+        /git add public\/data\/index\.json public\/data\/dispositions\.json public\/data\/evidence/.test(dataSyncWf) &&
+        /pages deploy dist/.test(dataSyncWf) &&
+        /index\.json/.test(dataSyncSrc) &&
+        /\/json\/dispositions\.json/.test(dataSyncSrc) &&
+        /EVIDENCE_FILE_RE = \/\^evidence\\\/\[0-9a-f\]\{64\}\\\.json\$\//.test(dataSyncSrc),
+      "工作流触发器、同步脚本或部署步骤缺了一项"
+    );
   }
 
   // 总结行不许把跳过藏进后缀。fork 里没有 contrib，跨仓库那几组永远不跑，

@@ -26,15 +26,17 @@ export const CONFIG = {
   // 注意：浏览器直连 raw.githubusercontent.com 在大陆不稳定，别把它当订阅地址。
   // 留空时浏览页显示「索引地址待配置」，不影响上传功能。
   //
-  // 这里填的是**自家后端（Pages 网关 → Worker）的镜像端点**，不是 jsDelivr。理由是一条实测：
-  // jsDelivr 对 `@分支` 形式的地址回 `Cache-Control: public, max-age=604800`（七天），
-  // 源站清完边缘缓存之后，已经取过索引的浏览器 / 管理器里那份旧的还能留七天 ——
-  // 而「这个模块被下架了」恰恰是最不能拿旧数据回答的问题。镜像端点把头交回我们手里
-  // （`max-age=60` + 弱 ETag，回源由索引仓库合并后那次 purge 之外的另一条路径保证新鲜）。
-  // jsDelivr 那条地址仍然可用，当作后端挂掉时的备用订阅地址：
-  //   'https://cdn.jsdelivr.net/gh/SukiSU-Community/modules-repo@main/json/modules.json'
-  // 公示地址不用单独填：公示那一半按同目录换文件名推导出 /dispositions.json，那个端点也存在。
-  INDEX_URL: "https://sukisu-module-api.pages.dev/index.json",
+  // 这里填的是**本站（Cloudflare Pages 静态托管）的静态快照**：GitHub Actions
+  // （.github/workflows/sync-module-data.yml）定时向 Worker 镜像取一次“合并好的索引”
+  // （含点赞 / 评论 / Star / 社区共建字段），写成 public/data/index.json 并随站点部署。
+  // 静态资源请求免费且不限量，网页每次打开、每台管理器每次轮询订阅地址都不消耗 Worker 请求额度。
+  // 注意为什么不用 jsDelivr：实测它对 `@分支` 形式的地址回 `Cache-Control: public, max-age=604800`
+  // （七天），源站清完缓存之后浏览器 / 管理器里那份旧的还能留七天 —— 而「这个模块被下架了」
+  // 恰恰是最不能拿旧数据回答的问题。静态快照由我们自己的 GitHub Action 更新，头交回我们手里
+  // （/data/index.json 在 _headers 里配 `max-age=60` + ETag）。
+  // 后端镜像端点仍然存在，可当作兜底订阅地址：'https://sukisu-module-api.pages.dev/index.json'。
+  // 公示地址不用单独填：按同目录换文件名推导出 /data/dispositions.json，证据在 /data/evidence/。
+  INDEX_URL: "https://cool-module.pages.dev/data/index.json",
 
   // --- 处置公示（下架 / 拉黑）地址 -------------------------------------------
   // 这里是**留空**用的：留空就从 INDEX_URL 换文件名的到 —— 在索引仓库里

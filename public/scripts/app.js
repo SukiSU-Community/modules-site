@@ -7677,7 +7677,9 @@ function paintModuleDetailShell(m, tab) {
   head.append(actions);
   root.append(head);
   // 进详情页时按模块问一次真实点赞数（列表不再做批量回填）。
-  backfillLikes([m]);
+  // 未登录访客没有「我赞过没有」要问：点赞数索引里已经带了（静态同步的 Worker 合并快照），
+  // 只有登录访客才需要向 Worker 确认自己的 liked 状态，别再让访客白花一次请求额度。
+  if (state.auth === "in" && state.session && state.session.token) backfillLikes([m]);
 
   // tab 条：四枚主 tab + 共建；箭头键按 APG 约定切换。
   const tabs = node("div", "dtabs");

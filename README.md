@@ -16,9 +16,9 @@
 
 | 待填 | 位置 | 说明 |
 |---|---|---|
-| **后端地址** | `config.js` `API_BASE` | 后端根地址（当前是 Cloudflare Pages 网关，转发到 Worker），结尾不带斜杠。前端会请求 `${API_BASE}/check`、`/user`、`/index.json`、`/dispositions.json`、`/submit`，并在启动时问一次 `${API_BASE}/` 拿真实上限。**别填 Worker 自己的 `*.workers.dev`**：那个后缀在国内被 DNS 投毒 + TLS SNI 阻断，浏览器侧会表现为查重与身份核实全部失败（见 `contrib/worker/gateway/README.md`）。**留空时投稿功能会被拦下并明确提示，不会静默失败。** |
-| 公开索引地址 | `config.js` `INDEX_URL` | 「已收录模块」页直接 fetch 这个 MMRL JSON，同时也是**给管理器用的订阅地址**。这里填的是 Worker 的镜像端点 `/index.json`，不是 jsDelivr —— 因为 jsDelivr 对 `@分支` 地址回 `max-age=604800`（七天），下架之后用户手里那份旧的还能留七天；镜像把头交回我们手里（`max-age=60` + 弱 ETag）。不填则浏览页显示「索引地址待配置」，投稿功能不受影响。 |
-| 处置公示地址 | `config.js` `DISPOSITIONS_URL` | **留空就按 `INDEX_URL` 同目录换文件名推导**（索引仓库里 `json/modules.json` 与 `json/dispositions.json` 是一对，Worker 的两个镜像端点也是一对）。只有把公示放去了别处才显式填。「举报与处置」页的公示那一半（`#/moderation?tab=ledger`）读它。 |
+| **后端地址** | `config.js` `API_BASE` | 后端根地址（当前是 Cloudflare Pages 网关，转发到 Worker），结尾不带斜杠。前端会请求 `${API_BASE}/check`、`/user`、`/submit`，并在启动时问一次 `${API_BASE}/` 拿真实上限；`/index.json`、`/dispositions.json` 的 Worker 镜像仍保留作兜底，网页默认已改读 Pages 上的静态快照（见下文「索引/公示/证据静态同步」）。**别填 Worker 自己的 `*.workers.dev`**：那个后缀在国内被 DNS 投毒 + TLS SNI 阻断，浏览器侧会表现为查重与身份核实全部失败（见 `contrib/worker/gateway/README.md`）。**留空时投稿功能会被拦下并明确提示，不会静默失败。** |
+| 公开索引地址 | `config.js` `INDEX_URL` | 「已收录模块」页直接 fetch 这个 MMRL JSON，同时也是**给管理器用的订阅地址**。现在指向本站 Pages 上的静态快照 `https://cool-module.pages.dev/data/index.json`（GitHub Actions 定时把 Worker 合并好的索引写成静态文件，静态请求免费且不限量、不消耗 Worker 额度；`_headers` 给它配了 `max-age=60` + ETag + 跨域头，避开 jsDelivr `@分支` 的七天缓存）。Worker 镜像端点 `https://sukisu-module-api.pages.dev/index.json` 仍保留作兜底。不填则浏览页显示「索引地址待配置」，投稿功能不受影响。 |
+| 处置公示地址 | `config.js` `DISPOSITIONS_URL` | **留空就按 `INDEX_URL` 同目录换文件名推导**（推导出 `/data/dispositions.json`，证据在 `/data/evidence/`，由同一个 Action 一起同步成静态文件）。只有把公示放去了别处才显式填。「举报与处置」页的公示那一半（`#/moderation?tab=ledger`）读它。 |
 | **反机器人校验** | `config.js` `TURNSTILE_SITEKEY` / `TURNSTILE_FIELD` | 留空 = 界面显示「待接入」说明，提交时只随表带一个空的 token 字段。填入 sitekey 后自动加载 Turnstile 脚本并渲染部件，token 用 `TURNSTILE_FIELD` 的字段名发出（后端字段名不同就只改这一行）。 |
 | **酷安 UID 字段名** | `config.js` `COOLAPK_UID_FIELD` | 投稿人身份发两个字段：`uploader` = 昵称（索引里公开显示），`coolapkUid` = 酷安 UID 数字。后端约定的名字不同就改这一行。 |
 | **酷安核实端点** | `config.js` `COOLAPK_USER_PATH` | 见下面第 2 节。路径留空 = 不核实，界面显示「未经核实」，**投稿口令也就生成不了** —— 口令是清单里硬拦的一条，于是「上传前确认」按钮一直按死：这条端点没接上之前投稿通道是不开放的（口令是这套流程的硬要求，不是可关的旁路）。核实这条**没有前端开关**：能在浏览器里改到的开关就能被绕过，判定在 Worker。**四种状态**：`verified`（真反查到昵称，口令到这一步才生成）/ `self_reported`（后端只回显，这次没核实）/ `not_found`（这一条拦住）/ `unavailable`（想核实但没核实成；这一条本身只提示，可口令同样不会生成，按钮也就不会亮）。前两种在界面上文案不同，不许混。 |
@@ -217,23 +217,27 @@ https 且**不替人补协议**、主机必须正好是 `github.com`、路径正
 命中的是 `Release · <repoTag>` 还是仓库根 `checksums.txt`、包体 digest 的前 12 位、
 最近一次校验时间与复验状态。一个字段都没有时不编造，只写「作者未提供公开源码」。
 
-### 索引与公示的镜像端点（已实现，`GET /index.json`、`GET /dispositions.json`）
+### 索引与公示的静态快照（首选）与 Worker 镜像（兜底）
 
 这条不是「前端要什么」，而是**下架到底多久到用户手里**：
 
 - jsDelivr 对 `@分支` 形式的地址回 `Cache-Control: public, max-age=604800` —— 七天。实测复现过：
   源站清完边缘缓存之后，同一个页面里 `fetch(url)` 仍拿到 4 个已下架模块，
   `fetch(url, { cache: 'reload' })` 拿到 0 个。差的就是客户端那一层，而订阅地址一旦被人抄走就改不动了。
-- 所以由 Worker 自己出镜像：内容**原样透传**（不改字段、不重排），头由我们发
-  `public, max-age=60` + 弱 ETag（每分钟一次条件请求，命中就 304 不带 body）。
-  `INDEX_URL` 指到这里之后，`DISPOSITIONS_URL` 留空推导出来的 `/dispositions.json` 也在同一个 Worker 上，
-  「同目录换文件名」这个约定两边都成立。
+- **站点默认地址（`INDEX_URL`）现在指向 `public/data/index.json` 的 Pages 静态快照**：
+  GitHub Actions（`sync-module-data.yml`）每 15 分钟、以及索引/公示更新后立即向 Worker 镜像取一次
+  「合并好的索引」（含点赞/评论/Star/社区共建覆盖），连同公示、证据写成静态 JSON 提交并部署。
+  静态请求不占 Worker 额度，网页每次打开与每台管理器轮询订阅地址都不再经过 Pages 网关 + Worker。
+  响应头由 `_headers` 发 `public, max-age=60, must-revalidate` + 跨域头，新鲜度与原来的镜像一致。
+- Worker 的镜像端点（`GET /index.json`、`GET /dispositions.json`）继续保留作兜底订阅地址：
+  内容原样透传，头为 `public, max-age=60` + 弱 ETag。
 - 失败方向：**上游取不到时绝不发 200 错误体** —— MMRL 客户端会把 200 的 body 当索引进食，
-  一个 `{"error":...}` 能把用户列表里的模块全冲掉。有旧副本就发旧副本（`x-mirror: stale(...)` +
-  `max-age=5` 明说它是旧的），一次都没成功过就 502，客户端会自己留着上一份好的。
+  一个 `{"error":...}` 能把用户列表里的模块全冲掉。同步脚本任何一步失败都保留旧静态文件不覆盖；
+  Worker 镜像有旧副本就发旧副本（`x-mirror: stale(...)` + `max-age=5` 明说它是旧的），
+  一次都没成功过就 502，客户端会自己留着上一份好的。
 
 `contrib/repo` 那边合并索引后会 purge 一次 jsDelivr，那是给**别人手里那份 jsDelivr 地址**兜底的；
-我们自己的订阅地址走镜像，两件事不互相替代。
+我们自己的订阅地址走 Pages 静态快照，两件事不互相替代。
 
 ## 3. 功能对照
 
@@ -339,6 +343,20 @@ Actions 权限是 read，工作流里已显式声明 `contents: write` 用于提
 未配置时工作流只给 warning 并跳过，不影响索引仓库本身。
 
 本地要立即生成/刷新这份数据时也可运行 `npm run sync:coolapk`（本机需能访问酷安和 GitHub raw）。
+
+### 索引 / 公示 / 证据静态同步（不消耗 Worker 额度）
+
+`.github/workflows/sync-module-data.yml` 运行 `node tools/sync-module-data.mjs`，把三类只读数据写成静态文件：
+
+- `public/data/index.json`：向 Worker 镜像（`GET /index.json`）取一次**已经合并好的索引**
+  （含 Worker 注入的点赞数、评论数、Star 数与社区共建覆盖，这些在索引仓库的 `modules.json` 里没有），
+  所以每轮同步只花 1 次 Worker 请求，而不是每个访客/每台管理器各花一次；
+- `public/data/dispositions.json` 与 `public/data/evidence/<sha>.json`：直接从索引仓库 raw 文件读取，不碰 Worker。
+
+触发方式：每 15 分钟定时刷新（动态字段会变）、`coolapk-index-updated` 事件（索引/公示/证据更新后立即同步）、
+手动 `workflow_dispatch`。任何一项拉取或校验失败都会保留旧静态文件不覆盖线上；数据有变化时在同一个工作流里提交、
+构建并部署 Pages（所需 Secrets 与酷安原帖同步相同）。本地刷新运行 `npm run sync:module-data`，可用
+`--worker-base` / `--raw-base` / `--out-dir` 或对应环境变量覆盖默认地址与输出目录。
 
 ### CI 部署（GitHub Actions，手动触发）
 
