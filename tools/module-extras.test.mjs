@@ -33,7 +33,7 @@ test("safeFileId 与 releaseTagsOfModule 过滤危险文件名与非 Release 证
   assert.deepEqual([...tags].sort(), ["ci-7984", "v2.2.3"]);
 });
 
-test("slimRelease 保留预发布标记与更新日志，裁掉超长正文", () => {
+test("slimRelease 保留预发布标记、更新日志与可安装 zip 资产，裁掉超长正文", () => {
   const r = slimRelease({
     tag_name: "ci-7984",
     name: "CI Pre-Release",
@@ -42,10 +42,35 @@ test("slimRelease 保留预发布标记与更新日志，裁掉超长正文", ()
     draft: false,
     published_at: "2026-12-21T08:42:20Z",
     html_url: "https://github.com/LSPosed/LSPosed/releases/tag/ci-7984",
+    assets: [
+      {
+        name: "LSPosed-v2.2.3.zip",
+        browser_download_url: "https://github.com/LSPosed/LSPosed/releases/download/ci-7984/LSPosed-v2.2.3.zip",
+        size: 123456,
+        download_count: 9,
+        digest: "sha256:abcd",
+      },
+      {
+        name: "checksums.txt",
+        browser_download_url: "https://github.com/LSPosed/LSPosed/releases/download/ci-7984/checksums.txt",
+        size: 10,
+        download_count: 1,
+      },
+      { name: "blocked.zip", browser_download_url: "javascript:alert(1)", size: 1 },
+    ],
   });
   assert.equal(r.tag_name, "ci-7984");
   assert.equal(r.prerelease, true);
   assert.equal(r.body.length, 12000);
+  assert.deepEqual(r.assets, [
+    {
+      name: "LSPosed-v2.2.3.zip",
+      browser_download_url: "https://github.com/LSPosed/LSPosed/releases/download/ci-7984/LSPosed-v2.2.3.zip",
+      size: 123456,
+      download_count: 9,
+      digest: "sha256:abcd",
+    },
+  ]);
   assert.equal(slimRelease({ tag_name: "x", draft: true }), null);
 });
 
@@ -85,6 +110,15 @@ test("syncModuleExtras 一次读取 HEAD README 与 Releases 并写入静态 JSO
             draft: false,
             published_at: "2026-12-18T13:53:17Z",
             html_url: "https://github.com/demo/repo/releases/tag/v1.0.0",
+            assets: [
+              {
+                name: "demo-v1.0.0.zip",
+                browser_download_url: "https://github.com/demo/repo/releases/download/v1.0.0/demo-v1.0.0.zip",
+                size: 2048,
+                download_count: 3,
+                digest: "sha256:beef",
+              },
+            ],
           },
           {
             tag_name: "ci-2",
@@ -125,6 +159,17 @@ test("syncModuleExtras 一次读取 HEAD README 与 Releases 并写入静态 JSO
         ["ci-2", true, "测试版更新日志"],
       ]
     );
+    assert.equal(releases.schema, 2);
+    assert.deepEqual(releases.releases[0].assets, [
+      {
+        name: "demo-v1.0.0.zip",
+        browser_download_url: "https://github.com/demo/repo/releases/download/v1.0.0/demo-v1.0.0.zip",
+        size: 2048,
+        download_count: 3,
+        digest: "sha256:beef",
+      },
+    ]);
+    assert.deepEqual(releases.releases[1].assets, []);
     assert.equal(calls.filter((u) => u.endsWith("/HEAD/README.md")).length, 1);
     assert.equal(
       calls.filter((u) => u.includes("/releases?per_page=")).length,

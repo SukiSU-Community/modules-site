@@ -109,12 +109,39 @@ export function releaseTagsOfModule(m) {
   return tags;
 }
 
-/** 从 /releases 响应里只保留站点需要的字段，并裁掉超长正文，控制静态 JSON 体积。 */
+/** 静态 Releases 的结构版本：v2 起每条 release 带上可安装的 zip 资产，App 端也能直接吃静态文件。 */
+export const RELEASES_SCHEMA_VERSION = 2;
+
+function slimAsset(raw) {
+  if (!raw || typeof raw !== "object") return null;
+  const name = String(raw.name || "").trim();
+  const url = safeHttpUrl(raw.browser_download_url);
+  if (!name || !url || !name.toLowerCase().endsWith(".zip")) return null;
+  const size = Number(raw.size);
+  const count = Number(raw.download_count);
+  return {
+    name,
+    browser_download_url: url,
+    size: Number.isFinite(size) && size >= 0 ? size : 0,
+    download_count: Number.isFinite(count) && count >= 0 ? Math.trunc(count) : 0,
+    digest: typeof raw.digest === "string" ? raw.digest.trim() : "",
+  };
+}
+
+/**
+ * 从 /releases 响应里只保留站点需要的字段，并裁掉超长正文，控制静态 JSON 体积。
+ * v2 起保留 zip 资产（名称/地址/大小/下载数/摘要），这样 App 端读静态 Release 也能直接安装；
+ * 网页端目前用不到 assets，多出来的字段会被它忽略。
+ */
 export function slimRelease(raw) {
   if (!raw || typeof raw !== "object") return null;
   const tag = String(raw.tag_name || "").trim();
   if (!tag || raw.draft === true) return null;
   const body = String(raw.body || "").replace(/\r\n?/g, "\n").trim();
+  const assets = (Array.isArray(raw.assets) ? raw.assets : [])
+    .map(slimAsset)
+    .filter(Boolean)
+    .slice(0, 20);
   return {
     tag_name: tag,
     name: String(raw.name || "").trim(),
@@ -123,6 +150,7 @@ export function slimRelease(raw) {
     published_at: String(raw.published_at || raw.created_at || ""),
     created_at: String(raw.created_at || ""),
     html_url: safeHttpUrl(raw.html_url),
+    assets,
   };
 }
 
@@ -323,6 +351,7 @@ export async function syncModuleExtras({
           join(releasesOut, `${id}.json`),
           {
             ok: true,
+            schema: RELEASES_SCHEMA_VERSION,
             id,
             repo: ownerRepo,
             releases: rel.releases,
