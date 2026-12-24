@@ -790,18 +790,62 @@ export function normalizeRepoUrl(raw) {
 
 /**
  * 从模块的「更新地址」（module.prop 的 `updateJson`，也就是管理器模块页里显示的更新地址）
- * 推断 GitHub 源码仓库。更新地址常常直接放在仓库里，例如：
+ * 推断 GitHub 源码仓库。更新地址常常直接放在仓库里，或者经由加速镜像指向仓库里的文件，例如：
  *   https://raw.githubusercontent.com/<owner>/<repo>/main/update.json
  *   https://github.com/<owner>/<repo>/raw/main/update.json
  *   https://github.com/<owner>/<repo>/releases/latest/download/update.json
  *   https://api.github.com/repos/<owner>/<repo>/releases/latest
  *   https://cdn.jsdelivr.net/gh/<owner>/<repo>@main/update.json
+ *   https://ghproxy.net/https://raw.githubusercontent.com/<owner>/<repo>/main/update.json
+ *   https://gh-proxy.com/raw.githubusercontent.com/<owner>/<repo>/main/update.json
  * 这些都能明确看出 owner/repo，于是把仓库根地址还给表单当预填。
  *
  * 只做**纯字符串推断**，不发任何网络请求（省额度，也避免把上传页变成抓取器）；
  * 认不出来（非 GitHub 域名、路径里看不出仓库、http 等）一律返回空串，绝不猜。
  */
-export function repoUrlFromUpdateJson(raw) {
+const UPDATE_RAW_HOSTS = new Set([
+  "raw.githubusercontent.com",
+  "raw.github.com",
+  "raw.gitmirror.com",
+  "raw.githack.com",
+  "rawcdn.githack.com",
+  "raw.kkgithub.com",
+]);
+const UPDATE_GITHUB_HOSTS = new Set(["github.com", "www.github.com", "github.kkgithub.com"]);
+const UPDATE_GH_SUBPATHS = new Set([
+  "raw", "releases", "blob", "tree", "archive", "tags", "commits", "actions", "refs",
+]);
+const UPDATE_CDN_HOSTS = new Set(["jsdelivr.net", "jsd.onmicrosoft.cn", "cdn.statically.io", "statically.io", "gitcdn.link"]);
+
+function isKnownUpdateHost(host) {
+  const h = String(host || "").toLowerCase();
+  return (
+    UPDATE_RAW_HOSTS.has(h) ||
+    UPDATE_GITHUB_HOSTS.has(h) ||
+    UPDATE_CDN_HOSTS.has(h) ||
+    h === "api.github.com" ||
+    h.endsWith(".jsdelivr.net")
+  );
+}
+
+function decodeUrlSafe(s) {
+  try {
+    return decodeURIComponent(s);
+  } catch {
+    return s;
+  }
+}
+
+/** 加速镜像会把原地址整段塞进路径或查询参数里：取外层协议之后的第一个 http(s):// 起头的那段。 */
+function embeddedUpdateUrl(u) {
+  const href = decodeUrlSafe(u.href);
+  const re = /https?:\/\//gi;
+  re.lastIndex = href.indexOf("://") + 3;
+  const m = re.exec(href);
+  return m ? href.slice(m.index) : "";
+}
+
+function repoFromUpdateUrl(raw, depth) {
   const v = String(raw || "").trim();
   if (!v) return "";
   let u;
@@ -815,17 +859,17 @@ export function repoUrlFromUpdateJson(raw) {
   const parts = u.pathname.split("/").filter(Boolean);
   let owner = "";
   let repo = "";
-  if (host === "raw.githubusercontent.com") {
-    // raw 地址的形状是 /<owner>/<repo>/<ref>/<file...>；至少要有 owner 与 repo 两段
+  if (UPDATE_RAW_HOSTS.has(host)) {
+    // raw 地址的形状是 /<owner>/<repo>/<ref>/<file...>；至少要有 owner、repo、ref 三段
     if (parts.length < 3) return "";
     owner = parts[0];
     repo = parts[1];
-  } else if (host === "github.com" || host === "www.github.com") {
+  } else if (UPDATE_GITHUB_HOSTS.has(host)) {
     if (parts.length < 2) return "";
     if (GITHUB_RESERVED_OWNERS.has(parts[0].toLowerCase())) return "";
     // 只认「仓库根，或仓库下常见能放 update.json 的子路径」；/owner/repo/issues 这类不对应仓库文件
     const sub = parts.length === 2 ? "" : parts[2].toLowerCase();
-    if (sub && !["raw", "releases", "blob", "tree", "archive", "tags"].includes(sub)) return "";
+    if (sub && !UPDATE_GH_SUBPATHS.has(sub)) return "";
     owner = parts[0];
     repo = parts[1];
   } else if (host === "api.github.com") {
@@ -833,15 +877,45 @@ export function repoUrlFromUpdateJson(raw) {
     if (parts.length < 3 || parts[0].toLowerCase() !== "repos") return "";
     owner = parts[1];
     repo = parts[2];
-  } else if (host === "jsdelivr.net" || host.endsWith(".jsdelivr.net")) {
+  } else if (host === "jsdelivr.net" || host.endsWith(".jsdelivr.net") || host === "jsd.onmicrosoft.cn") {
     // /gh/<owner>/<repo>@<ref>/...（jsDelivr 的 GitHub 镜像路径）
     if (parts.length < 3 || parts[0].toLowerCase() !== "gh") return "";
     owner = parts[1];
     repo = parts[2].split("@")[0];
+  } else if (host === "cdn.statically.io" || host === "statically.io") {
+    // /gh/<owner>/<repo>/<ref>/...
+    if (parts.length < 3 || parts[0].toLowerCase() !== "gh") return "";
+    owner = parts[1];
+    repo = parts[2].split("@")[0];
+  } else if (host === "gitcdn.link") {
+    // /repo/<owner>/<repo>/<branch>/...
+    if (parts.length < 3 || parts[0].toLowerCase() !== "repo") return "";
+    owner = parts[1];
+    repo = parts[2];
   } else {
+    if (depth < 2) {
+      // ① 原地址整段内嵌（https://ghproxy.net/https://raw.githubusercontent.com/...，
+      //    或 ?url=https%3A%2F%2Fraw.githubusercontent.com%2F...）
+      const embedded = embeddedUpdateUrl(u);
+      if (embedded) {
+        const r = repoFromUpdateUrl(embedded, depth + 1);
+        if (r) return r;
+      }
+      // ② 镜像省略了协议，直接把 GitHub 主机名放在路径第一段
+      //    （https://gh-proxy.com/raw.githubusercontent.com/...）
+      const segs = decodeUrlSafe(u.pathname).replace(/^\/+/, "").split("/").filter(Boolean);
+      if (segs.length >= 3 && isKnownUpdateHost(segs[0])) {
+        const r = repoFromUpdateUrl(`https://${segs.join("/")}`, depth + 1);
+        if (r) return r;
+      }
+    }
     return "";
   }
   return normalizeRepoUrl(`https://github.com/${owner}/${repo}`);
+}
+
+export function repoUrlFromUpdateJson(raw) {
+  return repoFromUpdateUrl(raw, 0);
 }
 
 export const USER_STATUS = {

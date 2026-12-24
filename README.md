@@ -178,10 +178,13 @@ https 且**不替人补协议**、主机必须正好是 `github.com`、路径正
 「源码仓库」还能从模块的**更新地址**自动推出来：包内 `module.prop` 的 `updateJson`（管理器模块页里显示的
 「更新地址」）如果指向 GitHub 仓库——例如 `https://raw.githubusercontent.com/<owner>/<repo>/main/update.json`、
 `https://github.com/<owner>/<repo>/releases/latest/download/update.json`、`https://api.github.com/repos/<owner>/<repo>/...`、
-`https://cdn.jsdelivr.net/gh/<owner>/<repo>@main/...`——`repoUrlFromUpdateJson()` 会按 `normalizeRepoUrl()` 的同一套
+`https://cdn.jsdelivr.net/gh/<owner>/<repo>@main/...`，以及 githack / statically / gitcdn / kkgithub 等镜像，
+和把原地址整段嵌进路径或查询参数的加速站（如 `https://ghproxy.net/https://raw.githubusercontent.com/...`、
+`https://gh-proxy.com/raw.githubusercontent.com/...`）——`repoUrlFromUpdateJson()` 会按 `normalizeRepoUrl()` 的同一套
 规则还原出仓库根地址，在上传解析 ZIP 时填进空着的「源码仓库」格（索引已登记的仓库、用户自己写下的值优先；
 换包时上一枚包推出来的旧值会撤掉），并在下方挂一句「已根据模块的更新地址自动填入源码仓库，请核对」。
 索引里没有 `repoUrl` 但有 `updateJson` 的模块，按 ID / 「上传更新版」继承时也走同一条推断。
+App 端投稿（模块页投稿对话框、模块上传页）用同一套规则在 `GitHubRepoAddress.fromUpdateJson()` 里做了同步。
 推断只做 URL 字符串解析，不发任何网络请求，不消耗 Worker 额度；认不出来（非 GitHub 域名、路径看不出仓库）就留空，不猜。
 
 前端校验只是省一次上传，真正拦人的是服务端 —— 直接打接口的人不受前端约束。
