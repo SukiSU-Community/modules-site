@@ -42,6 +42,7 @@ import {
   fetchComments,
   postComment,
   fetchLikes,
+  fetchMyLikes,
   setLike,
   COMMENT_MAX,
   issueIdentitySession,
@@ -8314,7 +8315,7 @@ const COMMENT_PAGE = 20;
  *   likeCount / commentCount —— 契约里这两个字段可能整格没有。**0 一律不显示**：把「没有」
  *                               画成「0 个赞」是在替服务端编数据，而 0 与「不知道」在屏幕上
  *                               长得一模一样。
- *   liked                     —— 只认两处：本地缓存的一闪、以及 GET /likes 的真相。
+ *   liked                     —— 只认两处：本地缓存的一闪、以及服务端真相（批量 GET /my-likes，回落到 GET /likes）。
  *   fresh                     —— 这个数是不是服务端刚说的。false 时它只是索引里的旧值。
  */
 const engageData = new Map();
@@ -8355,7 +8356,7 @@ function paintCommentPanel(id) {
 
 /* 本地缓存的那一格「我赞过」只用来**先亮起来**：服务端还没回话时，按钮不该显示成没赞
    （那会让人以为上次点赞丢了，于是再点一下，正好取消了它）。它是闪现，不是真相 ——
-   GET /likes 回来就盖掉；也只活 7 天。 */
+   GET /my-likes（或回落的 GET /likes）回来就盖掉；也只活 7 天。 */
 const LIKE_FLASH_KEY = "sukisu-likes";
 const LIKE_FLASH_TTL = 7 * 24 * 60 * 60 * 1000;
 
@@ -8440,6 +8441,61 @@ function writeLikeSnapshot(id, owner, likeCount, liked) {
   } catch {
     // 缓存写不进去只影响下次省一次请求，不影响点赞结果。
   }
+}
+
+/* 「我赞过的模块」集合缓存（sessionStorage，5 分钟）：登录用户进详情页时不再逐枚问
+   GET /likes，而是一次 GET /my-likes 拿回整份集合，同一会话内多个模块共用。按
+   likeOwner(token) 分桶，换账号/退出后不会读到上一个账号的集合。 */
+const MY_LIKES_KEY = "sukisu-my-likes-v1";
+const MY_LIKES_TTL = 5 * 60 * 1000;
+let myLikesJob = null; // { owner, promise }
+
+function readMyLikesCache(owner) {
+  if (!owner || owner === "guest") return null;
+  try {
+    const raw = JSON.parse(sessionStorage.getItem(MY_LIKES_KEY) || "null");
+    if (!raw || typeof raw !== "object" || raw.owner !== owner || !Array.isArray(raw.ids)) return null;
+    const at = Number(raw.at) || 0;
+    if (!Number.isFinite(at) || Date.now() - at > MY_LIKES_TTL) return null;
+    return raw.ids.filter((id) => typeof id === "string" && id);
+  } catch {
+    return null;
+  }
+}
+
+function writeMyLikesCache(owner, ids) {
+  if (!owner || owner === "guest") return;
+  try {
+    sessionStorage.setItem(MY_LIKES_KEY, JSON.stringify({ owner, at: Date.now(), ids: [...ids] }));
+  } catch {
+    // 写不进去只影响下次多问一次，不影响点赞态。
+  }
+}
+
+/** 点赞/取消成功后同步更新集合缓存（缓存不存在就不创建，下次进来自然会拉新的）。 */
+function patchMyLikesCache(owner, id, liked) {
+  if (!id) return;
+  const cached = readMyLikesCache(owner);
+  if (!cached) return;
+  const next = cached.filter((x) => x !== id);
+  if (liked) next.unshift(id);
+  writeMyLikesCache(owner, next);
+}
+
+function loadMyLikes(token, owner) {
+  const cached = readMyLikesCache(owner);
+  if (cached) return Promise.resolve({ ok: true, ids: new Set(cached) });
+  if (myLikesJob && myLikesJob.owner === owner) return myLikesJob.promise;
+  const promise = fetchMyLikes(token)
+    .then((res) => {
+      if (res.ok) writeMyLikesCache(owner, res.ids);
+      return res.ok ? { ok: true, ids: new Set(res.ids) } : res;
+    })
+    .finally(() => {
+      if (myLikesJob && myLikesJob.owner === owner && myLikesJob.promise === promise) myLikesJob = null;
+    });
+  myLikesJob = { owner, promise };
+  return promise;
 }
 
 function engageOf(m) {
@@ -8603,8 +8659,10 @@ async function toggleLike(m, repaint) {
     e.liked = res.liked;
     e.likeCount = res.likeCount;
     e.fresh = true;
+    const owner = likeOwner(token);
     rememberLike(m.id, res.liked);
-    writeLikeSnapshot(m.id, likeOwner(token), res.likeCount, res.liked);
+    writeLikeSnapshot(m.id, owner, res.likeCount, res.liked);
+    patchMyLikesCache(owner, m.id, res.liked);
     repaint();
     return;
   }
@@ -8628,14 +8686,16 @@ async function toggleLike(m, repaint) {
 }
 
 /**
- * 冷启动回填：卡片画出来之后逐枚问一次 `GET /likes`。
+ * 冷启动回填：卡片画出来之后补上「我赞过没有」与服务端计数。
  *
  * 为什么非问不可：索引里的 likes 是上游快照（还可能是几分钟前的），而「我赞过没有」索引里
  * 根本没有。不补这一趟，刚点过的赞一进站就显示成没点。做法是先拿索引的数把页面画出来，
  * 服务端一回就覆盖 —— 首屏不等网络，真相也不靠猜。
  *
- * 并发 4：一枚一枚问，二十张卡就是二十个往返；一次全发出去会占满浏览器对同域的连接数，
- * 连索引和头像都排队。404 记一笔就不再问（Worker 还没升级时整批都问不到，见 likeBackfillDown）。
+ * 登录用户现在只打一次 `GET /my-likes` 拿回「所有赞过的模块 ID」，会话期内复用 5 分钟，
+ * 不再为每个详情页单独打 `GET /likes?module_id=`（每个详情页一次，次数随点开模块数线性增长）。
+ * 计数继续沿用索引快照；只有点赞/取消写成功时用服务端返回的 like_count 校正。
+ * `/my-likes` 不可用（旧后端/网络抖动）时自动回落到原来的逐枚 `GET /likes`，功能不降级。
  */
 const LIKE_BACKFILL_CONCURRENCY = 4;
 
@@ -8666,6 +8726,20 @@ async function backfillLikes(list) {
     queue.push(e);
   }
   if (!queue.length) return;
+  // 登录用户：先一次性拿「我赞过的模块 ID」集合，命中就直接把队列全部补完。
+  // 失败时（旧 Worker 没有该端点 / 网络抖动）继续走下面的逐枚 /likes 回落。
+  if (token) {
+    const mine = await loadMyLikes(token, owner);
+    if (mine.ok) {
+      for (const e of queue) {
+        e.liked = mine.ids.has(e.id);
+        e.fresh = true;
+        rememberLike(e.id, e.liked);
+        paintEngage(e.id);
+      }
+      return;
+    }
+  }
   let cursor = 0;
   // 本轮有没有失手。只有一次都没失手时才会去清那面「端点没部署」的旗子（见收尾那一段）。
   let trouble = false;

@@ -2141,6 +2141,47 @@ export async function postComment(moduleId, content, token) {
  *   · `off`      —— 网关兜底那句「接口不存在」：端点还没部署，整页不必再问（见 likeBackfillDown）。
  *   · `notfound` —— 其余 404：这一条模块在服务端没收录，跳过这张卡继续问别的，别把整页打死。
  */
+/**
+ * `GET /my-likes` —— 当前登录用户赞过的全部模块 ID（批量查「我赞过没有」）。
+ *
+ * 网页端每进一个详情页都要知道「我赞过没有」，逐个模块问 `GET /likes?module_id=` 会在一次
+ * 会话里烧掉 N 次 Worker 请求；这里一次拿回集合，由页面在会话期内复用（5 分钟）。
+ * 需要 Bearer；没令牌 / 令牌失效回 auth（调用方回落旧的逐模块查询）。
+ */
+export async function fetchMyLikes(token) {
+  const t = String(token || "").trim();
+  if (!SESSION_TOKEN_RE.test(t)) return { ok: false, code: "auth" };
+  if (!IS_API_CONFIGURED) return { ok: false, code: "off" };
+  let res;
+  try {
+    res = await fetchWithTimeout(
+      url("/my-likes"),
+      {
+        method: "GET",
+        headers: { Accept: "application/json", Authorization: `Bearer ${t}` },
+        cache: "no-store",
+      },
+      ENGAGE_TIMEOUT_MS
+    );
+  } catch {
+    return { ok: false, code: "network" };
+  }
+  if (res.status === 401) return { ok: false, code: "auth" };
+  if (res.status === 404 || res.status === 405) return { ok: false, code: "off", status: res.status };
+  if (!res.ok) return { ok: false, code: "server", status: res.status };
+  const { json } = await readEngageBody(res);
+  if (!json || json.ok !== true || !Array.isArray(json.ids)) return { ok: false, code: "bad" };
+  const ids = [];
+  const seen = new Set();
+  for (const raw of json.ids) {
+    const id = typeof raw === "string" ? raw.trim() : "";
+    if (!id || seen.has(id)) continue;
+    seen.add(id);
+    ids.push(id);
+  }
+  return { ok: true, ids };
+}
+
 export async function fetchLikes(moduleId, token) {
   const id = String(moduleId || "").trim();
   if (!id) return { ok: false, code: "bad" };

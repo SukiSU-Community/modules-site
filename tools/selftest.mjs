@@ -775,7 +775,7 @@ async function main() {
      其余 404 = 这一枚模块没收录，只跳过这张卡。两者 status 一样，只能读正文分档 ——
      把这两种混成一档，一次「模块未收录」就会把整页点赞回填打死（V2/V3）。 */
   {
-    const { fetchLikes, setLike } = await import("../public/scripts/api.js");
+    const { fetchLikes, fetchMyLikes, setLike } = await import("../public/scripts/api.js");
     const realFetch = globalThis.fetch;
     const token = "a".repeat(64);
     const answer = async (body, status = 200) => {
@@ -789,6 +789,18 @@ async function main() {
           likes: await fetchLikes("com.example.mod", token),
           like: await setLike("com.example.mod", true, token),
         };
+      } finally {
+        globalThis.fetch = realFetch;
+      }
+    };
+    const answerMyLikes = async (body, status = 200) => {
+      globalThis.fetch = async () =>
+        new Response(typeof body === "string" ? body : JSON.stringify(body), {
+          status,
+          headers: { "content-type": "application/json" },
+        });
+      try {
+        return await fetchMyLikes(token);
       } finally {
         globalThis.fetch = realFetch;
       }
@@ -812,8 +824,19 @@ async function main() {
         live.likes.ok === true && live.likes.liked === true && live.likes.likeCount === 7 && live.like.likeCount === 7,
         JSON.stringify([live.likes, live.like])
       );
+      const mine = await answerMyLikes({ ok: true, ids: ["mod.a", " mod.b ", "", "mod.a", 3] });
+      const mine401 = await answerMyLikes({ ok: false, error: "unauthorized" }, 401);
+      const mine404 = await answerMyLikes({ ok: false, error: "接口不存在" }, 404);
+      check(
+        "fetchMyLikes 归一化去重、401⇒auth、404⇒off（旧后端回落）",
+        mine.ok === true &&
+          JSON.stringify(mine.ids) === JSON.stringify(["mod.a", "mod.b"]) &&
+          mine401.code === "auth" &&
+          mine404.code === "off",
+        JSON.stringify([mine, mine401, mine404])
+      );
     } catch (e) {
-      check("fetchLikes / setLike 的 404 分档能跑起来", false, String((e && e.message) || e));
+      check("fetchLikes / fetchMyLikes / setLike 的 404 分档能跑起来", false, String((e && e.message) || e));
     }
   }
 
@@ -4427,7 +4450,7 @@ async function main() {
       "点赞与评论是详情页的内容，列表卡片再挂一份会既占位置又多发请求"
     );
     check(
-      "详情页头部有独立点赞按钮，进详情按单模块回填真实点赞数",
+      "详情页头部有独立点赞按钮，进详情按单模块回填点赞态",
       /node\("button", "detail-like"\)/.test(appSrc) &&
         /toggleLike\(m, paintLike\)/.test(appSrc) &&
         /engagePainters\.set\(m\.id, paintLike\)/.test(appSrc) &&
@@ -4615,11 +4638,49 @@ async function main() {
       /if \(state\.auth === "in" && state\.session && state\.session\.token\) backfillLikes\(\[m\]\);/.test(appSrc),
       "backfillLikes([m]) 还对所有访客无条件调用"
     );
+    // ---- 同源 API：去掉跨域预检，每次带令牌 / JSON 的请求少消耗一次 Functions/Worker 额度 ----
+    const repoRoot = resolve(dirname(fileURLToPath(import.meta.url)), "..");
+    const apiFnPath = resolve(repoRoot, "functions/api/[[path]].js");
+    const apiFnSrc = existsSync(apiFnPath) ? readFileSync(apiFnPath, "utf8") : "";
+    const routesPath = resolve(repoRoot, "public/_routes.json");
+    const routesJson = existsSync(routesPath) ? JSON.parse(readFileSync(routesPath, "utf8")) : null;
+    const wrConfigPath = resolve(repoRoot, "wrangler.toml");
+    const wrConfigSrc = existsSync(wrConfigPath) ? readFileSync(wrConfigPath, "utf8") : "";
+    check(
+      "API 改走本站同源 /api/*：Pages Function 剥前缀转发 + 服务绑定，_routes.json 只让 /api/* 进 Function",
+      /API_BASE: "https:\/\/cool-module\.pages\.dev\/api"/.test(configSrc) &&
+        !/API_BASE: "https:\/\/sukisu-module-api\.pages\.dev"/.test(configSrc) &&
+        apiFnSrc.length > 0 &&
+        /export async function onRequest\(context\)/.test(apiFnSrc) &&
+        apiFnSrc.includes("pathname.replace(/^\\/api(?=\\/|$)/, '')") &&
+        /env\.API/.test(apiFnSrc) &&
+        /api\.fetch\(proxied\)/.test(apiFnSrc) &&
+        routesJson &&
+        routesJson.include.length === 1 &&
+        routesJson.include[0] === "/api/*" &&
+        wrConfigSrc.length > 0 &&
+        /pages_build_output_dir\s*=\s*"dist"/.test(wrConfigSrc) &&
+        /binding\s*=\s*"API"/.test(wrConfigSrc) &&
+        /service\s*=\s*"sukisu-module-submit"/.test(wrConfigSrc),
+      "同源 API 必须只接管 /api/*（否则静态资源也会进 Functions 烧额度），且服务绑定不能丢（否则真实 IP 被覆写）"
+    );
+    check(
+      "登录回填改走一次 GET /my-likes：5 分钟缓存按账号分桶，/my-likes 失败回落逐枚 /likes",
+      /export async function fetchMyLikes\(token\)/.test(apiSrc) &&
+        /url\("\/my-likes"\)/.test(apiSrc) &&
+        /const MY_LIKES_KEY = "sukisu-my-likes-v1";/.test(appSrc) &&
+        /const MY_LIKES_TTL = 5 \* 60 \* 1000;/.test(appSrc) &&
+        /readMyLikesCache\(owner\)/.test(appSrc) &&
+        /loadMyLikes\(token, owner\)/.test(appSrc) &&
+        /patchMyLikesCache\(owner, m\.id, res\.liked\)/.test(appSrc) &&
+        /if \(mine\.ok\) \{/.test(appSrc) &&
+        /if \(token\) \{[\s\S]{0,200}?const mine = await loadMyLikes/.test(appSrc),
+      "详情页仍逐枚问 /likes，或 /my-likes 失败后没有回落、换账号未隔离缓存"
+    );
 
     // ---- 把最高频的只读接口搬去 Cloudflare Pages 静态托管 ----
     // 索引、公示、证据原来经 Pages 网关（Pages Functions）转 Worker，每次网页打开或管理器轮询都
     // 记一次请求额度；改由 GitHub Actions 同步成 public/data/ 下的静态文件后，静态请求免费且不限量。
-    const repoRoot = resolve(dirname(fileURLToPath(import.meta.url)), "..");
     const dataSyncSrc = readFileSync(resolve(repoRoot, "tools/sync-module-data.mjs"), "utf8");
     const dataSyncWfPath = resolve(repoRoot, ".github/workflows/sync-module-data.yml");
     const dataSyncWf = existsSync(dataSyncWfPath) ? readFileSync(dataSyncWfPath, "utf8") : "";

@@ -5,19 +5,20 @@
 // ===========================================================================
 
 export const CONFIG = {
-  // --- 待填 ①：上传后端地址（Cloudflare Pages 网关）---------------------------
+  // --- 待填 ①：上传后端地址（本站同源 Pages Function 转发）------------------
   // 填法：根地址，结尾不要带斜杠。
-  //   例：'https://你的网关项目.pages.dev'
-  //   例：'https://api.你的域名.com'
   // 前端会请求 `${API_BASE}/check`、`${API_BASE}/user` 与 `${API_BASE}/submit`
   // （另外启动时问一次 `${API_BASE}/` 拿真实大小上限）。
   // 留空字符串时上传页仍可正常填写，但 /check 与提交会被拦下并明确提示未配置。
   //
-  // 这里填的是 **Pages 网关**，不是 Worker 自己的 `*.workers.dev`：那个后缀在国内被
-  // DNS 投毒 + TLS SNI 双重阻断（实测四路解析器给出的都是 Facebook / Twitter / Dropbox
-  // 的 IP，手工喂真实 CF 边缘 IP 后握手仍被 RST），浏览器侧的表现是查重与身份核实
-  // 全部失败。网关只做转发，业务逻辑与凭据仍在 Worker 上。
-  API_BASE: "https://sukisu-module-api.pages.dev",
+  // 这里填的是**本站自己的 `/api`**（Cloudflare Pages Function，见 functions/api/[[path]].js）：
+  // 同一域名下浏览器不再发 CORS 预检 OPTIONS，每次带登录令牌或 JSON 的请求（点赞、评论、
+  // 身份核实、投稿）少烧一次网关/Worker 请求额度。Function 再用服务绑定转发到投稿 Worker
+  // （业务逻辑与凭据仍在 Worker 上），并保留真实客户端 IP。
+  // 别填 Worker 自己的 `*.workers.dev`：那个后缀在国内被 DNS 投毒 + TLS SNI 双重阻断
+  // （实测四路解析器给出的都是 Facebook / Twitter / Dropbox 的 IP，手工喂真实 CF 边缘 IP
+  // 后握手仍被 RST），浏览器侧的表现是查重与身份核实全部失败。
+  API_BASE: "https://cool-module.pages.dev/api",
 
   // --- 待填 ②：公开索引（MMRL JSON）地址 -------------------------------------
   // 「已收录模块」页直接 fetch 这个 URL。填 GitHub raw / jsDelivr / 自有 CDN 都行。

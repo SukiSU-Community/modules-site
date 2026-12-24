@@ -1,0 +1,11 @@
+name = "cool-module"
+pages_build_output_dir = "dist"
+compatibility_date = "2025-09-01"
+
+# 把 `/api/*` 转发到投稿 Worker（functions/api/[[path]].js）。
+# 用服务绑定而不是公网 workers.dev：Pages 边缘与 Worker 同在一个网络内，
+# 能保留真实客户端 IP；走公网时 `cf-connecting-ip` 会被 CF 覆写成内部地址，
+# Worker 的按 IP 限流会退化成全局配额。与 contrib/worker/gateway/wrangler.toml 同款。
+[[services]]
+binding = "API"
+service = "sukisu-module-submit"

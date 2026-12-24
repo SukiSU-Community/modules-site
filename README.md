@@ -1,7 +1,8 @@
 # 酷模（COOL MODULE）
 
-给中文 KernelSU / Magisk 玩机社区用的**纯静态投稿站**：在浏览器里把 zip 投进「人人共建的模块索引」，
-同时作为这个索引的对外门面。直连后端的 Cloudflare Pages 网关，本站不带任何服务端。
+给中文 KernelSU / Magisk 玩机社区用的**投稿站**：在浏览器里把 zip 投进「人人共建的模块索引」，
+同时作为这个索引的对外门面。静态前端托管在 Cloudflare Pages，只在站点自己域名下挂一个很薄的
+`/api/*` 同源转发 Function（剥掉 `/api` 前缀后经服务绑定交给投稿 Worker），业务逻辑与数据都在 Worker 上。
 
 名字取「酷模」，寓意是这里收的主要就是从**酷安**来的模块。中文名在上、英文名在下：
 `config.js` 的 `SITE_NAME` / `SITE_NAME_EN` 两行就是它的唯一定义处。
@@ -16,7 +17,7 @@
 
 | 待填 | 位置 | 说明 |
 |---|---|---|
-| **后端地址** | `config.js` `API_BASE` | 后端根地址（当前是 Cloudflare Pages 网关，转发到 Worker），结尾不带斜杠。前端会请求 `${API_BASE}/check`、`/user`、`/submit`，并在启动时问一次 `${API_BASE}/` 拿真实上限；`/index.json`、`/dispositions.json` 的 Worker 镜像仍保留作兜底，网页默认已改读 Pages 上的静态快照（见下文「索引/公示/证据静态同步」）。**别填 Worker 自己的 `*.workers.dev`**：那个后缀在国内被 DNS 投毒 + TLS SNI 阻断，浏览器侧会表现为查重与身份核实全部失败（见 `contrib/worker/gateway/README.md`）。**留空时投稿功能会被拦下并明确提示，不会静默失败。** |
+| **后端地址** | `config.js` `API_BASE` | 后端根地址，结尾不带斜杠。当前填 `https://cool-module.pages.dev/api`：本站自己的同源入口，由 `functions/api/[[path]].js` 剥掉 `/api` 前缀后经服务绑定转发给投稿 Worker（配置在根目录 `wrangler.toml`；`public/_routes.json` 只让 `/api/*` 进 Function，其余静态资源仍然免费不限量）。同源后浏览器不再为带 `Authorization` / JSON 的请求先发 `OPTIONS` 预检，每次点赞、评论、身份核实、投稿都少花一次 Functions/Worker 请求额度。前端会请求 `${API_BASE}/check`、`/user`、`/submit`，并在需要时问一次 `${API_BASE}/` 拿真实上限；`/index.json`、`/dispositions.json` 的 Worker 镜像仍保留作兜底，网页默认已改读 Pages 上的静态快照（见下文「索引/公示/证据静态同步」）。**别填 Worker 自己的 `*.workers.dev`**：那个后缀在国内被 DNS 投毒 + TLS SNI 阻断，浏览器侧会表现为查重与身份核实全部失败（见 `contrib/worker/gateway/README.md`）。**留空时投稿功能会被拦下并明确提示，不会静默失败。** |
 | 公开索引地址 | `config.js` `INDEX_URL` | 「已收录模块」页直接 fetch 这个 MMRL JSON，同时也是**给管理器用的订阅地址**。现在指向本站 Pages 上的静态快照 `https://cool-module.pages.dev/data/index.json`（GitHub Actions 定时把 Worker 合并好的索引写成静态文件，静态请求免费且不限量、不消耗 Worker 额度；`_headers` 给它配了 `max-age=60` + ETag + 跨域头，避开 jsDelivr `@分支` 的七天缓存）。Worker 镜像端点 `https://sukisu-module-api.pages.dev/index.json` 仍保留作兜底。不填则浏览页显示「索引地址待配置」，投稿功能不受影响。 |
 | 处置公示地址 | `config.js` `DISPOSITIONS_URL` | **留空就按 `INDEX_URL` 同目录换文件名推导**（推导出 `/data/dispositions.json`，证据在 `/data/evidence/`，由同一个 Action 一起同步成静态文件）。只有把公示放去了别处才显式填。「举报与处置」页的公示那一半（`#/moderation?tab=ledger`）读它。 |
 | **反机器人校验** | `config.js` `TURNSTILE_SITEKEY` / `TURNSTILE_FIELD` | 留空 = 界面显示「待接入」说明，提交时只随表带一个空的 token 字段。填入 sitekey 后自动加载 Turnstile 脚本并渲染部件，token 用 `TURNSTILE_FIELD` 的字段名发出（后端字段名不同就只改这一行）。 |
@@ -302,10 +303,15 @@ node tools/build.mjs
 npx wrangler pages deploy dist --project-name=cool-module --commit-dirty=true
 ```
 
-纯静态、没有 Pages Functions，所以不占 Workers 的请求配额；静态资源请求**免费且不限量、
-也没有带宽计量**。这是从 Qoder Sites 搬过来的原因：Qoder 那边官方文档写着「限时免费、
-设有使用额度，用量较高的站点也可能暂停公开访问」，对一个公开投稿站来说「某天突然打不开」
-比慢一点更糟。
+站点以纯静态资源为主，**普通页面与静态文件请求免费且不限量、也没有带宽计量**；只有 `/api/*`
+会进入 Pages Function（`functions/api/[[path]].js`）再经服务绑定调用投稿 Worker，消耗 Workers
+免费池的请求额度（Functions 与 Worker 共用同一个每日池）。`public/_routes.json` 用来把 Function
+的接管范围限定在 `/api/*`，避免静态请求被算进额度。
+
+> 项目根目录的 `wrangler.toml` 声明了 `pages_build_output_dir = "dist"` 和指向 Worker
+> `sukisu-module-submit` 的服务绑定 `API`；`wrangler pages deploy dist` 会自动打包 `functions/`
+> 并上传 `_routes.json`。服务绑定不能省：走公网 `workers.dev` 时 `cf-connecting-ip` 会被覆写成
+> Cloudflare 内部地址，Worker 的按 IP 限流会退化成全体共享配额。
 
 **Qoder Sites（旧地址，待下线）**：`https://module-panel-k97iem2de1f.qoder.zone`。
 搬走后它仍以旧品牌和旧后端地址对外服务（旧地址指向 `*.workers.dev`，在国内打不通），
@@ -314,7 +320,8 @@ npx wrangler pages deploy dist --project-name=cool-module --commit-dirty=true
 
 同一份源码，两种托管都只要求「一个含 `index.html` 的静态目录」。
 
-**注意**：站点与后端不同源，所以上面第 2 节的 CORS 响应头在哪个托管商下都必须有。
+**注意**：`API_BASE` 现在指向本站同源 `/api`，生产域名下不再触发 CORS 预检；如果改回跨域网关，
+上面第 2 节的 CORS 响应头仍然必须保留。
 
 ### 酷安原帖静态同步（不消耗 Worker 额度）
 
@@ -357,6 +364,17 @@ Actions 权限是 read，工作流里已显式声明 `contents: write` 用于提
 手动 `workflow_dispatch`。任何一项拉取或校验失败都会保留旧静态文件不覆盖线上；数据有变化时在同一个工作流里提交、
 构建并部署 Pages（所需 Secrets 与酷安原帖同步相同）。本地刷新运行 `npm run sync:module-data`，可用
 `--worker-base` / `--raw-base` / `--out-dir` 或对应环境变量覆盖默认地址与输出目录。
+
+### 点赞态批量查询（GET /my-likes，不按详情页次数消耗 Worker 额度）
+
+登录用户进模块详情页时需要知道「我赞过没有」。以前每进一个详情页都问一次
+`GET /likes?module_id=<id>`，点开 N 个模块就是 N 次 Worker 请求。现在改为：
+
+- 前端登录后调用一次 `GET /my-likes`（Worker 新增端点，Bearer 会话鉴权），一次取回当前账号赞过的全部模块 ID；
+- 结果按账号分桶缓存在 `sessionStorage` 5 分钟，同一会话里点开多个模块不再重复请求；
+- 点赞/取消成功后同步更新这份集合缓存，服务端返回的 `like_count` 仍用于校正计数；
+- `/my-likes` 不可用（旧 Worker 404 / 网络失败）时自动回落到原来的逐枚 `GET /likes`，功能不降级；
+  App 端与其它调用方继续使用原有 `/likes` 接口，契约不变。
 
 ### CI 部署（GitHub Actions，手动触发）
 
