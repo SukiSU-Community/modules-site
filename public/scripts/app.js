@@ -6241,16 +6241,24 @@ const detailView = {
   feed: Object.create(null),
 };
 
-/** 读 Cloudflare Pages 上的站点静态 JSON；不存在或形状不对就返回 null，不抛错。 */
-async function fetchStaticJson(relPath) {
+/** 读 Cloudflare Pages 上的站点静态 JSON；不存在、超时或形状不对就返回 null，不抛错。 */
+async function fetchStaticJson(relPath, timeoutMs = 6000) {
+  const ctrl = new AbortController();
+  const timer = setTimeout(() => ctrl.abort(), timeoutMs);
   try {
     const target = new URL(relPath, import.meta.url).href;
-    const res = await fetch(target, { headers: { Accept: "application/json" }, cache: "no-cache" });
+    const res = await fetch(target, {
+      headers: { Accept: "application/json" },
+      cache: "no-cache",
+      signal: ctrl.signal,
+    });
     if (!res.ok) return null;
     const body = await res.json();
     return body && typeof body === "object" ? body : null;
   } catch {
     return null;
+  } finally {
+    clearTimeout(timer);
   }
 }
 
@@ -7082,35 +7090,41 @@ async function fetchModuleReadme(m) {
   if (id) {
     const snap = await fetchStaticJson(`../data/readmes/${encodeURIComponent(id)}.json`);
     if (snap && snap.ok === true && typeof snap.text === "string" && snap.text.trim()) {
-      return {
-        text: snap.text,
-        baseUrl: typeof snap.baseUrl === "string" ? snap.baseUrl : "",
-        pageBase: typeof snap.pageBase === "string" ? snap.pageBase : "",
-      };
+      const ownerRepo = detailRepoOwnerRepo(m);
+      const baseUrl =
+        safeUrl(typeof snap.baseUrl === "string" ? snap.baseUrl : "") ||
+        (ownerRepo ? `https://raw.githubusercontent.com/${ownerRepo}/HEAD/` : "");
+      const pageBase =
+        safeUrl(typeof snap.pageBase === "string" ? snap.pageBase : "") ||
+        (ownerRepo ? `https://github.com/${ownerRepo}/blob/HEAD/` : "");
+      return { text: snap.text, baseUrl, pageBase };
     }
   }
+  // 只有开启「国内下载加速」时才把回退的 raw 请求交给镜像；关闭就只走 GitHub 官方地址。
+  const addReadmeTask = (tasks, url, baseUrl, pageBase) => {
+    tasks.push(fetchReadmeOne(url, 8000).then((text) => ({ text, baseUrl, pageBase })));
+    if (!state.mirror) return;
+    const proxied = mirrorDownloadUrl(url);
+    if (proxied && proxied !== url) {
+      tasks.push(fetchReadmeOne(proxied, 8000).then((text) => ({ text, baseUrl, pageBase })));
+    }
+  };
   const race = (ownerRepo, branch) => {
     const tasks = [];
     const base = `https://raw.githubusercontent.com/${ownerRepo}/${branch}/`;
-    const add = (url, baseUrl, pageBase) => {
-      tasks.push(fetchReadmeOne(url, 8000).then((text) => ({ text, baseUrl, pageBase })));
-      const proxy = mirrorPrefix();
-      if (proxy) {
-        tasks.push(fetchReadmeOne(proxy + url, 8000).then((text) => ({ text, baseUrl, pageBase })));
-      }
-    };
-    add(`${base}README.md`, base, `https://github.com/${ownerRepo}/blob/${branch}/`);
+    addReadmeTask(tasks, `${base}README.md`, base, `https://github.com/${ownerRepo}/blob/${branch}/`);
     return Promise.any(tasks);
   };
   const explicit = safeUrl(m.readmeUrl);
   if (explicit) {
     const dir = explicit.replace(/[^/]*$/, "");
-    const tasks = [fetchReadmeOne(explicit, 8000).then((text) => ({ text, baseUrl: dir, pageBase: dir }))];
-    const proxy = mirrorPrefix();
-    if (proxy) {
-      tasks.push(fetchReadmeOne(proxy + explicit, 8000).then((text) => ({ text, baseUrl: dir, pageBase: dir })));
+    const tasks = [];
+    addReadmeTask(tasks, explicit, dir, dir);
+    try {
+      return await Promise.any(tasks);
+    } catch {
+      // 索引登记的 README 地址可能过期；失败后继续用源码仓库根目录的 README 兜底。
     }
-    return Promise.any(tasks);
   }
   const ownerRepo = detailRepoOwnerRepo(m);
   if (!ownerRepo) throw new Error("no repo");
