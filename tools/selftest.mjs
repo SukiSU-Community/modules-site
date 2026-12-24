@@ -854,8 +854,15 @@ async function main() {
   const avSrc = sliceBetween("function commentAvatar(", "function avatarFallback(");
   check("头像走 secureAvatarUrl，并带 no-referrer", /secureAvatarUrl\(/.test(avSrc) && /no-referrer/.test(avSrc));
   console.log("\n[8] 酷安 UID 与来源规则");
-  const { isCoolapkUid, normalizeCoolapkUrl, normalizeRepoUrl, lookupCoolapkUser, USER_STATUS, fetchServiceLimits } =
-    await import("../public/scripts/api.js");
+  const {
+    isCoolapkUid,
+    normalizeCoolapkUrl,
+    normalizeRepoUrl,
+    repoUrlFromUpdateJson,
+    lookupCoolapkUser,
+    USER_STATUS,
+    fetchServiceLimits,
+  } = await import("../public/scripts/api.js");
   check("99999999 是合法 UID", isCoolapkUid("99999999") === true);
   check("带空格也认", isCoolapkUid("  99999999 ") === true);
   check("拒绝带链接前缀", isCoolapkUid("https://www.coolapk.com/u/99999999") === false);
@@ -892,6 +899,25 @@ async function main() {
   check("仓库：假域名拒绝", normalizeRepoUrl("https://github.com.evil.tld/a/b") === "");
   check("仓库：www 子域不认（主机必须正好 github.com）", normalizeRepoUrl("https://www.github.com/a/b") === "");
   check("仓库：空输入返回空", normalizeRepoUrl("   ") === "");
+
+  // 更新地址（module.prop 的 updateJson / 模块页的「更新地址」）推断源码仓库：
+  // 只认能明确看出 owner/repo 的 GitHub 系地址，其余一律空串（不猜、不发请求）。
+  const pifRepo = "https://github.com/osm0sis/PlayIntegrityFork";
+  check("更新地址：raw.githubusercontent.com 推出仓库", repoUrlFromUpdateJson("https://raw.githubusercontent.com/osm0sis/PlayIntegrityFork/main/update.json") === pifRepo);
+  check("更新地址：raw 带 refs/heads 分支路径也认", repoUrlFromUpdateJson("https://raw.githubusercontent.com/osm0sis/PlayIntegrityFork/refs/heads/main/update.json") === pifRepo);
+  check("更新地址：github.com 的 releases 下载地址推出仓库", repoUrlFromUpdateJson("https://github.com/osm0sis/PlayIntegrityFork/releases/latest/download/update.json") === pifRepo);
+  check("更新地址：github.com 的 raw 路径推出仓库", repoUrlFromUpdateJson("https://github.com/osm0sis/PlayIntegrityFork/raw/main/update.json") === pifRepo);
+  check("更新地址：api.github.com/repos 推出仓库", repoUrlFromUpdateJson("https://api.github.com/repos/osm0sis/PlayIntegrityFork/releases/latest") === pifRepo);
+  check("更新地址：jsDelivr gh 路径推出仓库", repoUrlFromUpdateJson("https://cdn.jsdelivr.net/gh/osm0sis/PlayIntegrityFork@main/update.json") === pifRepo);
+  check("更新地址：保留 owner/repo 大小写", repoUrlFromUpdateJson("https://raw.githubusercontent.com/Foo/Bar/main/x.json") === "https://github.com/Foo/Bar");
+  check("更新地址：非 GitHub 域名不推（furkank.net）", repoUrlFromUpdateJson("https://furkank.net/hma_oss_update_checker.json") === "");
+  check("更新地址：lsposed.zip 不推", repoUrlFromUpdateJson("https://lsposed.zip/update.json") === "");
+  check("更新地址：Gitee 不算 GitHub 仓库", repoUrlFromUpdateJson("https://gitee.com/a/b/raw/master/update.json") === "");
+  check("更新地址：http 拒绝", repoUrlFromUpdateJson("http://raw.githubusercontent.com/a/b/main/update.json") === "");
+  check("更新地址：假域名拒绝", repoUrlFromUpdateJson("https://raw.githubusercontent.com.evil.tld/a/b/main/x.json") === "");
+  check("更新地址：github.com 站点路径不误当仓库", repoUrlFromUpdateJson("https://github.com/settings/billing") === "");
+  check("更新地址：raw 缺 ref/file 段拒绝", repoUrlFromUpdateJson("https://raw.githubusercontent.com/a/b/") === "");
+  check("更新地址：空输入返回空", repoUrlFromUpdateJson("   ") === "");
 
   // 「后端未接线时走 off」这条**测不出行为**了：IS_UID_VERIFY_ON 是 config.js 加载时算好的
   // 派生值，而 API_BASE 现在填的是真地址 —— 测试进程里改 CONFIG 不会让它重算，硬调一次就是
@@ -2279,12 +2305,32 @@ async function main() {
   check(
     "预填继承只填空格（不覆盖用户输入），并把「留空将沿用」挂出来",
     inheritBody.includes('for (const key of ["source", "repoUrl", "authorCoolapkUrl", "authorGithubUrl"])') &&
+      inheritBody.includes("repoUrlFromUpdateJson(m.updateJson)") &&
       inheritBody.includes("if (!fromIndex || values[key]) continue;") &&
       appSrc.includes("该模块已绑定源码仓库，留空将沿用") &&
       appSrc.includes("该模块已登记作者主页，留空将沿用") &&
       appSrc.includes('$("#repo-hint")') &&
       appSrc.includes('$("#author-hint")'),
     inheritBody.slice(0, 80)
+  );
+  const updateRepoBody = appSrc.slice(
+    appSrc.indexOf("function inheritRepoFromUpdate("),
+    appSrc.indexOf("\n}", appSrc.indexOf("function inheritRepoFromUpdate("))
+  );
+  const resetUpdateRepoBody = appSrc.slice(
+    appSrc.indexOf("function resetUpdateRepo("),
+    appSrc.indexOf("\n}", appSrc.indexOf("function resetUpdateRepo("))
+  );
+  check(
+    "上传预填：module.prop 的更新地址能看出 GitHub 仓库时自动填入源码仓库（索引与用户输入优先，换包不残留）",
+    updateRepoBody.includes('if (m && normalizeRepoUrl(m.repoUrl)) return "";') &&
+      updateRepoBody.includes('if (values.repoUrl && !holdsPrior) return "";') &&
+      resetUpdateRepoBody.includes("delete card.values.repoUrl") &&
+      appSrc.includes("resetUpdateRepo(card, prop.updateJson);") &&
+      appSrc.includes("const updateRepo = inheritRepoFromUpdate(card, prop.updateJson);") &&
+      appSrc.includes("已从更新地址推断源码仓库：") &&
+      appSrc.includes("已根据模块的更新地址自动填入源码仓库"),
+    updateRepoBody.slice(0, 80)
   );
   const paintBundle = appSrc.slice(
     appSrc.indexOf("function paintFieldErrors("),
@@ -2475,7 +2521,9 @@ async function main() {
     "「留空将沿用」只在真能沿用时才说：提示与预填共用同一份归一函数，脏数据不会先承诺再食言",
     authorHintBody.includes("normalizeCoolapkUserUrl(m.authorCoolapkUrl)") &&
       authorHintBody.includes("normalizeGithubUserUrl(m.authorGithubUrl)") &&
-      inheritBody.includes("INHERIT_NORMALIZED[key] ? INHERIT_NORMALIZED[key](m[key]) : m[key]") &&
+      inheritBody.includes(
+        "INHERIT_NORMALIZED[key] ? INHERIT_NORMALIZED[key](rawFromIndex) : rawFromIndex"
+      ) &&
       appSrc.includes("const INHERIT_NORMALIZED = {") &&
       appSrc.includes("authorCoolapkUrl: normalizeCoolapkUserUrl") &&
       appSrc.includes("authorGithubUrl: normalizeGithubUserUrl"),

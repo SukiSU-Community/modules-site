@@ -757,6 +757,13 @@ export function uploaderCoolapkUrl(uid) {
  */
 const REPO_OWNER_RE = /^[A-Za-z0-9](?:[A-Za-z0-9-]{0,37}[A-Za-z0-9])?$/;
 const REPO_NAME_RE = /^[A-Za-z0-9._-]{1,100}$/;
+// github.com 的一级路径里这些是站点功能页，不是用户名；从更新地址里认出它们时不能当仓库
+const GITHUB_RESERVED_OWNERS = new Set([
+  "settings", "notifications", "features", "marketplace", "sponsors", "explore", "topics",
+  "search", "apps", "collections", "events", "pricing", "enterprise", "security", "codespaces",
+  "organizations", "orgs", "users", "account", "login", "join", "signup", "new", "issues",
+  "pulls", "dashboard", "home", "about", "contact", "readme", "site", "mobile", "team",
+]);
 
 export function normalizeRepoUrl(raw) {
   const v = String(raw || "").trim();
@@ -779,6 +786,62 @@ export function normalizeRepoUrl(raw) {
   if (!REPO_OWNER_RE.test(owner)) return "";
   if (!REPO_NAME_RE.test(repo)) return "";
   return `https://github.com/${owner}/${repo}`;
+}
+
+/**
+ * 从模块的「更新地址」（module.prop 的 `updateJson`，也就是管理器模块页里显示的更新地址）
+ * 推断 GitHub 源码仓库。更新地址常常直接放在仓库里，例如：
+ *   https://raw.githubusercontent.com/<owner>/<repo>/main/update.json
+ *   https://github.com/<owner>/<repo>/raw/main/update.json
+ *   https://github.com/<owner>/<repo>/releases/latest/download/update.json
+ *   https://api.github.com/repos/<owner>/<repo>/releases/latest
+ *   https://cdn.jsdelivr.net/gh/<owner>/<repo>@main/update.json
+ * 这些都能明确看出 owner/repo，于是把仓库根地址还给表单当预填。
+ *
+ * 只做**纯字符串推断**，不发任何网络请求（省额度，也避免把上传页变成抓取器）；
+ * 认不出来（非 GitHub 域名、路径里看不出仓库、http 等）一律返回空串，绝不猜。
+ */
+export function repoUrlFromUpdateJson(raw) {
+  const v = String(raw || "").trim();
+  if (!v) return "";
+  let u;
+  try {
+    u = new URL(v);
+  } catch {
+    return "";
+  }
+  if (u.protocol !== "https:") return "";
+  const host = u.hostname.toLowerCase();
+  const parts = u.pathname.split("/").filter(Boolean);
+  let owner = "";
+  let repo = "";
+  if (host === "raw.githubusercontent.com") {
+    // raw 地址的形状是 /<owner>/<repo>/<ref>/<file...>；至少要有 owner 与 repo 两段
+    if (parts.length < 3) return "";
+    owner = parts[0];
+    repo = parts[1];
+  } else if (host === "github.com" || host === "www.github.com") {
+    if (parts.length < 2) return "";
+    if (GITHUB_RESERVED_OWNERS.has(parts[0].toLowerCase())) return "";
+    // 只认「仓库根，或仓库下常见能放 update.json 的子路径」；/owner/repo/issues 这类不对应仓库文件
+    const sub = parts.length === 2 ? "" : parts[2].toLowerCase();
+    if (sub && !["raw", "releases", "blob", "tree", "archive", "tags"].includes(sub)) return "";
+    owner = parts[0];
+    repo = parts[1];
+  } else if (host === "api.github.com") {
+    // /repos/<owner>/<repo>/...
+    if (parts.length < 3 || parts[0].toLowerCase() !== "repos") return "";
+    owner = parts[1];
+    repo = parts[2];
+  } else if (host === "jsdelivr.net" || host.endsWith(".jsdelivr.net")) {
+    // /gh/<owner>/<repo>@<ref>/...（jsDelivr 的 GitHub 镜像路径）
+    if (parts.length < 3 || parts[0].toLowerCase() !== "gh") return "";
+    owner = parts[1];
+    repo = parts[2].split("@")[0];
+  } else {
+    return "";
+  }
+  return normalizeRepoUrl(`https://github.com/${owner}/${repo}`);
 }
 
 export const USER_STATUS = {

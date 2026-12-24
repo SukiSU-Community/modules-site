@@ -35,6 +35,7 @@ import {
   normalizeCoolapkUserUrl,
   normalizeGithubUserUrl,
   normalizeRepoUrl,
+  repoUrlFromUpdateJson,
   uploaderCoolapkUrl,
   reportModule,
   fetchReportQueue,
@@ -387,6 +388,7 @@ function makeCard(file) {
     fromMine: null,
     values: emptyValues(),
     auto: {}, // 这一枚里哪些字段是被 module.prop 预填的（下一次预填可以覆盖它）
+    repoFromUpdate: "", // 源码仓库这一格是不是按更新地址推出来的；换了包要据此判断要不要撤掉
     term: [],
     ack: null, // 后端逐枚回执里属于它的那一条（§17.5 应答的 modules[]）
   };
@@ -1159,8 +1161,12 @@ async function intake(file) {
     commitView(); // 预填的结果写进了视图，而这一刻视图就是这一枚的：立刻归它，别等下一次切换
     // 包里读出了 module.prop：id / versionCode 从这一刻起就是只读的（与包内逐字一致）。
     syncIdentityLock(card);
+    // 换包了：上一枚包按更新地址推出来的仓库先撤掉（用户改过的不动），
+    // 再让索引登记值、新包的更新地址依次往空格里补
+    resetUpdateRepo(card, prop.updateJson);
     // module.prop 给出了 id：顺手把索引里登记过的来源 / 源码仓库 / 作者主页补进还空着的那几格
     inheritOrigin(card);
+    const updateRepo = inheritRepoFromUpdate(card, prop.updateJson);
     paintRepoHint(card);
     paintAuthorHint(card);
     out.push([
@@ -1171,6 +1177,7 @@ async function intake(file) {
     for (const key of ["id", "name", "version", "versionCode"]) {
       if (prop[key]) out.push([null, `${key} = ${prop[key]}`]);
     }
+    if (updateRepo) out.push([null, `已从更新地址推断源码仓库：${updateRepo}`]);
     $("#meta-src").textContent = "已自动填入";
   } catch (err) {
     out.push(["warn", (err && err.message) || "无法解析 module.prop，请手动填写信息"]);
@@ -1237,11 +1244,16 @@ function inheritOrigin(card) {
     // 作者主页两格只沿用**归一之后**的值：索引里那一串是外部数据，历史条目可能是脏的，
     // 原样塞进输入框等于让用户替别人擦一个他从来没写过的红字。归一不出来就当没有这一格 ——
     // 留空的行为与「索引里没登记」完全一样（服务端那边也确实是沿用旧值）。
-    const fromIndex = INHERIT_NORMALIZED[key] ? INHERIT_NORMALIZED[key](m[key]) : m[key];
+    // 索引里没登记源码仓库时，再退一步看它登记的更新检查地址：地址指向 GitHub 仓库就推得出来。
+    const rawFromIndex =
+      key === "repoUrl" && !m.repoUrl ? repoUrlFromUpdateJson(m.updateJson) : m[key];
+    const fromIndex = INHERIT_NORMALIZED[key] ? INHERIT_NORMALIZED[key](rawFromIndex) : rawFromIndex;
     if (!fromIndex || values[key]) continue;
     card.values[key] = fromIndex;
     // 与 module.prop 预填同一档：带 data-auto 的格子，下一次预填可以覆盖；用户一动就不再算预填
     card.auto[key] = true;
+    // 这一格是从索引登记的更新地址推出来的：记一笔，等当前包的 updateJson 到了可以按更新的那份改
+    if (key === "repoUrl" && !m.repoUrl) card.repoFromUpdate = fromIndex;
     if (active) {
       const el = fieldEls[key];
       if (el) {
@@ -1256,6 +1268,84 @@ function inheritOrigin(card) {
 }
 
 /**
+ * 更新地址推断源码仓库的共用判据：先看当前包里的 module.prop（刚上传的那一枚），
+ * 包里没带能认出 GitHub 仓库的 updateJson 时，再退回索引登记的那一个。
+ */
+function updateRepoForCard(card, m) {
+  const prop = card && card.zip && card.zip.prop ? card.zip.prop : null;
+  return repoUrlFromUpdateJson(prop && prop.updateJson) || repoUrlFromUpdateJson(m && m.updateJson) || "";
+}
+
+/**
+ * 包换了以后撤掉「上一枚包按更新地址推出来」的那格仓库：
+ * 只有这格还是我们自动填的那个值（用户没改过）才动；用户自己写的或索引给的都不碰。
+ * 撤掉之后交给 inheritOrigin / inheritRepoFromUpdate 按新包重新决定。
+ */
+function resetUpdateRepo(card, rawUpdateJson) {
+  if (!card || !card.repoFromUpdate) return false;
+  const active = card === activeCard();
+  const values = active ? cardValues(card) : card.values;
+  const prior = card.repoFromUpdate;
+  if (values.repoUrl !== prior || !card.auto.repoUrl) {
+    card.repoFromUpdate = "";
+    return false;
+  }
+  const next = repoUrlFromUpdateJson(rawUpdateJson);
+  const m = indexModuleFor(values.id);
+  const indexRepo = m ? normalizeRepoUrl(m.repoUrl) : "";
+  // 与索引登记的仓库一致才留着；索引后来登记了别的仓库，就撤掉让继承按索引来
+  if (next && next === prior && (!indexRepo || indexRepo === prior)) return false;
+  card.repoFromUpdate = "";
+  delete card.auto.repoUrl;
+  delete card.values.repoUrl;
+  if (active) {
+    const el = fieldEls.repoUrl;
+    if (el) {
+      el.value = "";
+      delete el.dataset.auto;
+      el.closest(".field").classList.remove("is-pre");
+    }
+  }
+  return true;
+}
+
+/**
+ * 源码仓库的「更新地址」预填：module.prop 里 updateJson 指向 GitHub 仓库时
+ * （raw.githubusercontent.com/<owner>/<repo>/main/update.json 之类的地址能直接看出 owner/repo），
+ * 把仓库根地址填进空着的源码仓库格。
+ * 只填空格：索引登记过的仓库（inheritOrigin 先跑）与用户自己写下的字都不动。
+ * 返回值 = 这一格最终是否停在「由更新地址推出来」的那个值上（调用方据此写解析日志）。
+ */
+function inheritRepoFromUpdate(card, rawUpdateJson) {
+  if (!card) return "";
+  const active = card === activeCard();
+  const values = active ? cardValues(card) : card.values;
+  const m = indexModuleFor(values.id);
+  if (m && normalizeRepoUrl(m.repoUrl)) return "";
+  const derived = repoUrlFromUpdateJson(rawUpdateJson);
+  if (!derived) return "";
+  const prior = card.repoFromUpdate || "";
+  const holdsPrior = Boolean(prior) && values.repoUrl === prior;
+  if (values.repoUrl && !holdsPrior) return "";
+  if (values.repoUrl === derived) {
+    card.repoFromUpdate = derived;
+    return derived;
+  }
+  card.repoFromUpdate = derived;
+  card.values.repoUrl = derived;
+  card.auto.repoUrl = true;
+  if (active) {
+    const el = fieldEls.repoUrl;
+    if (el) {
+      el.value = derived;
+      el.dataset.auto = "1";
+      el.closest(".field").classList.add("is-pre");
+    }
+  }
+  return derived;
+}
+
+/**
  * 「该模块已绑定源码仓库，留空将沿用」—— 只在这一枚真有仓库时出现。
  * 说的是这一格的行为（清空不等于这次没有仓库），所以填上之后也不消失。
  */
@@ -1263,10 +1353,20 @@ function paintRepoHint(card) {
   const hint = $("#repo-hint");
   if (!hint) return;
   if (card && card !== activeCard()) return;
-  const m = card ? indexModuleFor(cardValues(card).id) : null;
+  const values = card ? cardValues(card) : emptyValues();
+  const m = card ? indexModuleFor(values.id) : null;
   const bound = Boolean(m && m.repoUrl);
-  hint.hidden = !bound;
-  hint.textContent = bound ? "该模块已登记源码仓库，留空将沿用原值" : "";
+  if (bound) {
+    hint.hidden = false;
+    hint.textContent = "该模块已登记源码仓库，留空将沿用原值";
+    return;
+  }
+  // 索引没登记仓库：更新地址（包里的 module.prop / 索引里的 updateJson）指向 GitHub 仓库时，
+  // 这一格已经被自动填上；把它的来由说清楚，用户才知道不是凭空冒出来的。
+  const derived = updateRepoForCard(card, m);
+  const shown = Boolean(derived) && values.repoUrl === derived;
+  hint.hidden = !shown;
+  hint.textContent = shown ? "已根据模块的更新地址自动填入源码仓库，请核对；如不正确可直接修改" : "";
 }
 
 /**
