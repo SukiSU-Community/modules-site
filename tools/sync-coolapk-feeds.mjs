@@ -9,9 +9,10 @@
 //   COOLAPK_INDEX_URL  索引 JSON 地址（默认直接读 GitHub raw，不经过 Cloudflare）
 //   COOLAPK_FEED_DIR   输出目录（默认 public/data/coolapk-feeds）
 
-import { mkdir, readdir, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdir, readdir, readFile, rm } from "node:fs/promises";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { writeJsonAtomic } from "./lib/atomic-write.mjs";
 import { feedIdFromSource, fetchCoolapkFeedView } from "./coolapk-feed.mjs";
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), "..");
@@ -129,7 +130,7 @@ export async function syncCoolapkFeeds({
       summary.unchanged += 1;
       continue;
     }
-    await writeFile(file, `${JSON.stringify(payload, null, 2)}\n`, "utf8");
+    await writeJsonAtomic(file, `${JSON.stringify(payload, null, 2)}\n`);
     summary.updated += 1;
     log(`[write] ${id} blocks=${payload.blocks?.length ?? 0}`);
   }

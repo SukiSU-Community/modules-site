@@ -10,7 +10,8 @@
 //
 // 为什么索引这一路还要问一次 Worker：索引里含 Worker 动态合并的字段（点赞数、评论数、Star 数、
 // 社区共建覆盖），这些在仓库的 modules.json 里没有。所以每轮同步向镜像端点取一次“合并好的
-// 结果”，一轮同步只花 1 次 Worker 请求，而不是每个访客、每台管理器各花一次。
+// 结果”，一轮同步正常只花 1 次 Worker 请求，而不是每个访客、每台管理器各花一次。
+// 镜像落后时最多再重试 2 次（单轮合计最多 3 次 Worker /index.json 请求），仍落后则报错保旧。
 // 公示与证据是仓库里的纯静态文件，直接从 GitHub raw 读，不碰 Worker。
 //
 // 失败策略与其它静态同步一致：任何一项拉取或校验失败都保留旧文件并报错（退出码非 0），
@@ -24,9 +25,10 @@
 //   MODULE_DATA_OUT_DIR      输出目录（默认 public/data）
 // 可选参数：--worker-base <url> --raw-base <url> --out-dir <dir>
 
-import { mkdir, readdir, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdir, readdir, readFile, rm } from "node:fs/promises";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { writeJsonAtomic } from "./lib/atomic-write.mjs";
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), "..");
 const DEFAULT_OUT_DIR = join(ROOT, "public", "data");
@@ -66,7 +68,7 @@ async function readTextMaybe(file) {
 
 async function writeIfChanged(file, text) {
   if ((await readTextMaybe(file)) === text) return false;
-  await writeFile(file, text, "utf8");
+  await writeJsonAtomic(file, text);
   return true;
 }
 
@@ -97,6 +99,7 @@ async function fetchJson(fetchImpl, url, label) {
  * 立刻触发同步时，直接问镜像可能拿到合并前的旧索引，一轮同步就会把它当成「没变化」而错过
  * 下架生效。所以先读索引仓库 raw 的 modules.json 拿 `lastUpdate`，镜像回来的索引对不上就
  * 带缓存击穿参数重试，直到镜像追上或超过重试次数（仍然对不上则报错保留旧静态文件，下一轮再同步）。
+ * 口径：首轮 1 次 + 最多 2 次重试，单轮最多 3 次 Worker /index.json 请求。
  */
 export async function syncModuleData({
   workerBase = DEFAULT_WORKER_BASE,
@@ -105,7 +108,7 @@ export async function syncModuleData({
   fetchImpl = globalThis.fetch,
   log = console.log,
   retryDelayMs = 10000,
-  maxStaleRetries = 8,
+  maxStaleRetries = 2,
   sleepImpl = (ms) => new Promise((r) => setTimeout(r, ms)),
 } = {}) {
   const wBase = String(workerBase).replace(/\/+$/, "");

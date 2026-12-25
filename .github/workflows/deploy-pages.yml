@@ -46,7 +46,11 @@ jobs:
         run: npm ci
 
       # 自检放在构建之前：它读的是源码，产物不用先生成。红了就停，不发半成品上线。
-      - name: 自检
+      # 注意：后端源码仓库 SukiSU-Community/modules-backend 为私有，本工作流未检出它，
+      # 因此这里跑的 `npm test` 不含跨仓库后端契约校验；selftest 会用可见的 SKIP 行如实
+      # 列出跳过条数（不是静默跳过）。若以后后端仓库公开，或在 Secrets 里配置了可读它的
+      # PAT，可改成 `npm run test:ci`（selftest --require-backend）把后端契约纳入 CI。
+      - name: 自检（不含后端契约）
         run: npm test
 
       - name: 构建
@@ -66,7 +70,21 @@ jobs:
           set -euo pipefail
           # 显式传分支（见上面 PAGES_BRANCH）：推送一律 main，落在生产环境；
           # 手动从别的分支跑则是预览部署，不会顶掉线上。
-          npx --yes wrangler@4 pages deploy dist \
+          npx --yes wrangler@4.177.0 pages deploy dist \
             --project-name="$PAGES_PROJECT" \
             --branch="$PAGES_BRANCH" \
             --commit-dirty=true
+
+      - name: 记录失败摘要
+        if: failure()
+        shell: bash
+        run: |
+          set -euo pipefail
+          echo "::error::部署工作流有步骤失败，请查看上方日志定位原因"
+          {
+            echo "### 部署失败摘要"
+            echo "- 工作流：${GITHUB_WORKFLOW}"
+            echo "- 触发事件：${GITHUB_EVENT_NAME}"
+            echo "- 分支：${GITHUB_REF_NAME}"
+            echo "- 运行详情：${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}"
+          } >> "$GITHUB_STEP_SUMMARY"

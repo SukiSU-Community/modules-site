@@ -11,6 +11,7 @@ import {
   BackendError,
   SHA256_HEX_RE,
   SUBMIT_ERROR_TEXT,
+  VERSION_CODE_RE,
   checkModule,
   checkModulesBatch,
   submitContribution,
@@ -45,7 +46,7 @@ import {
   fetchLikes,
   fetchMyLikes,
   setLike,
-  COMMENT_MAX,
+  COMMENT_LIMITS,
   issueIdentitySession,
   checkSession,
   revokeSession,
@@ -59,6 +60,17 @@ import {
   clearRepoAutoMark,
 } from "./api.js";
 import { coolapkEmojiAsset } from "./coolapk-emoji.js";
+import {
+  decidedNote,
+  editStatusLabel,
+  normalizeVoteRule,
+  planRepoOverlay,
+  planTextOverlay,
+  voteBlockReason,
+  voteBlockText,
+  voteRuleSentence,
+  codePointLength,
+} from "./coedit-model.js";
 
 // 酷安图床的 Service Worker：浏览器直连 image.coolapk.com 时在本地改 Accept 头绕开 567，
 // 图片仍然由浏览器直接向酷安 CDN 请求，不经过 Worker，也不消耗 Worker 请求额度。
@@ -85,8 +97,6 @@ const coolapkImageSwReady = (() => {
     })
     .catch(() => false);
 })();
-import { canInflateRaw, listEntries, readEntry, inspectEntries, decodeEntryText } from "./zipread.js";
-import { parseModuleProp } from "./moduleprop.js";
 import {
   buildProofString,
   buildProofStringV2,
@@ -96,6 +106,29 @@ import {
   makeNonce,
   sha256HexBytes,
 } from "./proof.js";
+
+// ZIP 解析与 module.prop 解析只在真的选了包之后才用得上：按需 import，首屏不下载、不解析。
+// 这两个 Promise 缓存住，重复选包不会重复加载；加载失败不缓存（下次还能重试）。
+let zipreadPromise = null;
+function loadZipread() {
+  if (!zipreadPromise) {
+    zipreadPromise = import("./zipread.js").catch((err) => {
+      zipreadPromise = null;
+      throw err;
+    });
+  }
+  return zipreadPromise;
+}
+let modulepropPromise = null;
+function loadModuleprop() {
+  if (!modulepropPromise) {
+    modulepropPromise = import("./moduleprop.js").catch((err) => {
+      modulepropPromise = null;
+      throw err;
+    });
+  }
+  return modulepropPromise;
+}
 
 const $ = (sel) => document.querySelector(sel);
 const $$ = (sel) => Array.from(document.querySelectorAll(sel));
@@ -184,6 +217,8 @@ const state = {
   ledgerTried: false,
   incQuery: "",
   incOpenUid: "",
+  // 人墙渲染代际：异步补头像回来后只允许「最新一代」重画，旧回调不能把新搜索结果盖回去。
+  incWallGen: 0,
   // 人卡头像缓存：uid → 真头像 URL（""=拉过但没有）。证据文件是外部资源，
   // 同一份不重复拉；重绘、搜索、切 tab 都先读这里。
   incAvatar: {},
@@ -542,8 +577,10 @@ function selectCardNow(key) {
   renderTerm();
   renderCheck();
   syncUploaderField();
-  runUidCheck();
-  if (card) scheduleCheck(card);
+  if (card) {
+    runUidCheck();
+    scheduleCheck(card);
+  }
   renderProof();
   refreshGate();
   renderQueue();
@@ -924,6 +961,7 @@ function termLines(lines) {
 function clearQueue() {
   state.cards = [];
   state.active = "";
+  state.pendingSwitch = "";
   state.skippedFiles = [];
   // 整套的结果跟着队列一起走：清空之后再投的是另一套，不许留上一次那个 PR 链接冒充这次的。
   state.batchResult = null;
@@ -1000,6 +1038,8 @@ async function intakeBatch(files) {
   renderQueue();
   let pickedDuring = ""; // 用户在解析中途点过的那一枚 —— 批处理完了要还给他
   for (const card of fresh) {
+    // 解析期间队列可能已被清空或这一枚被移除：不在列表里的旧卡不再抢视图/查重。
+    if (!state.cards.includes(card)) continue;
     selectCardNow(card.key); // 解析要动视图与表单，所以一张一张来（租约见 selectCard）
     state.parsing = true;
     try {
@@ -1016,10 +1056,12 @@ async function intakeBatch(files) {
   }
   // 一批解析完，视图回到用户本来在看的那一枚；中途他点过别的就回到点过的那一枚，
   // 原来队列是空的就回到这批的第一枚 —— 别把用户扔到最后一枚那儿去。
+  const firstSurvivor = fresh.find((c) => state.cards.includes(c)) || null;
   const back =
     state.cards.find((c) => c.key === pickedDuring) ||
-    (prev && state.cards.includes(prev) ? prev : fresh[0]);
-  if (back && activeCard() !== back) selectCardNow(back.key);
+    (prev && state.cards.includes(prev) ? prev : firstSurvivor);
+  if (!back) return; // 整批在解析期间被清空：不再查重，也不把旧卡画回来
+  if (activeCard() !== back) selectCardNow(back.key);
   renderQueue();
   // 早期重复拦截就排在这一句：一批包一次问完，命中「已被上传过」的那一枚当场摘出去，
   // 不让它跟着走完填表、抄签名、提交这三步（那三步的代价由上传者付：一次签名修改 + 一次限流格）。
@@ -1085,14 +1127,28 @@ async function intake(file) {
   // 标识守卫贴到新包上 —— 屏幕上那一串就成了「新包的签名、旧包的字节」。
   if (state.file !== file) return;
 
+  // zip 解析与 module.prop 解析只在真的选了包之后才用得上：按需加载这两个模块，
+  // 首屏（上传 / 浏览 / 详情）就不必下载与解析它们。加载失败照实说，不假装这不是 zip。
+  let zipmod;
+  let propmod;
+  try {
+    [zipmod, propmod] = await Promise.all([loadZipread(), loadModuleprop()]);
+  } catch {
+    // 加载失败也可能发生在清空/换包/删卡之后：旧租约已失效就别把错误写回新画面。
+    if (state.file !== file || !state.cards.includes(card)) return;
+    rejectCard(card, [out[0], ["miss", "解析组件加载失败，请刷新页面后重试。"]]);
+    return;
+  }
+  // 等模块加载也是一段时间：再验一次租约，别把旧包的结果贴到新包上。
+  if (state.file !== file) return;
   let entries;
   try {
-    entries = listEntries(arrayBuffer);
+    entries = zipmod.listEntries(arrayBuffer);
   } catch (err) {
     rejectCard(card, [out[0], ["miss", err.message]]);
     return;
   }
-  const inspect = inspectEntries(entries);
+  const inspect = zipmod.inspectEntries(entries);
   out.push([null, `包内共 ${entries.length} 个文件`]);
 
   if (!inspect.ok) {
@@ -1141,7 +1197,7 @@ async function intake(file) {
 
   out.push(["found", "根目录的 module.prop 有效"]);
 
-  if (!canInflateRaw()) {
+  if (!zipmod.canInflateRaw()) {
     out.push(["warn", "当前浏览器不支持解压，请手动填写信息；表单仍可正常使用。"]);
     paintTerm(card, out);
     refreshGate();
@@ -1151,14 +1207,14 @@ async function intake(file) {
   }
 
   try {
-    const bytes = await readEntry(arrayBuffer, inspect.rootEntry);
+    const bytes = await zipmod.readEntry(arrayBuffer, inspect.rootEntry);
     // 第二个 await，就得再认一次身份：上面那次比较通过之后到这里又是另一段时间，中途换过包的话
     // state.zip 已经是新包的对象，而 prop 还是旧包解出来的 —— applyProp 会把旧包的 id 盖进表单
     // （预填过的字段带 data-auto，本来就该被下一次预填覆盖），于是函数末尾那次 renderProof 会把
     // 「旧包的 id + 新包的整包哈希」这一串真算出来、画上屏幕、装进载荷。id 是签名的三个来源之一，
     // 来源换掉的那一刻这一串就得死，不能等下一回重画。
     if (state.file !== file) return;
-    const prop = parseModuleProp(decodeEntryText(inspect.rootEntry, bytes));
+    const prop = propmod.parseModuleProp(zipmod.decodeEntryText(inspect.rootEntry, bytes));
     state.zip.prop = prop;
     const { filled, kept } = applyProp(prop);
     commitView(); // 预填的结果写进了视图，而这一刻视图就是这一枚的：立刻归它，别等下一次切换
@@ -1439,6 +1495,12 @@ function bindFile() {
     })
   );
   drop.addEventListener("drop", (e) => {
+    // 拖拽选包与点击选包走同一道门禁（gateFilePick）：没核实身份就先把人送去身份提示，
+    // 否则拖一下就能绕过点击那条路的拦截，解析完再在闸门前被挡下。
+    if (state.auth !== "in") {
+      openAuthPrompt();
+      return;
+    }
     // 拖到 input 本体上时浏览器会自己填 files 并触发 change，这里再调一次就是重复解析。
     if (e.target === input) return;
     const files = e.dataTransfer && e.dataTransfer.files ? Array.from(e.dataTransfer.files) : [];
@@ -1485,7 +1547,7 @@ function cardGaps(card) {
   const v = cardValues(card);
   const gaps = [];
   for (const key of CARD_REQUIRED_KEYS) if (!v[key]) gaps.push(FIELD_NAMES[key]);
-  if (v.versionCode && !/^\d+$/.test(v.versionCode)) gaps.push("版本代号必须为整数");
+  if (v.versionCode && !VERSION_CODE_RE.test(v.versionCode)) gaps.push("版本代号必须为非负整数（无前导零，最多 12 位）");
   // 「来源」与「源码仓库」至少一项（契约 §1）。两者都空才报一次，别写成两行「来源没填」「仓库没填」——
   // 二选一的规则里，单格为空本身不是错。
   if (!v.source && !v.repoUrl) gaps.push("来源或源码仓库");
@@ -1498,7 +1560,7 @@ function cardGaps(card) {
   // 版本更新这一档的版本号必须**大于**已收录那一版：后端按同一套判据拦，前端先拦一道，
   // 理由是签名一次性 —— 抄完再被拒，那一串就白烧了。等号也算不行（同版重发没有意义）。
   const base = card.fromMine ? Number(card.fromMine.versionCode) || 0 : 0;
-  if (base && /^\d+$/.test(v.versionCode) && Number(v.versionCode) <= base) {
+  if (base && VERSION_CODE_RE.test(v.versionCode) && Number(v.versionCode) <= base) {
     gaps.push(`版本代号必须大于线上版本（${base}）`);
   }
   // 包体这一格分三种说法：没选包（预填卡就是这样）、选了但没解析成、解析成了但哈希还没算完。
@@ -1678,6 +1740,12 @@ async function swapRun(card, file) {
     await intake(file);
   } finally {
     state.parsing = false;
+  }
+  // 换包解析期间用户点过别的卡：和批量解析同一语义，交出租约后兑现那次点击，不让它遗留到下一批。
+  const pending = state.pendingSwitch;
+  state.pendingSwitch = "";
+  if (pending && pending !== state.active && state.cards.some((c) => c.key === pending)) {
+    selectCardNow(pending);
   }
   if (!state.cards.includes(card)) return; // 解析中被判不合格已经移除了，没什么可重查的
   renderQueue();
@@ -2011,7 +2079,7 @@ function cancelCheck(card) {
 async function runBatchCheck(cards) {
   const list = (cards || [])
     .map((card) => ({ card, v: cardValues(card) }))
-    .filter(({ v }) => v.id && /^\d+$/.test(v.versionCode))
+    .filter(({ v }) => v.id && VERSION_CODE_RE.test(v.versionCode))
     .map(({ card, v }) => ({ card, id: v.id, versionCode: v.versionCode }));
   if (!list.length) return;
   for (const row of list) cancelCheck(row.card);
@@ -2030,7 +2098,9 @@ async function runBatchCheck(cards) {
   }
   for (const row of list) {
     if (!state.cards.includes(row.card)) continue;
-    const got = r.statuses.get(row.id);
+    // 同一套里允许两枚同 ID 不同版本号的卡：批量结果按 (id, versionCode) 配对，
+    // 只按 id 取会让后一枚覆盖前一枚的结论与归属。
+    const got = r.statuses.get(checkKeyOf(row.id, row.versionCode)) || r.statuses.get(row.id);
     // 后端没给这一枚的结论 == 这一枚没查到，不等于「没被投过」：交回逐枚那一条再问一次。
     if (!got) {
       scheduleCheck(row.card, 0);
@@ -2056,6 +2126,11 @@ function invalidateCheck(card) {
   card.checkStatus = null;
   card.checkKey = "";
   card.checkWhy = "";
+  // 归属结论（updateEligible / updateReason / checkUid）是随同一次 /check 落在卡上的，
+  // 键一变它就和 checkStatus 一样过期 —— 一起清掉，别让旧卡的「非首发账号」误伤新键。
+  card.updateEligible = null;
+  card.updateReason = "";
+  card.checkUid = "";
   if (card === activeCard()) {
     state.checkStatus = null;
     $("#check").hidden = true;
@@ -2078,7 +2153,7 @@ async function runCheckFor(card) {
   // 后端永远只会回 `update_eligible: null`，归属闸在这条路上从来没生效过（批量那条同病，一起修）。
   const uid = fieldValue("coolapkUid");
   const isActive = card === activeCard();
-  if (!id || !/^\d+$/.test(code)) {
+  if (!id || !VERSION_CODE_RE.test(code)) {
     setCheck(card, null, "", "");
     if (isActive) $("#check").hidden = true;
     return;
@@ -2143,6 +2218,11 @@ async function runCheckFor(card) {
 function ownershipOf(card) {
   if (!card || card.updateEligible === null) return null;
   if ((card.checkUid || "") !== fieldValue("coolapkUid")) return null;
+  // 结论是针对某一次 (id, versionCode, uid) 的询问：键对不上（卡片刚改了 ID / 版本代号、
+  // 新 /check 还没回来）就当作不知道，不拿旧键的归属拦人。
+  const v = cardValues(card);
+  if (!v.id || !VERSION_CODE_RE.test(v.versionCode)) return null;
+  if (card.checkKey !== checkKeyOf(v.id, v.versionCode)) return null;
   return card.updateEligible === true ? "mine" : "other";
 }
 
@@ -2265,7 +2345,7 @@ function collect() {
     missing,
     badCode: targets.some((c) => {
       const v = cardValues(c);
-      return v.versionCode && !/^\d+$/.test(v.versionCode);
+      return v.versionCode && !VERSION_CODE_RE.test(v.versionCode);
     }),
     badUid: Boolean(badUid),
     badSource: targets.some((c) => {
@@ -2340,7 +2420,7 @@ function gateItems() {
   const dupId = new Set(idsInSet).size !== idsInSet.length;
   const metaBad = targets.filter((c) => {
     const v = cardValues(c);
-    return metaKeys.some((k) => !v[k]) || (v.versionCode && !/^\d+$/.test(v.versionCode));
+    return metaKeys.some((k) => !v[k]) || (v.versionCode && !VERSION_CODE_RE.test(v.versionCode));
   });
   const overCount = overModuleCount(targets.length);
   const overTotal = overTotalBytes(targets);
@@ -2758,7 +2838,7 @@ function paintFieldErrors() {
     const field = el.closest(".field");
     const value = el.value.trim();
     let bad = !value;
-    if (value && key === "versionCode") bad = !/^\d+$/.test(value);
+    if (value && key === "versionCode") bad = !VERSION_CODE_RE.test(value);
     if (value && key === "coolapkUid") bad = !isCoolapkUid(value);
     field.classList.toggle("is-bad", bad);
     const err = field.querySelector(`[data-err="${key}"]`);
@@ -2801,13 +2881,10 @@ function showUid(tone, chip, title, desc, avatar) {
     // 头像的淡入也挂在同一个判据上（.uid__avatar.is-verified），两处必须同步：
     // 勾号动、头像不动就是「验过了但没验过」两种说法。
     img.classList.toggle("is-verified", tone === "ok");
-    img.addEventListener(
-      "error",
-      () => {
-        img.hidden = true;
-      },
-      { once: true }
-    );
+    // 用 onerror 覆盖而不是每次 addEventListener：同一枚 <img> 反复核实会堆一摞旧监听。
+    img.onerror = () => {
+      img.hidden = true;
+    };
   } else {
     img.hidden = true;
     img.classList.remove("is-verified");
@@ -3212,9 +3289,14 @@ function clearSession() {
   clearSessionCheck();
   try {
     localStorage.removeItem(SESSION_KEY);
+    // UID 核实结果缓存（昵称/头像）也是上一个身份留下的：退出 / 换号后一并清掉。
+    sessionStorage.removeItem(UID_CHECK_CACHE_KEY);
   } catch {
     // 同上：清不掉本地那份也只是下次多改一次签名。
   }
+  // 共建叠加层属于刚才那个人 / 那串令牌：换人或退出后不再把旧叠加套到新索引上。
+  editEffectiveByModule.clear();
+  editView.data = null;
 }
 
 /* ---------------------------------------------------- 顶栏：那个人与他的菜单 */
@@ -3238,10 +3320,11 @@ function paintWho() {
     closeWhoMenu();
     return;
   }
+  const pending = Boolean(s.transient);
   const mono = $("#who-mono");
-  if (mono) mono.textContent = (s.nickname || s.uid || "?").trim().slice(0, 1).toUpperCase();
+  if (mono) mono.textContent = (s.nickname || s.uid || (pending ? "…" : "?")).trim().slice(0, 1).toUpperCase();
   const name = $("#who-name");
-  if (name) name.textContent = s.nickname || (s.uid ? `UID ${s.uid}` : "已验证");
+  if (name) name.textContent = pending ? "待确认" : s.nickname || (s.uid ? `UID ${s.uid}` : "已验证");
   const avatar = $("#who-avatar");
   const src = secureAvatarUrl(s.avatar || "");
   if (avatar) {
@@ -3260,7 +3343,11 @@ function paintWho() {
     }
   }
   const btn = $("#who-btn");
-  if (btn) btn.setAttribute("aria-label", `已登录：${s.nickname || s.uid || "已验证"}，打开菜单`);
+  if (btn)
+    btn.setAttribute(
+      "aria-label",
+      pending ? "会话待确认，打开菜单" : `已登录：${s.nickname || s.uid || "已验证"}，打开菜单`
+    );
 }
 
 function closeWhoMenu() {
@@ -3655,14 +3742,21 @@ function paintAuth() {
 function paintSession() {
   const bar = $("#session-bar");
   const uid = fieldValue("coolapkUid");
-  const on = sessionFor(uid);
+  const pending = Boolean(state.session && state.session.transient);
+  const on = sessionFor(uid) || pending;
   if (bar) {
     bar.hidden = !on;
     if (on) {
       const t = $("#session-t");
       const d = $("#session-d");
-      if (t) t.textContent = `已登录：${state.session.nickname || uid}`;
-      if (d) d.textContent = "90 天内再次上传无需修改签名。更换账号请点「退出当前身份」。";
+      if (pending) {
+        // 瞬态失败（断网 / 超时 / 5xx）：令牌原封保留，但身份信息这次没问到 —— 明说「待确认」。
+        if (t) t.textContent = "已登录（待确认）";
+        if (d) d.textContent = "暂时无法向服务端确认这串凭据（网络或服务异常），已保留本地登录状态；稍后刷新会重新确认。";
+      } else {
+        if (t) t.textContent = `已登录：${state.session.nickname || uid}`;
+        if (d) d.textContent = "90 天内再次上传无需修改签名。更换账号请点「退出当前身份」。";
+      }
     }
   }
   paintWho();
@@ -3709,6 +3803,8 @@ async function refreshSession() {
         avatar: "",
         level: null,
         expiresAt: saved.expiresAt,
+        // 「这串令牌还没被服务端确认」：顶栏与会话条据此说「待确认」，不冒充已验证。
+        transient: true,
       };
       state.auth = "in";
     } else {
@@ -3772,6 +3868,8 @@ async function logout() {
     el.dispatchEvent(new Event("input", { bubbles: true }));
   }
   closeWhoMenu();
+  // 上一轮随机段跟着上一个人一起作废：下一个人拿到的是新的一串。
+  if (state.nonce) setNonce(makeNonce());
   paintSession();
   // 退出验证 = 换人：确认层那一枚勾是上一个人点过的，跟着一起复原，
   // 别让下一个人一进确认层就看见「我已知晓」已经勾好（openConfirm 故意不清零，见那里的注释）。
@@ -3865,9 +3963,11 @@ function mineRow(row) {
   bits.push(
     row.version ? `线上版本 v${row.version}${row.versionCode ? `（版本代号 ${row.versionCode}）` : ""}` : "当前收录版本未知"
   );
-  // 历史版本与提交时间、PR 链接后端今天都还没回 —— 有就显示，没有就一个字都不编。
+  // 历史版本、提交时间、PR 链接：后端回来了才显示，没有就一个字都不编。
   if (Array.isArray(row.versions) && row.versions.length) bits.push(`已上传版本 ${row.versions.join(" / ")}`);
-  if (row.submittedAt) bits.push(`最近提交 ${row.submittedAt}`);
+  // 最近提交时间：后端给的是 time（毫秒数字，与 App 端同一口径）；老字段 submittedAt（字符串）也认。
+  const submitted = row.time > 0 ? formatEditTime(row.time) : row.submittedAt || "";
+  if (submitted) bits.push(`最近提交 ${submitted}`);
   li.append(node("span", "mine__meta", bits.join(" · ")));
   const pr = row.pr ? safeUrl(row.pr) : "";
   if (pr) {
@@ -3909,16 +4009,26 @@ async function loadMine() {
   state.mine.asked = token;
   state.mine.loading = true;
   paintMine();
-  const res = await fetchMine(token);
+  let res = null;
+  try {
+    res = await fetchMine(token);
+  } finally {
+    // 无论回包是哪一档、会话有没有在等待期间被换掉，loading 都必须归零：
+    // 以前早退 / 失败分支不复位，「正在读取…」会一直挂到下次刷新。
+    state.mine.loading = false;
+  }
   // 等回包期间会话被退出或换成了别人：这份清单不属于现在这个人，丢掉。
-  if ((state.session ? state.session.token : "") !== token) return;
-  state.mine.loading = false;
+  if ((state.session ? state.session.token : "") !== token) {
+    paintMine();
+    return;
+  }
   if (!res || !res.ok) {
-    // 静默降级：**不清**会话（那是 refreshSession 的判决，这里没有资格越权），
-    // 也不弹错。清掉 asked 让下一次会话刷新还能再问一遍。
+    // 静默降级：**不清**会话（那是 refreshSession 的判决，这里没有资格越权），也不弹错。
+    // transient（断网 / 超时 / 5xx）不算这串令牌问过了：清掉 asked，下次进入记录页还能再问；
+    // 服务端明确拒了（非 transient）就不反复拿同一串坏令牌去撞。
     state.mine.rows = [];
     state.mine.degraded = false;
-    state.mine.asked = "";
+    if (!res || res.transient) state.mine.asked = "";
     paintMine();
     return;
   }
@@ -4333,6 +4443,11 @@ async function submitIdentity() {
     paintSession();
     paintMine();
     refreshGate();
+    // 身份刚核实成功：共建视图里按匿名拿到的记录（viewer_ok=false）已经过时。
+    // 不作废它，回到共建 tab 会被 editSessionUsable() 判成未登录、表单与投票按钮都不出来。
+    editView.data = null;
+    editView.msg = "";
+    editView.tone = "";
     const back = identityReturnHash();
     history.replaceState(null, "", back || "#/submit");
     renderRoute();
@@ -4619,7 +4734,8 @@ function openConfirm() {
   // 整个盖住：用户在这儿勾完确认、点确认，才吃一个 403，再被「返回修改」退出来找部件。
   // 按钮平时已经是 disabled（ready 由 items.every 决定），这里是给强行调用的兜底，
   // 顺便把人往部件那儿送一下。
-  if (!turnstileOk()) {
+  // 判据与 gateItems 同一份：只有配置了 sitekey 才要求令牌；没配就不拦（否则整条投稿流程被锁死）。
+  if (IS_TURNSTILE_CONFIGURED && !turnstileOk()) {
     refreshGate();
     $("#turnstile-slot").scrollIntoView?.({ block: "center" });
     return;
@@ -4811,6 +4927,38 @@ function bindConfirm() {
       first.focus();
     }
   });
+  // 进度 / 结果层（#layer-run）：同一套焦点管理。
+  // 上传进行中（state.uploading）不许 Esc 关掉 —— 请求还在飞，关掉弹层只会让人以为取消了；
+  // 结果出来后（成功 / 失败都有按钮）才放行 Esc。
+  const layerRun = $("#layer-run");
+  if (layerRun) {
+    layerRun.addEventListener("keydown", (e) => {
+      if (e.key === "Escape") {
+        if (state.uploading) return;
+        e.preventDefault();
+        closeRun();
+        return;
+      }
+      if (e.key !== "Tab") return;
+      const focusable = $$("#layer-run button:not([disabled]), #layer-run a[href]").filter(
+        (el) => el.offsetParent !== null
+      );
+      if (!focusable.length) {
+        e.preventDefault();
+        layerRun.focus();
+        return;
+      }
+      const first = focusable[0];
+      const last = focusable[focusable.length - 1];
+      if (e.shiftKey && (document.activeElement === first || document.activeElement === layerRun)) {
+        e.preventDefault();
+        last.focus();
+      } else if (!e.shiftKey && document.activeElement === last) {
+        e.preventDefault();
+        first.focus();
+      }
+    });
+  }
   $("#confirm-go").addEventListener("click", () => {
     closeConfirm();
     uploadBatch();
@@ -4872,6 +5020,8 @@ function batchPayload() {
 
 function openRun(kicker, title) {
   const layer = $("#layer-run");
+  // 与身份层 / 确认层同一套焦点管理：记住打开前的焦点、把焦点收进弹层、关闭时还原。
+  lastFocus = document.activeElement;
   layer.hidden = false;
   layer.classList.add("is-open");
   document.body.style.overflow = "hidden";
@@ -4886,6 +5036,9 @@ function openRun(kicker, title) {
   $("#run-fill").style.width = "0%";
   $("#run-pct").textContent = "0%";
   $("#run-bytes").textContent = "0 B / 0 B";
+  // 进度态没有可点按钮：焦点落在弹层本身（tabindex=-1），Tab 也不会跑到遮罩后面去。
+  if (!layer.hasAttribute("tabindex")) layer.setAttribute("tabindex", "-1");
+  layer.focus({ preventScroll: true });
 }
 
 function closeRun() {
@@ -4893,6 +5046,7 @@ function closeRun() {
   layer.classList.remove("is-open");
   layer.hidden = true;
   document.body.style.overflow = "";
+  if (lastFocus && lastFocus.focus) lastFocus.focus();
 }
 
 /**
@@ -5012,7 +5166,7 @@ function retryBatch() {
   }
   // 令牌在上一次失败时已经被收回去了（uploadBatch 的 catch 里清的），而 Worker 那边
   // 没令牌就是 403。硬发一次只会让用户再读一遍同一句失败，所以先把他送回 04 区去解。
-  if (!turnstileOk()) {
+  if (IS_TURNSTILE_CONFIGURED && !turnstileOk()) {
     closeRun();
     const slot = $("#turnstile-slot");
     slot.hidden = false;
@@ -5096,6 +5250,8 @@ function showSuccess(res) {
   stay.type = "button";
   stay.addEventListener("click", closeRun);
   ft.append(stay);
+  // 结果出来后焦点移到第一个操作按钮（进度态落在弹层自身的那一下到此交棒）。
+  again.focus({ preventScroll: true });
 }
 
 
@@ -5534,6 +5690,14 @@ function buildIndexFilterControls() {
   });
 }
 
+// 筛选控件只在模块商店真的开过之后才需要：启动时不上传页不该先建一套控件、挂一批监听。
+let indexFilterControlsBuilt = false;
+function ensureIndexFilterControls() {
+  if (indexFilterControlsBuilt) return;
+  indexFilterControlsBuilt = true;
+  buildIndexFilterControls();
+}
+
 /** 作者 / 上传者下拉的选项：动态去重 + 计数；当前值不在选项里（链接写着一个已消失的作者）也保留显示。 */
 function fillFacetSelect(select, items, current, allLabel) {
   const opts = [];
@@ -5689,6 +5853,7 @@ function renderIndex() {
     author: state.author,
     uploader: state.uploader,
   });
+  ensureIndexFilterControls();
   paintIndexFilters(modules);
 
   $("#count").textContent = "";
@@ -6269,7 +6434,9 @@ function modRow(m, q) {
   li.append(hd);
 
   if (m.description) {
-    const ds = node("p", "mod__ds");
+    // 简介同样可点进详情页：与标题用同一条链接目标，整行（含右侧空白）都是热区。
+    const ds = node("a", "mod__ds mod__ds--link");
+    ds.href = moduleDetailHash(m.id);
     highlight(ds, m.description, q);
     li.append(ds);
   }
@@ -6337,11 +6504,22 @@ function modMenu(m, latest) {
   return det;
 }
 
-/* 点开「更多」或自动检查标签后，点页面别处就收起来：原生 details 不会自己关。 */
+/* 点开「更多」、自动检查标签或酷安来源浮层后，点页面别处就收起来：原生 details 不会自己关。 */
 document.addEventListener("click", (e) => {
-  for (const d of document.querySelectorAll("details.mod__more[open], details.mod__ac[open]")) {
+  for (const d of document.querySelectorAll("details.mod__more[open], details.mod__ac[open], details.cp__src[open]")) {
     if (!d.contains(e.target)) d.open = false;
   }
+});
+
+/* Esc 也要能收起这些浮层（原生 details 不会自己关），收起后焦点还给触发它的 summary。 */
+document.addEventListener("keydown", (e) => {
+  if (e.key !== "Escape" || e.defaultPrevented) return;
+  const open = document.querySelector("details.mod__more[open], details.mod__ac[open], details.cp__src[open]");
+  if (!open) return;
+  e.preventDefault();
+  open.open = false;
+  const sum = open.querySelector("summary");
+  if (sum) sum.focus();
 });
 
 /* ------------------------------------------------------ 模块详情页（自述 / 信息 / 版本 / 评论 / 共建） */
@@ -6374,9 +6552,10 @@ async function fetchStaticJson(relPath, timeoutMs = 6000) {
   const timer = setTimeout(() => ctrl.abort(), timeoutMs);
   try {
     const target = new URL(relPath, import.meta.url).href;
+    // 不在请求里强制 no-cache：/data/readmes、/data/releases 由 _headers 声明的
+    // max-age=300 控制新鲜度，5 分钟内再次打开详情页可省掉一次协商请求。
     const res = await fetch(target, {
       headers: { Accept: "application/json" },
-      cache: "no-cache",
       signal: ctrl.signal,
     });
     if (!res.ok) return null;
@@ -6551,6 +6730,34 @@ function appendCoolapkRuns(parent, block) {
  * 像 APP 端一样把酷安原帖的标题、作者、正文与配图渲染出来。
  * 数据是 GitHub Actions 定时抓取生成的站点静态 JSON，不经过 Cloudflare Worker。
  */
+/* 酷安原帖配图懒加载：有 IntersectionObserver 就共用一个观察者（rootMargin 240px 提前量），
+   长帖滚动时由浏览器算相交，不必用 scroll/resize 监听逐张 getBoundingClientRect；
+   老浏览器没有 IntersectionObserver 时才退回 scroll/resize 监听登记表。
+   面板一旦重画 / 切走，旧图脱离文档，观察与监听也必须一起停掉。 */
+const coolapkFeedWatchers = new Set();
+let coolapkFeedObserver = null;
+function coolapkFeedObserverFor() {
+  if (coolapkFeedObserver || typeof IntersectionObserver === "undefined") return coolapkFeedObserver;
+  coolapkFeedObserver = new IntersectionObserver(
+    (entries) => {
+      for (const entry of entries) {
+        if (!entry.isIntersecting) continue;
+        const near = entry.target && entry.target.__cpNear;
+        if (typeof near === "function") near();
+      }
+    },
+    { rootMargin: "240px 0px" }
+  );
+  return coolapkFeedObserver;
+}
+function stopCoolapkFeedWatchers() {
+  for (const stop of [...coolapkFeedWatchers]) stop();
+  if (coolapkFeedObserver) {
+    coolapkFeedObserver.disconnect();
+    coolapkFeedObserver = null;
+  }
+}
+
 function paintCoolapkFeedTab(panel, m, feedSrc) {
   const cached = detailView.feed[m.id];
   const entry = cached && cached.src === feedSrc ? cached : null;
@@ -6572,7 +6779,9 @@ function paintCoolapkFeedTab(panel, m, feedSrc) {
           const now = parseHash();
           if (now.name === "module" && now.params.get("id") === m.id && now.tab === "readme") {
             const p = $("#detail-panel");
-            if (p) paintDetailTab(m, "readme", p);
+            // 用当下的模块对象重画（索引可能已刷新，闭包里的 m 可能是旧的）。
+            const mm = indexModuleFor(m.id);
+            if (p && mm) paintDetailTab(mm, "readme", p);
           }
         });
     }
@@ -6596,19 +6805,36 @@ function paintCoolapkFeedTab(panel, m, feedSrc) {
 
   const post = entry.data;
   const wrap = node("div", "cp-wrap");
-  const head = node("div", "detail-readme-hd");
-  head.append(node("span", "detail-readme-src", "来自酷安原帖"));
   // 优先用索引里登记的原始出处（可能带 `?s=` 分享凭证，网页直开才不会被酷安拦去扫码）
   const canonical = safeUrl(feedSrc) || safeUrl(post.sourceUrl);
-  if (canonical) head.append(detailExtLink(canonical, canonical.replace(/^https:\/\//, "")));
-  wrap.append(head);
-
   const art = node("article", "cp");
   const nearChecks = [];
-  if (post.title) {
-    const titleEl = node("h2", "cp__title");
-    appendLinkified(titleEl, post.title);
-    art.append(titleEl);
+  // 出处收进标题右侧的「i」浮层：不再在正文上方单占一块出处区，版面更干净。
+  if (post.title || canonical) {
+    const titleRow = node("div", "cp__title-row");
+    if (post.title) {
+      const titleEl = node("h2", "cp__title");
+      appendLinkified(titleEl, post.title);
+      titleRow.append(titleEl);
+    }
+    if (canonical) {
+      const src = node("details", "cp__src");
+      const sum = node("summary", "cp__src-btn");
+      sum.setAttribute("aria-label", "查看来源说明");
+      sum.title = "来源说明";
+      const icon = node("span", "cp__src-i", "i");
+      icon.setAttribute("aria-hidden", "true");
+      sum.append(icon);
+      const pop = node("div", "cp__src-pop");
+      const link = node("a", "cp__src-link", "来自酷安原帖");
+      link.href = canonical;
+      link.target = "_blank";
+      link.rel = "noopener noreferrer";
+      pop.append(link);
+      src.append(sum, pop);
+      titleRow.append(src);
+    }
+    art.append(titleRow);
   }
   const meta = node("div", "cp__meta");
   if (post.author && (post.author.nickname || post.author.uid)) {
@@ -6651,11 +6877,18 @@ function paintCoolapkFeedTab(panel, m, feedSrc) {
     let attempt = 0;
     let removed = false;
     let onScroll = () => {};
+    let observedBy = null;
     const stopWatching = () => {
       if (removed) return;
       removed = true;
       window.removeEventListener("scroll", onScroll, true);
       window.removeEventListener("resize", onScroll);
+      if (observedBy) {
+        observedBy.unobserve(fig);
+        observedBy = null;
+      }
+      delete fig.__cpNear;
+      coolapkFeedWatchers.delete(stopWatching);
     };
     const loadImage = () => {
       if (started) return;
@@ -6703,10 +6936,20 @@ function paintCoolapkFeedTab(panel, m, feedSrc) {
         if (img.isConnected) loadImage();
       });
     };
-    onScroll = () => nearViewport();
-    window.addEventListener("scroll", onScroll, { passive: true, capture: true });
-    window.addEventListener("resize", onScroll, { passive: true });
-    nearChecks.push(nearViewport);
+    // 有 IntersectionObserver 就交给它（浏览器自己算相交，长帖滚动不再每帧对每张图
+    // 量 getBoundingClientRect）；没有才退回 scroll/resize 监听。
+    const io = coolapkFeedObserverFor();
+    if (io) {
+      fig.__cpNear = nearViewport;
+      observedBy = io;
+      io.observe(fig);
+    } else {
+      onScroll = () => nearViewport();
+      window.addEventListener("scroll", onScroll, { passive: true, capture: true });
+      window.addEventListener("resize", onScroll, { passive: true });
+      nearChecks.push(nearViewport);
+    }
+    coolapkFeedWatchers.add(stopWatching);
     fig.append(img, errBox);
     if (block.caption) {
       const cap = node("figcaption", "cp__cap");
@@ -6804,378 +7047,40 @@ function paintCoolapkFeedTab(panel, m, feedSrc) {
   for (const check of nearChecks) check();
 }
 
-function escHtml(s) {
-  return String(s == null ? "" : s).replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
-}
+/* Markdown 渲染器已抽到 markdown.js：纯字符串函数，无 DOM 依赖，便于 Node 单测做输出级 XSS 回归。 */
 
-/**
- * 把 Markdown 里的 URL 解析成绝对地址并过白名单：
- * 只放行 http(s)；图片在 https 页面上只认 https，避免混合内容被浏览器拦掉。
- * 相对路径按 README 所在的 raw 目录解析，这样 `./img/a.png` 也能显示。
- */
-function resolveMdUrl(raw, baseUrl, isImage) {
-  const v = String(raw || "").trim().replace(/^<|>$/g, "");
-  if (!v) return "";
-  try {
-    const u = new URL(v, baseUrl || location.href);
-    if (u.protocol !== "https:" && u.protocol !== "http:") return "";
-    if (isImage && u.protocol !== "https:") return "";
-    return u.href;
-  } catch {
-    return "";
-  }
-}
-
-function unescHtml(s) {
-  return String(s || "")
-    .replace(/&amp;/g, "&")
-    .replace(/&lt;/g, "<")
-    .replace(/&gt;/g, ">")
-    .replace(/&quot;/g, '"')
-    .replace(/&#39;/g, "'");
-}
-
-function parseHtmlAttrs(raw) {
-  const out = Object.create(null);
-  const re = /([a-zA-Z_:][\w:.-]*)(?:\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'=<>`]+)))?/g;
-  let m;
-  while ((m = re.exec(String(raw || "")))) {
-    out[m[1].toLowerCase()] = m[2] !== undefined ? m[2] : m[3] !== undefined ? m[3] : m[4] !== undefined ? m[4] : "";
-  }
-  return out;
-}
-
-/**
- * 只放行 README 里常见的无害 HTML 标签（徽章 <img>/<a>、快捷键 <kbd>、<sub>/<sup>、
- * 折叠 <details>/<summary>、居中容器等），属性走站点同一套 URL 白名单。
- * 其它标签一律去掉，不把原始 HTML 直接塞进页面。
- */
-function sanitizeInlineHtmlTag(raw, baseUrl, linkBaseUrl) {
-  const m = /^<\s*(\/?)\s*([a-zA-Z][a-zA-Z0-9]*)\b([^>]*)>$/.exec(String(raw || "").trim());
-  if (!m) return "";
-  const closing = m[1] === "/";
-  const tag = m[2].toLowerCase();
-  const attrs = closing ? Object.create(null) : parseHtmlAttrs(m[3] || "");
-  if (closing) {
-    if (tag === "center") return "</div>";
-    const closable = new Set([
-      "kbd", "sub", "sup", "b", "strong", "i", "em", "code", "del", "s", "mark",
-      "small", "span", "u", "abbr", "a", "details", "summary", "p", "div",
-    ]);
-    return closable.has(tag) ? `</${tag}>` : "";
-  }
-  if (tag === "br") return "<br>";
-  if (tag === "img") {
-    const src = resolveMdUrl(attrs.src || "", baseUrl, true);
-    if (!src) return "";
-    const dims = [];
-    for (const key of ["width", "height"]) {
-      const val = String(attrs[key] || "").trim();
-      if (/^\d{1,4}(?:px)?$/i.test(val)) dims.push(` ${key}="${escHtml(val)}"`);
-    }
-    return `<img src="${escHtml(src)}" alt="${escHtml(attrs.alt || "")}"${dims.join("")} loading="lazy" decoding="async" referrerpolicy="no-referrer">`;
-  }
-  if (tag === "a") {
-    const href = resolveMdUrl(attrs.href || "", linkBaseUrl || baseUrl, false);
-    return href ? `<a href="${escHtml(href)}" target="_blank" rel="noopener noreferrer">` : "<a>";
-  }
-  if (tag === "center") return '<div class="md-align-center">';
-  if (tag === "p" || tag === "div") {
-    const align = String(attrs.align || "").toLowerCase();
-    return /^(center|left|right)$/.test(align) ? `<${tag} class="md-align-${align}">` : `<${tag}>`;
-  }
-  if (tag === "details") return attrs.open !== undefined ? '<details class="md__details" open>' : '<details class="md__details">';
-  if (tag === "summary") return "<summary>";
-  const allowed = new Set(["kbd", "sub", "sup", "b", "strong", "i", "em", "code", "del", "s", "mark", "small", "span", "u", "abbr"]);
-  if (!allowed.has(tag)) return "";
-  if (tag === "abbr" && attrs.title) return `<abbr title="${escHtml(attrs.title)}">`;
-  return `<${tag}>`;
-}
-
-/** 处理行内 Markdown 与白名单 HTML；原始文本先转义，再只把受控标签拼回去，所以 README 里的脚本不会被执行。 */
-function mdInline(text, baseUrl, linkBaseUrl) {
-  const slots = [];
-  const keep = (html) => {
-    slots.push(html);
-    return `\u0000${slots.length - 1}\u0000`;
-  };
-  let s = String(text == null ? "" : text);
-  // 行内代码先藏起来，免得里面的星号/下划线/尖括号被当成语法。
-  s = s.replace(/`([^`\n]+)`/g, (_, code) => keep(`<code>${escHtml(code)}</code>`));
-  // 裸链接 <https://...>
-  s = s.replace(/<(https?:\/\/[^\s<>]+)>/g, (_, url) => {
-    const href = resolveMdUrl(unescHtml(url), linkBaseUrl || baseUrl, false);
-    if (!href) return escHtml(url);
-    return keep(`<a href="${escHtml(href)}" target="_blank" rel="noopener noreferrer">${escHtml(unescHtml(url))}</a>`);
-  });
-  // 常见 HTML 标签先收进占位符；不认识的标签去掉，不把原始标签塞进 innerHTML。
-  s = s.replace(/<\/?[a-zA-Z][^>\n]*>/g, (tag) => {
-    const safe = sanitizeInlineHtmlTag(tag, baseUrl, linkBaseUrl);
-    return safe === "" ? "" : keep(safe);
-  });
-  s = escHtml(s);
-  // 徽章：[![alt](图片)](链接) —— 必须先于普通图片/链接处理，否则嵌套的链接目标会乱掉。
-  s = s.replace(/\[!\[([^\]]*)\]\(([^)\s]+)(?:\s+"[^"]*")?\)\]\(([^)\s]+)(?:\s+"[^"]*")?\)/g, (_, alt, imgUrl, linkUrl) => {
-    const src = resolveMdUrl(unescHtml(imgUrl), baseUrl, true);
-    if (!src) return keep(alt);
-    const img = `<img class="md-badge-img" src="${escHtml(src)}" alt="${alt}" loading="lazy" decoding="async" referrerpolicy="no-referrer">`;
-    const href = resolveMdUrl(unescHtml(linkUrl), linkBaseUrl || baseUrl, false);
-    if (!href) return keep(img);
-    return keep(`<a class="md-badge" href="${escHtml(href)}" target="_blank" rel="noopener noreferrer">${img}</a>`);
-  });
-  // 图片：![alt](url "title")
-  s = s.replace(/!\[([^\]]*)\]\(([^)\s]+)(?:\s+"[^"]*")?\)/g, (_, alt, url) => {
-    const href = resolveMdUrl(unescHtml(url), baseUrl, true);
-    if (!href) return keep(alt);
-    return keep(`<img src="${escHtml(href)}" alt="${alt}" loading="lazy" decoding="async" referrerpolicy="no-referrer">`);
-  });
-  // 链接：[text](url)。链接文字里允许粗体/删除线，但不允许再嵌一层链接。
-  // 相对链接按 GitHub 网页地址解析（raw 目录只用于图片，点相对文档链接不该看到源码原文）。
-  s = s.replace(/\[([^\]]+)\]\(([^)\s]+)(?:\s+"[^"]*")?\)/g, (_, label, url) => {
-    const href = resolveMdUrl(unescHtml(url), linkBaseUrl || baseUrl, false);
-    const inner = label.replace(/\*\*([^*]+)\*\*/g, "<strong>$1</strong>").replace(/~~([^~]+)~~/g, "<del>$1</del>");
-    if (!href) return keep(inner);
-    return keep(`<a href="${escHtml(href)}" target="_blank" rel="noopener noreferrer">${inner}</a>`);
-  });
-  // 强调 / 删除线
-  s = s.replace(/\*\*([^*\n]+)\*\*/g, "<strong>$1</strong>");
-  s = s.replace(/__([^_\n]+)__/g, "<strong>$1</strong>");
-  s = s.replace(/~~([^~\n]+)~~/g, "<del>$1</del>");
-  s = s.replace(/(^|[^*])\*([^*\n]+)\*/g, "$1<em>$2</em>");
-  s = s.replace(/(^|[^\w])_([^_\n]+)_/g, "$1<em>$2</em>");
-  // 占位符可能嵌套（例如链接文字里有 <kbd> 或行内代码），多还原几轮直到没有占位符。
-  for (let pass = 0; pass < 6 && /\u0000\d+\u0000/.test(s); pass += 1) {
-    s = s.replace(/\u0000(\d+)\u0000/g, (_, i) => slots[Number(i)] || "");
-  }
-  return s;
-}
-
-function splitTableRow(line) {
-  let s = String(line || "").trim();
-  if (s.startsWith("|")) s = s.slice(1);
-  if (s.endsWith("|") && !s.endsWith("\\|")) s = s.slice(0, -1);
-  const cells = [];
-  let cur = "";
-  let code = false;
-  for (let i = 0; i < s.length; i += 1) {
-    const ch = s[i];
-    if (ch === "\\" && s[i + 1] === "|") {
-      cur += "|";
-      i += 1;
-      continue;
-    }
-    if (ch === "`") code = !code;
-    if (ch === "|" && !code) {
-      cells.push(cur.trim());
-      cur = "";
-      continue;
-    }
-    cur += ch;
-  }
-  cells.push(cur.trim());
-  return cells;
-}
-
-function isTableDelimiterLine(line) {
-  if (!line || !line.includes("|") || !line.includes("-")) return false;
-  const cells = splitTableRow(line);
-  return cells.length > 0 && cells.every((c) => /^:?-{1,}:?$/.test(c));
-}
-
-/** 段落/引用内的多行合并：软换行按 GitHub 口径合成空格，硬换行（行尾两空格或反斜杠）才换行。 */
-function joinMdSoftLines(buf, baseUrl, linkBaseUrl) {
-  let html = "";
-  buf.forEach((raw, idx) => {
-    const hard = /(?: {2,}|\\)$/.test(raw);
-    const text = hard ? raw.replace(/(?: {2,}|\\)$/, "") : raw;
-    const prevHard = idx > 0 && /(?: {2,}|\\)$/.test(buf[idx - 1]);
-    if (idx > 0) html += prevHard ? "<br>" : " ";
-    html += mdInline(text, baseUrl, linkBaseUrl);
-  });
-  return html;
-}
-
-/** Markdown 块级渲染：标题、表格、折叠块、居中容器、段落、围栏代码、引用、列表、分割线。 */
-function renderMdBlocks(lines, baseUrl, linkBaseUrl) {
-  const out = [];
-  let i = 0;
-  const isHtmlTagLine = (line) => /^\s*<\/?[a-zA-Z][\w-]*(\s[^>]*)?\/?>\s*$/.test(line);
-  const inlineTagLineNames = new Set(["img", "a", "span", "kbd", "sub", "sup", "b", "strong", "i", "em", "code", "del", "s", "small", "mark", "u", "abbr"]);
-  while (i < lines.length) {
-    const line = lines[i];
-    if (!line.trim()) {
-      i += 1;
-      continue;
-    }
-    // 折叠块：<details>…<summary>…</summary>…</details>
-    const detOpen = /^\s*<details\b([^>]*)>\s*$/i.exec(line);
-    if (detOpen) {
-      let j = i + 1;
-      let depth = 1;
-      while (j < lines.length) {
-        if (/^\s*<details\b/i.test(lines[j])) depth += 1;
-        else if (/^\s*<\/details\s*>\s*$/i.test(lines[j])) {
-          depth -= 1;
-          if (depth === 0) break;
-        }
-        j += 1;
-      }
-      if (j < lines.length) {
-        const inner = lines.slice(i + 1, j);
-        i = j + 1;
-        const openAttr = /\bopen\b/i.test(detOpen[1] || "") ? " open" : "";
-        let summaryHtml = "";
-        let rest = inner;
-        const firstSummary = /^\s*<summary\b[^>]*>(.*?)<\/summary>\s*$/i.exec(inner[0] || "");
-        if (firstSummary) {
-          summaryHtml = mdInline(firstSummary[1], baseUrl, linkBaseUrl);
-          rest = inner.slice(1);
-        }
-        out.push(`<details class="md__details"${openAttr}>${summaryHtml ? `<summary>${summaryHtml}</summary>` : ""}${renderMdBlocks(rest, baseUrl, linkBaseUrl)}</details>`);
-        continue;
-      }
-    }
-    // 单行居中/对齐容器：<p align="center"><img ...></p>
-    const oneLineBox = /^\s*<(p|div|center)(?:\s+align\s*=\s*["']?(center|left|right)["']?)?\s*>([\s\S]+?)<\/\1\s*>\s*$/i.exec(line);
-    if (oneLineBox) {
-      const tag = oneLineBox[1].toLowerCase();
-      const align = String(oneLineBox[2] || (tag === "center" ? "center" : "")).toLowerCase();
-      const inner = mdInline(oneLineBox[3], baseUrl, linkBaseUrl);
-      out.push(align ? `<div class="md-align-${align}">${inner}</div>` : `<p>${inner}</p>`);
-      i += 1;
-      continue;
-    }
-    // 多行容器：<p align="center"> / <div align="center"> / <center>
-    const boxOpen = /^\s*<(p|div|center)(?:\s+align\s*=\s*["']?(center|left|right)["']?)?\s*>\s*$/i.exec(line);
-    if (boxOpen) {
-      const tag = boxOpen[1].toLowerCase();
-      const closeRe = new RegExp(`^\\s*</${tag}\\s*>\\s*$`, "i");
-      let j = i + 1;
-      while (j < lines.length && !closeRe.test(lines[j])) j += 1;
-      if (j < lines.length) {
-        const inner = lines.slice(i + 1, j);
-        const align = String(boxOpen[2] || (tag === "center" ? "center" : "")).toLowerCase();
-        i = j + 1;
-        out.push(`<div${align ? ` class="md-align-${align}"` : ""}>${renderMdBlocks(inner, baseUrl, linkBaseUrl)}</div>`);
-        continue;
-      }
-    }
-    // 单行 <h2>标题</h2> 这种简单 HTML 标题按标题文字渲染。
-    const htmlHeading = /^\s*<h([1-6])(?:\s[^>]*)?>(.*?)<\/h\1>\s*$/i.exec(line);
-    if (htmlHeading) {
-      const level = Number(htmlHeading[1]);
-      out.push(`<h${level}>${mdInline(htmlHeading[2], baseUrl, linkBaseUrl)}</h${level}>`);
-      i += 1;
-      continue;
-    }
-    // 独占一行的 <img> 等行内标签要保留渲染；其余未知块级标签行直接跳过，避免露出标签源码。
-    if (isHtmlTagLine(line)) {
-      const tagName = (/^\s*<\/?([a-zA-Z][\w-]*)/.exec(line) || [])[1] || "";
-      if (inlineTagLineNames.has(tagName.toLowerCase())) {
-        out.push(`<p>${mdInline(line, baseUrl, linkBaseUrl)}</p>`);
-      }
-      i += 1;
-      continue;
-    }
-    if (/^\s*```/.test(line)) {
-      const lang = line.replace(/^\s*```\s*/, "").trim();
-      const buf = [];
-      i += 1;
-      while (i < lines.length && !/^\s*```/.test(lines[i])) {
-        buf.push(lines[i]);
-        i += 1;
-      }
-      i += 1; // 吃掉结束围栏（没有结束围栏也照常收尾）
-      out.push(`<pre class="md__pre"${lang ? ` data-lang="${escHtml(lang)}"` : ""}><code>${escHtml(buf.join("\n"))}</code></pre>`);
-      continue;
-    }
-    const h = /^(#{1,6})\s+(.*)$/.exec(line);
-    if (h) {
-      const level = Math.min(6, h[1].length);
-      out.push(`<h${level}>${mdInline(h[2].replace(/\s+#+\s*$/, ""), baseUrl, linkBaseUrl)}</h${level}>`);
-      i += 1;
-      continue;
-    }
-    if (/^\s*([-*_])(\s*\1){2,}\s*$/.test(line)) {
-      out.push("<hr>");
-      i += 1;
-      continue;
-    }
-    if (/^\s*>/.test(line)) {
-      const buf = [];
-      while (i < lines.length && /^\s*>/.test(lines[i])) {
-        buf.push(lines[i].replace(/^\s*>\s?/, ""));
-        i += 1;
-      }
-      out.push(`<blockquote>${joinMdSoftLines(buf, baseUrl, linkBaseUrl)}</blockquote>`);
-      continue;
-    }
-    // GitHub 风格的管道表格：表头 + | --- | :---: | 分隔行 + 数据行
-    if (line.includes("|") && i + 1 < lines.length && isTableDelimiterLine(lines[i + 1])) {
-      const headers = splitTableRow(line);
-      const delims = splitTableRow(lines[i + 1]);
-      const aligns = delims.map((d) => (/^:-+:$/.test(d) ? "center" : /-+:$/.test(d) ? "right" : /^:-+/.test(d) ? "left" : ""));
-      let j = i + 2;
-      const rows = [];
-      while (j < lines.length && lines[j].trim() && lines[j].includes("|")) {
-        rows.push(splitTableRow(lines[j]));
-        j += 1;
-      }
-      i = j;
-      const alignClass = (k) => (aligns[k] ? ` class="md-align-${aligns[k]}"` : "");
-      const head = headers.map((cell, k) => `<th${alignClass(k)}>${mdInline(cell, baseUrl, linkBaseUrl)}</th>`).join("");
-      const bodyRows = rows
-        .map((row) => `<tr>${headers.map((_, k) => `<td${alignClass(k)}>${mdInline(row[k] || "", baseUrl, linkBaseUrl)}</td>`).join("")}</tr>`)
-        .join("");
-      out.push(`<div class="md__table-wrap"><table><thead><tr>${head}</tr></thead><tbody>${bodyRows}</tbody></table></div>`);
-      continue;
-    }
-    if (/^\s*([-*+]|\d+[.)])\s+/.test(line)) {
-      const ordered = /^\s*\d+[.)]\s+/.test(line);
-      const items = [];
-      while (i < lines.length && /^\s*([-*+]|\d+[.)])\s+/.test(lines[i])) {
-        items.push(lines[i].replace(/^\s*([-*+]|\d+[.)])\s+/, ""));
-        i += 1;
-      }
-      const tag = ordered ? "ol" : "ul";
-      out.push(`<${tag}>${items.map((it) => `<li>${mdInline(it, baseUrl, linkBaseUrl)}</li>`).join("")}</${tag}>`);
-      continue;
-    }
-    // 普通段落：与 GitHub 一致，单个换行是软换行（合成空格），行尾两空格或反斜杠才是硬换行。
-    // 徽章分行写时会按宽度自然排在同一行，不再一枚占一行。
-    const buf = [];
-    while (
-      i < lines.length &&
-      lines[i].trim() &&
-      !isHtmlTagLine(lines[i]) &&
-      !/^\s*```/.test(lines[i]) &&
-      !/^(#{1,6})\s+/.test(lines[i]) &&
-      !/^\s*>/.test(lines[i]) &&
-      !/^\s*([-*+]|\d+[.)])\s+/.test(lines[i]) &&
-      !/^\s*([-*_])(\s*\1){2,}\s*$/.test(lines[i])
-    ) {
-      buf.push(lines[i]);
-      i += 1;
-    }
-    out.push(`<p>${joinMdSoftLines(buf, baseUrl, linkBaseUrl)}</p>`);
-  }
-  return out.join("");
-}
-
-/** 安全的 GitHub 风格 Markdown 渲染器：表格、徽章、<kbd>/<details> 等常见 README 结构。 */
 function renderMarkdown(md, baseUrl, linkBaseUrl) {
   const art = node("article", "md");
   const lines = String(md || "")
     .replace(/\r\n?/g, "\n")
     .replace(/<!--[\s\S]*?-->/g, "")
     .split("\n");
-  art.innerHTML = renderMdBlocks(lines, baseUrl, linkBaseUrl);
-  // 外链统一新窗口打开（innerHTML 里的 a 已带 target，这里只兜底补齐 rel）。
-  for (const a of art.querySelectorAll("a[href]")) {
-    a.target = "_blank";
-    a.rel = "noopener noreferrer";
-  }
+  // 渲染器只在详情页「自述 / 版本说明」真的出现 Markdown 时才用得上：按需加载，
+  // 不为它拖慢首屏；容器先挂上去，模块到了再填内容（失败时退回纯文本，不留白板）。
+  loadMarkdownModule()
+    .then(({ renderMdBlocks }) => {
+      art.innerHTML = renderMdBlocks(lines, baseUrl, linkBaseUrl);
+      // 外链统一新窗口打开（innerHTML 里的 a 已带 target，这里只兜底补齐 rel）。
+      for (const a of art.querySelectorAll("a[href]")) {
+        a.target = "_blank";
+        a.rel = "noopener noreferrer";
+      }
+    })
+    .catch(() => {
+      art.textContent = lines.join("\n");
+    });
   return art;
+}
+
+let markdownModulePromise = null;
+function loadMarkdownModule() {
+  if (!markdownModulePromise) {
+    markdownModulePromise = import("./markdown.js").catch((err) => {
+      markdownModulePromise = null;
+      throw err;
+    });
+  }
+  return markdownModulePromise;
 }
 
 /** 把仓库地址拆成 owner/repo：只认 normalizeRepoUrl 归一后的 GitHub 地址。 */
@@ -7306,7 +7211,12 @@ function detailFact(key, value) {
 
 function detailExtLink(href, text) {
   const a = node("a", "detail-link", text || href);
-  a.href = href;
+  // 纵深防御：调用方都已清洗过，但这里再统一过一道闸 —— 只放行 http/https 与站内 hash 路由；
+  // 相对路径不合法就退化成纯文本（不写 href），绝不把 javascript: / data: 写进 a.href。
+  const safe = safeUrl(href);
+  if (safe) a.href = safe;
+  else if (typeof href === "string" && /^#\//.test(href.trim())) a.href = href.trim();
+  else a.removeAttribute("href");
   a.target = "_blank";
   a.rel = "noopener noreferrer";
   return a;
@@ -7352,7 +7262,8 @@ function paintReadmeTab(panel, m) {
           const now = parseHash();
           if (now.name === "module" && now.params.get("id") === m.id && now.tab === "readme") {
             const p = $("#detail-panel");
-            if (p) paintDetailTab(m, "readme", p);
+            const mm = indexModuleFor(m.id);
+            if (p && mm) paintDetailTab(mm, "readme", p);
           }
         });
     }
@@ -7398,7 +7309,17 @@ function paintInfoTab(panel, m) {
     const missing = comp.items.filter((it) => !it.ok);
     if (missing.length) {
       const chips = node("span", "detail-miss");
-      for (const it of missing) chips.append(node("span", "detail-miss__chip", `${it.label} 待完善`));
+      // 每枚「xxx 待完善」都能点：跳到本模块的共建 tab，并把对应字段滚到视野里、聚焦出来。
+      for (const it of missing) {
+        const chip = node("button", "detail-miss__chip", `${it.label} 待完善`);
+        chip.type = "button";
+        chip.title = `去「共建」补充${it.label}`;
+        chip.addEventListener("click", () => {
+          editJumpTarget = { id: m.id, field: it.key };
+          location.hash = moduleDetailHash(m.id, "coedit");
+        });
+        chips.append(chip);
+      }
       cv.append(chips);
     } else {
       cv.append(node("span", "detail-ok", "资料完整"));
@@ -7625,14 +7546,17 @@ function paintVersionsTab(panel, m) {
       const relBox = node("div", "ver__rel");
       const bodyText = String(rel.body || "").trim();
       const ghUrl = releaseWebUrl(rel, m);
-      const repoBase = normalizeRepoUrl(m.repoUrl);
-      const mdBase = repoBase ? `${repoBase.replace(/\/$/, "")}/` : "";
+      // 更新日志里的相对图片按 raw.githubusercontent.com/<owner>/<repo>/HEAD/ 解析（以前与链接共用
+      // github.com/<owner>/<repo>/，<img> 指过去拿到的是 HTML 页，图裂）；相对链接仍走仓库网页 blob/HEAD。
+      const ownerRepo = detailRepoOwnerRepo(m);
+      const imgBase = ownerRepo ? `https://raw.githubusercontent.com/${ownerRepo}/HEAD/` : "";
+      const linkBase = ownerRepo ? `https://github.com/${ownerRepo}/blob/HEAD/` : "";
       if (bodyText) {
         const det = node("details", "ver__notes");
         det.open = isLatest;
         det.append(node("summary", "ver__notes-sum", "更新日志"));
         const notesBody = node("div", "ver__notes-body");
-        notesBody.append(renderMarkdown(bodyText, mdBase, mdBase));
+        notesBody.append(renderMarkdown(bodyText, imgBase, linkBase));
         if (ghUrl) {
           const foot = node("div", "ver__notes-foot");
           const a = node("a", "ver__rel-link", "在 GitHub 查看这条 Release →");
@@ -7684,7 +7608,8 @@ function paintVersionsTab(panel, m) {
         const now = parseHash();
         if (now.name === "module" && now.params.get("id") === m.id && now.tab === "versions") {
           const p = $("#detail-panel");
-          if (p) paintDetailTab(m, "versions", p);
+          const mm = indexModuleFor(m.id);
+          if (p && mm) paintDetailTab(mm, "versions", p);
         }
       });
     panel.append(node("p", "ver__rel-state detail-note", "正在读取 GitHub Release 更新日志…"));
@@ -7712,6 +7637,8 @@ function paintCoeditTab(panel, m) {
 }
 
 function paintDetailTab(m, tab, panel) {
+  // 重画前先摘掉上一批酷安配图的懒加载监听（它们监听的图马上要脱离文档）。
+  stopCoolapkFeedWatchers();
   panel.textContent = "";
   if (tab === "readme") paintReadmeTab(panel, m);
   else if (tab === "info") paintInfoTab(panel, m);
@@ -7942,11 +7869,12 @@ const EDIT_FIELDS = [
   { key: "authorCoolapkUrl", label: "作者酷安主页", max: 200, placeholder: "https://www.coolapk.com/u/123456" },
   { key: "authorGithubUrl", label: "作者 GitHub 主页", max: 200, placeholder: "https://github.com/username" },
   { key: "name", label: "模块名称", max: 80, placeholder: "模块在模块商店里的显示名称" },
-  { key: "source", label: "酷安帖子链接", max: 300, placeholder: "https://www.coolapk.com/feed/65432100" },
-  { key: "repoUrl", label: "源码仓库（GitHub）", max: 300, placeholder: "https://github.com/owner/repo" },
+  // URL 四格与 Worker edits.ts 的 200 字上限对齐（以前前端写 300，长 URL 到后端才被拒）。
+  { key: "source", label: "酷安帖子链接", max: 200, placeholder: "https://www.coolapk.com/feed/65432100" },
+  { key: "repoUrl", label: "源码仓库（GitHub）", max: 200, placeholder: "https://github.com/owner/repo" },
 ];
 const EDIT_FIELD_LABELS = Object.fromEntries(EDIT_FIELDS.map((f) => [f.key, f.label]));
-const EDIT_STATUS_LABELS = { applied: "已生效", pending: "待审核", rejected: "已拒绝", reverted: "已撤销" };
+const EDIT_STATUS_LABELS = { applied: "已生效", pending: "待评议", rejected: "已拒绝", reverted: "已撤销" };
 
 /** 身份核实成功后要回到哪里：从「完善资料」页点去验证的，验证完回到那一枚模块的编辑页。 */
 function identityReturnHash() {
@@ -7957,10 +7885,11 @@ function identityReturnHash() {
       const id = String(params.get("id") || "").trim();
       if (id) return `#/edit?id=${encodeURIComponent(id)}`;
     }
-    // 从详情页「共建」tab 点去核实身份的：核实完回到原模块的共建页。
+    // 从详情页点去核实身份的：核实完回到原模块（共建入口回共建 tab；评论 / 点赞入口带 tab 参数）。
     if (params.get("next") === "module") {
       const id = String(params.get("id") || "").trim();
-      if (id) return moduleDetailHash(id, "coedit");
+      const tab = String(params.get("tab") || "").trim();
+      if (id) return moduleDetailHash(id, DETAIL_TABS.includes(tab) ? tab : "coedit");
     }
   } catch {
     /* 地址解析失败就回默认上传页 */
@@ -7970,6 +7899,40 @@ function identityReturnHash() {
 
 const editView = { id: "", data: null, error: "", msg: "", tone: "", busy: false, seq: 0 };
 
+/**
+ * 信息 tab 的「xxx 待完善」胶囊跳过来时要定位的那一格（一次性）：{ id, field }。
+ * 表单要等索引 / 修订记录读完才画出来，所以先记在这里，由 paintEditView 在表单真出现时消费。
+ */
+let editJumpTarget = null;
+
+/** 消费 editJumpTarget：把对应字段行滚到视野中间、聚焦输入框，并短暂描边提示。 */
+function applyEditJumpFocus(root, id) {
+  const target = editJumpTarget;
+  if (!target) return;
+  if (target.id !== id) {
+    editJumpTarget = null;
+    return;
+  }
+  const row = root.querySelector(`.edit-row[data-field="${CSS.escape(target.field)}"]`);
+  if (!row) return; // 表单还没画出来（资料还在读取 / 未核实身份）：留着，下一次绘制再试
+  editJumpTarget = null;
+  const input = row.querySelector("[data-edit-input]");
+  // 等这一帧布局与 renderRoute 末尾的「回到顶部」都落定，再滚过去，免得被它抢走。
+  requestAnimationFrame(() => {
+    if (!row.isConnected) return;
+    row.scrollIntoView({ block: "center", behavior: "smooth" });
+    row.classList.add("is-jump");
+    window.setTimeout(() => row.classList.remove("is-jump"), 2000);
+    if (input) {
+      try {
+        input.focus({ preventScroll: true });
+      } catch {
+        input.focus();
+      }
+    }
+  });
+}
+
 /** 共建表单有两个挂载点：独立的 #/edit 页，以及模块详情页的「共建」tab（#/module?tab=coedit&id=）。 */
 function detailEditActive() {
   const now = parseHash();
@@ -7978,6 +7941,12 @@ function detailEditActive() {
 function editMountRoot() {
   return detailEditActive() ? $("#detail-edit-mount") : $("#edit-body");
 }
+/** 从模块详情（评论 / 点赞）去核实身份时的返回地址：核实完回到原模块的原 tab。 */
+function identityBackHref(id, tab) {
+  const t = tab && DETAIL_TABS.includes(tab) ? `&tab=${encodeURIComponent(tab)}` : "";
+  return `#/identity?next=module&id=${encodeURIComponent(id)}${t}`;
+}
+
 function editIdentityHref(id) {
   const next = detailEditActive() ? "module" : "edit";
   return `#/identity?next=${next}&id=${encodeURIComponent(id)}`;
@@ -7985,6 +7954,102 @@ function editIdentityHref(id) {
 
 function editToken() {
   return state.auth === "in" && state.session && state.session.token ? state.session.token : "";
+}
+
+/**
+ * 本地有令牌、且服务端也认这串会话，才算「真的登录着」。
+ * GET /edits 回 viewer_ok=false 说明这把令牌在服务端已经查不到了：此时页面按未登录渲染授权卡，
+ * 但不擅自清 localStorage（可能只是一次读会话的抖动，下一次请求或评论流程会确认）。
+ */
+function editSessionUsable() {
+  const token = editToken();
+  if (!token) return false;
+  const d = editView.data;
+  if (d && typeof d.viewer_ok === "boolean" && d.viewer_ok === false) return false;
+  return true;
+}
+
+/**
+ * 把共建接口回的「当前生效值」合并进内存里的模块索引：
+ * 静态 index.json 要等 GitHub Actions 同步部署（最长十几分钟），刚生效的修改在这期间
+ * 只存在于 Worker 的叠加层里；不合并的话，共建 tab 显示新值、同页的头部和信息 tab 还是旧值。
+ *
+ * 合并口径与 Worker 的叠加层一致：只盖「相对 base 被社区改过」的字段；如果索引里的基础值
+ * 已经不再是接口回的 base（上游已更新），让新事实胜出，不拿旧叠加压回去。
+ */
+const editEffectiveByModule = new Map();
+
+function applyOneEditOverlay(id) {
+  const rec = editEffectiveByModule.get(id);
+  const m = indexModuleFor(id);
+  if (!rec || !m) return;
+  const { current, base, repo } = rec;
+  // 叠加口径与 Worker 的 applyMetaOverlayToModule 对齐（纯逻辑在 coedit-model.js，Node 单测可覆盖）：
+  // 文本七字段全部参与（含 repoUrl）；若接口另给了更细的 repo 叠加（repoVerified / repoLicense /
+  // 版本 repoTag / repoDigest / repoCoversLatest），repoUrl 交给 planRepoOverlay 一起带上，
+  // 避免「链接换新了但校验标/许可证还是旧值」的半套状态。
+  const keys = EDIT_FIELDS.map((f) => f.key).filter((k) => !(repo && k === "repoUrl"));
+  const plan = planTextOverlay({ current, base, moduleValues: m, keys });
+  let touched = Object.keys(plan).length > 0;
+  for (const [key, val] of Object.entries(plan)) m[key] = val;
+  if (repo) {
+    if (planRepoOverlay({ repo, base, module: m }).length) touched = true;
+  }
+  if (touched) {
+    // 详情页内存里缓存的 README / Releases / 酷安原帖是按旧资料抓的：作废，下次切到对应 tab 重抓。
+    delete detailView.readme[id];
+    delete detailView.releases[id];
+    delete detailView.feed[id];
+    syncDetailSummary(id);
+  }
+}
+
+/** 索引重新拉取后，把各模块最新拿到的生效值再叠一遍（等待静态索引追上来的兜底）。 */
+function reapplyEditOverlays() {
+  for (const id of editEffectiveByModule.keys()) applyOneEditOverlay(id);
+}
+
+function applyEditCurrentToIndex(id, data) {
+  if (!id || !data || !data.current || typeof data.current !== "object") return;
+  const base = data.base && typeof data.base === "object" && !Array.isArray(data.base) ? data.base : null;
+  // repo 叠加由 api.js 的 normalizeEditsView 归一（无 repoUrl 时为 null）。
+  const repo = data.repo && typeof data.repo === "object" && typeof data.repo.repoUrl === "string" ? data.repo : null;
+  editEffectiveByModule.set(id, { current: data.current, base, repo });
+  applyOneEditOverlay(id);
+}
+
+/** 详情页头部摘要（标题 / 描述）跟着合并后的模块值走，不必整页重画。 */
+function syncDetailSummary(id) {
+  const now = parseHash();
+  if (now.name !== "module" || detailView.id !== id) return;
+  const m = indexModuleFor(id);
+  const root = $("#module-detail");
+  if (!m || !root) return;
+  const h1 = root.querySelector("#h-module");
+  if (h1) h1.textContent = m.name || m.id;
+  const head = root.querySelector(".detail-head");
+  if (!head) return;
+  const act = head.querySelector(".detail-head__act");
+  let ds = head.querySelector(".detail-head__ds");
+  const descText = (m.description || "").trim();
+  if (descText) {
+    if (!ds) {
+      ds = node("p", "detail-head__ds", descText);
+      head.insertBefore(ds, act || null);
+    } else {
+      ds.textContent = descText;
+    }
+  } else if (ds) {
+    ds.remove();
+  }
+}
+
+/** 提交 / 投票 / 处理时服务端回 401：清掉本地失效会话，并提示重新核实身份。 */
+function handleEditAuthLost() {
+  editView.msg = "身份凭据已失效，请重新核实酷安身份。";
+  editView.tone = "bad";
+  sessionLost();
+  paintEditView();
 }
 
 function formatEditTime(ms) {
@@ -8048,7 +8113,10 @@ function openEditView(rawId) {
     });
     return;
   }
-  if (idChanged || !editView.data) loadEditRecord(id);
+  // 缓存是按「上次请求带没带令牌」拿的：本地现在有令牌、缓存却写着 viewer_ok=false，
+  // 说明这份缓存比令牌旧（刚核实完回到共建 tab 就是这一格）—— 重拉一次，而不是拿旧结论锁住表单。
+  const staleAuth = Boolean(editToken()) && Boolean(editView.data) && editView.data.viewer_ok === false;
+  if (idChanged || !editView.data || staleAuth) loadEditRecord(id);
   paintEditView();
 }
 
@@ -8056,9 +8124,18 @@ async function loadEditRecord(id) {
   const seq = ++editView.seq;
   const res = await fetchModuleEdits(id, editToken());
   if (seq !== editView.seq || editView.id !== id) return;
+  // 这次请求发出时带没带令牌：没带的话 viewer_ok=false 是正常匿名态，不能提示凭据失效。
+  const sentToken = Boolean(editToken());
   if (res.ok) {
     editView.data = res.data;
     editView.error = "";
+    if (sentToken && res.data && res.data.viewer_ok === false) {
+      // 服务端没认出这串会话：清掉上一次的成功提示，授权卡会直接写明凭据已失效。
+      editView.msg = "";
+      editView.tone = "";
+    }
+    // 把服务端算好的当前生效值合进内存索引（静态索引同步前，同页各 tab 不再新老割裂）。
+    applyEditCurrentToIndex(id, res.data);
   } else {
     editView.error = res.message || "资料记录读取失败，请稍后重试。";
   }
@@ -8089,6 +8166,7 @@ function paintEditView() {
   }
 
   const token = editToken();
+  const authUsable = editSessionUsable();
   const head = node("div", "edit-card");
   const hd = node("div", "edit-card__hd");
   hd.append(node("div", "edit-card__ttl", `为「${m.name || m.id}」完善资料`));
@@ -8104,10 +8182,16 @@ function paintEditView() {
   }
   head.append(rules);
 
-  if (!token) {
-    // 未核实身份时不再单开第二张卡，把入口收进同一张说明卡里，少占一段高度。
+  if (!authUsable) {
+    // 未核实身份（或本地令牌已被服务端判定失效）时不再单开第二张卡，把入口收进同一张说明卡里。
+    if (editView.msg) {
+      head.append(node("div", `edit-msg ${editView.tone === "ok" ? "is-ok" : editView.tone === "bad" ? "is-bad" : ""}`, editView.msg));
+    }
     const auth = node("div", "edit-auth");
-    auth.append(node("span", "edit-auth__txt", "核实酷安身份后，就可以在这里补充和修订资料了。"));
+    const authTxt = token
+      ? "身份凭据已失效，请重新核实酷安身份后再补充和修订资料。"
+      : "核实酷安身份后，就可以在这里补充和修订资料了。";
+    auth.append(node("span", "edit-auth__txt", authTxt));
     const a = node("a", "btn btn--go btn--sm", "核实身份");
     a.href = editIdentityHref(id);
     auth.append(a);
@@ -8129,7 +8213,13 @@ function paintEditView() {
   }
 
   const current = editCurrentValues(m);
-  const canReview = Boolean(editView.data && editView.data.can_review);
+  const canReview = authUsable && Boolean(editView.data && editView.data.can_review);
+  // 「空位 / 索引兜底占位」的判定只住在 Worker（blank_fields），页面不自己猜——否则占位字段
+  // 会被页面说成「进入社区评议」、后端却按补空缺直接放行，两边对不上。
+  const blankFields =
+    editView.data && editView.data.blank_fields && typeof editView.data.blank_fields === "object"
+      ? editView.data.blank_fields
+      : null;
   const form = node("div", "edit-card");
   form.append(node("div", "edit-card__ttl", "修改资料"));
   if (editView.msg) {
@@ -8151,12 +8241,16 @@ function paintEditView() {
     if (canReview) {
       stateText = "你是上传者 · 修改直接生效";
       stateCls = "is-add";
-    } else if (!cur.trim()) {
-      stateText = "补充空缺 · 提交后直接生效";
-      stateCls = "is-add";
     } else {
-      stateText = "修改已有内容 · 进入社区评议（票数达标自动生效）";
-      stateCls = "is-change";
+      const isBlank =
+        blankFields && typeof blankFields[f.key] === "boolean" ? blankFields[f.key] : !cur.trim();
+      if (isBlank) {
+        stateText = "补充空缺 · 提交后直接生效";
+        stateCls = "is-add";
+      } else {
+        stateText = "修改已有内容 · 进入社区评议（票数达标自动生效）";
+        stateCls = "is-change";
+      }
     }
     top.append(node("span", `edit-row__state ${stateCls}`, stateText));
     row.append(top);
@@ -8197,12 +8291,13 @@ function paintEditView() {
   const actions = node("div", "edit-actions");
   const submitBtn = node("button", "btn btn--go", "提交修改");
   submitBtn.type = "button";
-  const back = backPill(
-    parseHash().name === "module" ? moduleDetailHash(id, "info") : "#/index",
-    parseHash().name === "module" ? "返回模块详情" : "返回模块商店"
-  );
-  back.classList.add("edit-actions__back");
-  actions.append(submitBtn, back);
+  actions.append(submitBtn);
+  // 共建 tab 本来就嵌在模块详情页里，不再重复放「返回模块详情」；只有独立的 #/edit 页才需要返回入口。
+  if (parseHash().name !== "module") {
+    const back = backPill("#/index", "返回模块商店");
+    back.classList.add("edit-actions__back");
+    actions.append(back);
+  }
   form.append(actions);
 
   submitBtn.addEventListener("click", async () => {
@@ -8230,7 +8325,7 @@ function paintEditView() {
       return;
     }
     const reason = reasonInput.value.trim();
-    if (reason.length < 2) {
+    if (codePointLength(reason) < 2) {
       editView.msg = "请填写修改理由（2–200 字），方便上传者和其他人理解这次修改。";
       editView.tone = "bad";
       const box = form.querySelector(".edit-msg");
@@ -8256,7 +8351,7 @@ function paintEditView() {
         return;
       }
       if (res.code === "auth") {
-        paintEditView();
+        handleEditAuthLost();
         return;
       }
       submitBtn.disabled = false;
@@ -8278,6 +8373,7 @@ function paintEditView() {
 
   root.append(form);
   root.append(buildEditHistoryCard(m));
+  applyEditJumpFocus(root, id);
 }
 
 /** 修改生效后把模块商店刷新一遍（下一次列表渲染就是最新资料；详情页在场时顺手重画当前内容）。 */
@@ -8297,17 +8393,30 @@ function refreshIndexAfterEdit() {
 function buildEditHistoryCard(m) {
   const card = node("div", "edit-card");
   const edits = (editView.data && Array.isArray(editView.data.edits) && editView.data.edits) || [];
-  const canReview = Boolean(editView.data && editView.data.can_review);
   const token = editToken();
-  const rule = (editView.data && editView.data.vote_rule) || { min: 3, margin: 3, deadline_days: 7 };
+  const authUsable = editSessionUsable();
+  const canReview = authUsable && Boolean(editView.data && editView.data.can_review);
+  const canVoteBase =
+    editView.data && typeof editView.data.can_vote_base === "boolean" ? editView.data.can_vote_base : authUsable;
+  const rule = normalizeVoteRule(editView.data && editView.data.vote_rule);
+  const totalRaw = Number(editView.data && editView.data.total);
+  const total = Number.isFinite(totalRaw) && totalRaw > edits.length ? totalRaw : edits.length;
   const hd = node("div", "edit-card__hd");
-  hd.append(node("div", "edit-card__ttl", `修订记录（${edits.length}）`));
+  const title =
+    total > edits.length
+      ? `修订记录（共 ${total} 条，仅显示最近 ${edits.length} 条）`
+      : `修订记录（${edits.length}）`;
+  hd.append(node("div", "edit-card__ttl", title));
   if (canReview) {
     hd.append(node("span", "edit-row__state is-add", "你是上传者：可直接采纳 / 拒绝 / 撤销"));
-  } else if (token) {
-    hd.append(node("span", "edit-row__state", "社区共建：可对「待审核」的修改投认可 / 反对"));
+  } else if (authUsable && canVoteBase) {
+    hd.append(node("span", "edit-row__state", "社区共建：可对「待评议」的修改投认可 / 反对"));
+  } else if (authUsable) {
+    hd.append(node("span", "edit-row__state", "社区共建：酷安等级 Lv2 及以上可参与评议"));
   } else {
-    hd.append(node("span", "edit-row__state", "核实酷安身份后可参与评议"));
+    hd.append(
+      node("span", "edit-row__state", token ? "身份凭据已失效，请重新核实后参与评议" : "核实酷安身份后可参与评议")
+    );
   }
   card.append(hd);
   if (!edits.length) {
@@ -8316,7 +8425,8 @@ function buildEditHistoryCard(m) {
   }
   const list = node("div", "edit-history");
   for (const e of edits) {
-    const item = node("div", "edit-hist");
+    // 卡片按状态上色（底色 + 左沿色条），状态胶囊也按状态着色：待审 / 已生效 / 已拒绝 / 已撤销一眼可辨。
+    const item = node("div", `edit-hist${EDIT_STATUS_LABELS[e.status] ? ` is-${e.status}` : ""}`);
     const top = node("div", "edit-hist__hd");
     const who = node("span", "edit-hist__who", `${e.editor_nickname || "社区用户"}（UID ${e.editor_uid}）`);
     const when = node("span", "edit-hist__when", formatEditTime(e.created_at));
@@ -8329,14 +8439,9 @@ function buildEditHistoryCard(m) {
     else diff.append(node("del", null, "（未填写）"));
     diff.append(" → ");
     diff.append(node("ins", null, e.new_value || "（空）"));
-    // 社区自动裁决的结果（decided_by=community / community:stale）也让人一眼看明白。
-    const decidedNote =
-      e.decided_by === "community"
-        ? e.status === "applied" ? " · 社区投票通过" : e.status === "rejected" ? " · 社区投票否决" : ""
-        : e.decided_by === "community:stale"
-          ? " · 过期提案（资料已被更新）"
-          : "";
-    const status = node("span", `edit-hist__status is-${e.status}`, `${EDIT_STATUS_LABELS[e.status] || e.status}${decidedNote}`);
+    // 社区自动裁决的结果（decided_by=community / community:expired / community:stale）也让人一眼看明白。
+    const note = decidedNote(e);
+    const status = node("span", `edit-hist__status is-${e.status}`, `${editStatusLabel(e.status)}${note}`);
     diff.append(status);
     item.append(diff);
     item.append(node("div", "edit-hist__reason", `理由：${e.reason || "（未填写）"}`));
@@ -8349,49 +8454,67 @@ function buildEditHistoryCard(m) {
       const mine = e.my_vote === "yes" ? " · 你已认可" : e.my_vote === "no" ? " · 你已反对" : "";
       let tail = "";
       if (e.status === "pending") {
-        tail = ` · 认可/反对领先达到 ${rule.margin} 票差额（至少 ${rule.min} 票）自动生效或拒绝，满 ${rule.deadline_days} 天按多数票结算`;
+        tail = ` · ${voteRuleSentence(rule)}`;
       }
       voteLine.append(`社区评议：认可 ${yes} · 反对 ${no}${mine}${tail}`);
       item.append(voteLine);
     }
 
     const btns = node("div", "edit-hist__btns");
-    // 社区投票：自己的提案不能投；pending 才可投；可改票（再点另一项即改票）。
-    if (token && e.can_vote && !canReview) {
+    // 社区投票：自己的提案不能投；pending 才可投；可改票（再点另一项即改票），
+    // 已选中的那一项再点一次 = 撤回投票（vote=clear）。
+    // 分流判据与文案全部走 coedit-model（与 Worker 的 can_vote / vote_block 同一份口径，有 Node 单测）。
+    const voteBlock = voteBlockReason({ authUsable, canReview, edit: e });
+    if (voteBlock === "") {
       const addVoteBtn = (text, vote) => {
-        const b = node("button", `edit-hist__btn${e.my_vote === vote ? " is-on" : ""}`, text);
+        const on = e.my_vote === vote;
+        const b = node("button", `edit-hist__btn edit-hist__btn--${vote}${on ? " is-on" : ""}`, text);
         b.type = "button";
-        b.setAttribute("aria-pressed", e.my_vote === vote ? "true" : "false");
+        b.setAttribute("aria-pressed", on ? "true" : "false");
         b.addEventListener("click", async () => {
           if (editView.busy) return;
           editView.busy = true;
+          const canceling = e.my_vote === vote;
+          if (canceling) vote = "clear";
           const res = await voteModuleEdit({ token: editToken(), id: e.id, vote });
           editView.busy = false;
           if (!res.ok) {
+            if (res.code === "auth") {
+              handleEditAuthLost();
+              return;
+            }
             editView.msg = res.message || "投票失败";
             editView.tone = "bad";
             await loadEditRecord(editView.id);
             return;
           }
           editView.msg = res.data.message || "投票已记录";
-          editView.tone = res.data.status === "rejected" ? "" : "ok";
+          editView.tone =
+            res.data.status === "rejected" || (canceling && res.data.status === "pending") ? "" : "ok";
           await loadEditRecord(editView.id);
           if (res.data.status === "applied") refreshIndexAfterEdit();
         });
         btns.append(b);
       };
-      addVoteBtn(e.my_vote === "yes" ? "已认可（点此重申）" : "认可", "yes");
-      addVoteBtn(e.my_vote === "no" ? "已反对（点此重申）" : "反对", "no");
-    } else if (!token && e.status === "pending") {
-      const loginHint = node("a", "edit-hist__btn", "核实身份后参与评议");
+      addVoteBtn(e.my_vote === "yes" ? "已认可（再点取消）" : "认可", "yes");
+      addVoteBtn(e.my_vote === "no" ? "已反对（再点取消）" : "反对", "no");
+    } else if (voteBlock === "auth") {
+      const loginHint = node("a", "edit-hist__btn", token ? "重新核实身份后参与评议" : "核实身份后参与评议");
       loginHint.href = editIdentityHref(editView.id);
       btns.append(loginHint);
+    } else {
+      const hint = voteBlockText(voteBlock);
+      if (hint) btns.append(node("span", "edit-hist__voteblock", hint));
     }
 
     // 上传者直通：采纳 / 拒绝 / 撤销，不必等社区票数。
     if (canReview) {
       const addDecideBtn = (text, action, danger) => {
-        const b = node("button", `edit-hist__btn${danger ? " is-danger" : ""}`, text);
+        const b = node(
+          "button",
+          `edit-hist__btn${action === "approve" ? " edit-hist__btn--approve" : ""}${danger ? " is-danger" : ""}`,
+          text
+        );
         b.type = "button";
         b.addEventListener("click", async () => {
           if (editView.busy) return;
@@ -8399,13 +8522,21 @@ function buildEditHistoryCard(m) {
           const res = await decideModuleEdit({ token: editToken(), id: e.id, action });
           editView.busy = false;
           if (!res.ok) {
+            if (res.code === "auth") {
+              handleEditAuthLost();
+              return;
+            }
             editView.msg = res.message || "处理失败";
             editView.tone = "bad";
             paintEditView();
             return;
           }
           editView.msg =
-            action === "approve" ? "已采纳，修改已生效。" : action === "reject" ? "已拒绝这条修改。" : "已撤销，资料已恢复。";
+            action === "approve"
+              ? "已采纳，修改已生效。"
+              : action === "reject"
+                ? "已拒绝这条修改。"
+                : "已撤销，资料已回退到上一条生效值。";
           editView.tone = "ok";
           await loadEditRecord(editView.id);
           refreshIndexAfterEdit();
@@ -8768,7 +8899,7 @@ async function toggleLike(m, repaint) {
   const token = state.session && state.auth === "in" ? state.session.token : "";
   if (!token) {
     flash("验证酷安身份后可点赞");
-    location.hash = "#/identity";
+    location.hash = identityBackHref(m.id, "readme");
     return;
   }
   const before = { liked: e.liked, count: e.likeCount };
@@ -9002,8 +9133,9 @@ function commentPanel(m) {
   const composer = node("div", "cmt__composer");
   const box = node("div", "cmt__box");
   const ta = node("textarea", "cmt__ta");
-  ta.placeholder = `说点什么…（${COMMENT_MAX} 字以内）`;
-  ta.maxLength = COMMENT_MAX;
+  ta.placeholder = `说点什么…（${COMMENT_LIMITS.maxChars} 字以内）`;
+  // 不设 maxLength：浏览器按 UTF-16 码元截断，含 emoji 时比后端（按码点）少算一半；
+  // 上限统一由 syncComposer / submit 用 codePointLength 校验（与后端 [...str].length 同口径）。
   ta.rows = 3;
   ta.setAttribute("aria-label", "评论内容");
   const bar = node("div", "cmt__bar");
@@ -9016,7 +9148,11 @@ function commentPanel(m) {
   const guest = node("div", "cmt__guest");
   guest.append(node("span", "cmt__guest-txt", "核实酷安身份后，就可以在这里参与评论了。"));
   const guestGo = node("a", "btn btn--go btn--sm cmt__guest-go", "核实身份");
-  guestGo.href = "#/identity";
+  // 核实完回到这一枚模块（详情页点开评论的回到评论 tab，列表里点开的回到自述 tab），不落回上传页。
+  guestGo.href = identityBackHref(
+    m.id,
+    parseHash().name === "module" && detailView.id === m.id ? "comments" : "readme"
+  );
   guest.append(guestGo);
   composer.append(box, guest);
   panel.append(composer);
@@ -9050,11 +9186,12 @@ function commentPanel(m) {
     const on = hasSession();
     box.hidden = !on;
     guest.hidden = on;
-    const n = ta.value.length;
-    cnt.textContent = `${n} / ${COMMENT_MAX}`;
-    cnt.classList.toggle("is-near", n >= COMMENT_MAX * 0.9 && n < COMMENT_MAX);
-    cnt.classList.toggle("is-full", n >= COMMENT_MAX);
-    send.disabled = c.busy || !ta.value.trim() || n > COMMENT_MAX;
+    const max = COMMENT_LIMITS.maxChars;
+    const n = codePointLength(ta.value);
+    cnt.textContent = `${n} / ${max}`;
+    cnt.classList.toggle("is-near", n >= max * 0.9 && n < max);
+    cnt.classList.toggle("is-full", n >= max);
+    send.disabled = c.busy || !ta.value.trim() || n > max;
     send.textContent = c.busy ? "发布中…" : "发布";
   };
 
@@ -9113,8 +9250,8 @@ function commentPanel(m) {
     if (c.busy) return;
     const text = ta.value.trim();
     if (!text) return;
-    if (text.length > COMMENT_MAX) {
-      flash(`评论最多 ${COMMENT_MAX} 字`);
+    if (codePointLength(text) > COMMENT_LIMITS.maxChars) {
+      flash(`评论最多 ${COMMENT_LIMITS.maxChars} 字`);
       return;
     }
     const token = state.session && state.auth === "in" ? state.session.token : "";
@@ -9139,13 +9276,18 @@ function commentPanel(m) {
     }
     // 成功：插到顶上，并把这一枚的评论数 +1。面板里多了一条而卡片上还是旧数，
     // 下一次有人看见的就是同一个谎。
-    c.items.unshift(res.comment);
+    // 带去重：请求超时但服务端其实已落库时，重试成功回来的可能是同一条（按 id 判），
+    // 已经在了就不再插一遍、也不再多加一次总数。
+    const existed = c.items.some((it) => it.id === res.comment.id);
+    if (!existed) {
+      c.items.unshift(res.comment);
+      // 头部那个总数是服务端给的：这里多了一条，本地跟着 +1（缺失时保持 null，头部回落本页条数）。
+      if (c.total !== null) c.total += 1;
+      e.commentCount += 1;
+    }
     c.loaded = true;
     c.error = "";
     c.moreError = "";
-    // 头部那个总数是服务端给的：这里多了一条，本地跟着 +1（缺失时保持 null，头部回落本页条数）。
-    if (c.total !== null) c.total += 1;
-    e.commentCount += 1;
     ta.value = "";
     syncComposer();
     paintHead();
@@ -9240,6 +9382,9 @@ function commentItem(c, reply) {
   const body = node("div", "cmt__body");
   const meta = node("div", "cmt__meta");
   meta.append(node("span", "cmt__nick", (c.nickname || "").trim() || "酷安用户"));
+  // 楼中楼：后端给了回复对象就标出来（网页端只读展示；发回复仍在 App 内进行）。
+  const replyTo = c.replyToNickname || c.replyToUid;
+  if (replyTo) meta.append(node("span", "cmt__reply-to", `回复 @${replyTo}`));
   if (c.createdAt > 0) {
     const t = node("time", "cmt__time", fmtDate(c.createdAt));
     const iso = new Date(c.createdAt);
@@ -9249,7 +9394,9 @@ function commentItem(c, reply) {
   body.append(meta);
 
   const p = node("p", "cmt__text");
-  p.textContent = c.content;
+  // 酷安表情短码（[xxx]）渲染成内置表情图：仍走节点拼装（appendEmojiText 只追加文本节点与 <img>），
+  // 不解析任何 HTML 字符串，保持「不可信文本一律不进标记」这条底线。
+  appendEmojiText(p, c.content);
   body.append(p);
 
   if (Array.isArray(c.replies) && c.replies.length) {
@@ -9357,6 +9504,7 @@ async function loadIndex() {
   const cached = state.index ? null : readIndexCache();
   if (cached) {
     state.index = cached.data;
+    reapplyEditOverlays();
     renderIndex();
     if (Date.now() - cached.at < INDEX_CACHE_TTL) return;
   }
@@ -9369,6 +9517,7 @@ async function loadIndex() {
   try {
     state.index = await fetchIndex();
     writeIndexCache(state.index);
+    reapplyEditOverlays();
   } catch (err) {
     state.indexError =
       err instanceof BackendError ? err.message : "无法读取模块商店，可能是网络问题。";
@@ -9489,6 +9638,9 @@ function refreshReportForm() {
   const quotes = report.evidence.map((q) => q.replace(/\r/g, "")).filter((q) => q.trim());
   const lim = reportEvidenceLimits();
   const shortQuote = lim ? quotes.some((q) => new TextEncoder().encode(q).length < lim.minQuoteBytes) : false;
+  // 单条引用字数上限（后端按码点 [...quote].length 判）：超了同样在本地标出来并禁用提交，
+  // 不让用户写完一整段才在提交那一秒被后端打回。
+  const longQuote = lim && lim.maxQuoteChars ? quotes.some((q) => codePointLength(q) > lim.maxQuoteChars) : false;
   const longReason = lim && lim.maxReasonChars ? [...reason].length > lim.maxReasonChars : false;
   const ok =
     target.ok &&
@@ -9497,6 +9649,7 @@ function refreshReportForm() {
     Boolean(reason) &&
     quotes.length > 0 &&
     !shortQuote &&
+    !longQuote &&
     !longReason &&
     !report.busy;
   $("#rp-submit").disabled = !ok;
@@ -9510,9 +9663,11 @@ function refreshReportForm() {
   // ②只在用户已经打了 id 之后才说 —— 空表单上追着人喊「索引里没有 id=」是噪音，不是提示。
   const local = shortQuote
     ? `有一条引用短于 ${lim.minQuoteBytes} 字节：过短的字符串在任何安装包中都能匹配，该限制将失去意义。请复制完整的一行。`
-    : !target.ok && $("#rp-id").value.trim()
-      ? target.why
-      : "";
+    : longQuote
+      ? `有一条引用超过单条上限（${lim.maxQuoteChars} 字）：请只复制最关键的完整一行，或把它拆成两条引用。`
+      : !target.ok && $("#rp-id").value.trim()
+        ? target.why
+        : "";
   const shown = local || report.error;
   err.hidden = !shown;
   err.textContent = shown;
@@ -9564,6 +9719,8 @@ function paintReportResult() {
   const r = report.result;
   box.hidden = !r;
   box.textContent = "";
+  // 结果区是动态插出来的：挂上 status 让读屏在结果出现时当场播报（无需用户四处找）。
+  box.setAttribute("role", "status");
   if (!r) return;
   const hd = node("h3", null, r.established ? "举报成立，已记录待处理" : "举报不成立");
   box.append(hd);
@@ -9585,7 +9742,9 @@ function paintReportResult() {
     const jump = node("button", "btn btn--ghost btn--sm", "查看处置公示");
     jump.type = "button";
     jump.addEventListener("click", () => switchModerationTab("ledger"));
-    box.append(jump);
+    const row = node("div", "act-row");
+    row.append(jump);
+    box.append(row);
   }
 }
 
@@ -9594,6 +9753,15 @@ async function submitReport() {
   const target = reportTarget();
   if (!target.ok) return;
   const quotes = report.evidence.map((q) => q.replace(/\r/g, "")).filter((q) => q.trim());
+  // 预校验单条引用字数上限（后端 reportLimits.maxQuoteChars）：超了就在本地拦下并说明，
+  // 别等请求绕一圈回来才退。说明写进 report.error，由 refreshReportForm 统一显示
+  // （不直接改 #rp-error 节点：那会绕过重画路径，下一条提示会被提前擦掉）。
+  const lim = reportEvidenceLimits();
+  if (lim && lim.maxQuoteChars && quotes.some((q) => codePointLength(q) > lim.maxQuoteChars)) {
+    report.error = `有一条引用超过单条上限（${lim.maxQuoteChars} 字），请只复制最关键的完整一行。`;
+    refreshReportForm();
+    return;
+  }
   report.busy = true;
   report.error = "";
   $("#rp-submit").disabled = true;
@@ -10016,6 +10184,13 @@ function personCard(person, q) {
 function togglePerson(person, q) {
   state.incOpenUid = state.incOpenUid === person.uid ? "" : person.uid;
   renderIncidents();
+  // 动态插入的详情区不会自己获得焦点：展开时把焦点送进详情块（tabindex=-1），
+  // 读屏才会当场读出「已展开某人的处置」，键盘用户也能顺着往下看。
+  const detail = $("#inc-detail");
+  if (state.incOpenUid && detail && !detail.hidden) {
+    if (!detail.hasAttribute("tabindex")) detail.setAttribute("tabindex", "-1");
+    detail.focus({ preventScroll: false });
+  }
 }
 
 /** 高仿主页头卡：字段全列，缺的**明说没有**，不填 0、不填「—」冒充采到过（§10）。 */
@@ -10388,8 +10563,13 @@ function renderPeopleWall(items, q) {
     }
   }
   // 快照拉回来后重画一次人墙，让头像、等级、数据、封面都落到卡上；缓存命中后不会再重画。
+  // 用渲染代际守卫：慢网下旧回调回来时，用户可能早改了搜索词 / 重画过墙 —— 那份旧 items/q
+  // 已经不代表屏幕，不能拿它把新结果盖回去；重画走整页 renderIncidents（按当前输入重新取数）。
+  const gen = ++state.incWallGen;
   hydrateAvatars(people).then((changed) => {
-    if (changed) renderPeopleWall(items, q);
+    if (!changed || gen !== state.incWallGen) return;
+    if (parseHash().name !== "moderation") return;
+    renderIncidents();
   });
   return { people: people.length, unkeyed };
 }
@@ -10464,11 +10644,24 @@ async function loadReportQueue(force = false) {
     }
   }
   reportQueue.loading = true;
-  const q = await fetchReportQueue();
+  let q = null;
+  try {
+    q = await fetchReportQueue();
+  } catch {
+    q = null;
+  } finally {
+    reportQueue.loading = false;
+  }
+  if (!q) {
+    // 读数失败：不置 loaded —— 下次进入公示页 / 重画还会再问一次。
+    // 以前失败也置 loaded=true，一次抖动就让这一格本次会话再也不重试。
+    reportQueue.data = null;
+    paintReportQueue();
+    return;
+  }
   reportQueue.data = q;
   reportQueue.loaded = true;
-  reportQueue.loading = false;
-  if (q) writeReportQueueCache(q);
+  writeReportQueueCache(q);
   paintReportQueue();
 }
 
@@ -10726,62 +10919,6 @@ const ICON_CHECK =
   '<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 6 9 17l-5-5"></path></svg>';
 
 function renderAbout() {
-  const checks = [
-    { k: "API_BASE", v: CONFIG.API_BASE || "未配置", ok: IS_API_CONFIGURED },
-    { k: "INDEX_URL", v: CONFIG.INDEX_URL || "未配置", ok: IS_INDEX_CONFIGURED },
-    {
-      k: "处置公示（公示页数据源）",
-      v: dispositionsUrl()
-        ? `${dispositionsUrl()}${CONFIG.DISPOSITIONS_URL.trim() ? "" : "（由 INDEX_URL 同目录推导）"}`
-        : "INDEX_URL 与 DISPOSITIONS_URL 均未配置，公示页没有数据来源",
-      ok: Boolean(dispositionsUrl()),
-    },
-    {
-      k: "TURNSTILE_SITEKEY",
-      v: IS_TURNSTILE_CONFIGURED ? "已配置" : "未接入（提交时仅发送空 token 字段）",
-      ok: IS_TURNSTILE_CONFIGURED,
-    },
-    {
-      k: "上传上限",
-      v: limitsReadout(),
-      ok: state.limits.from === "backend",
-    },
-    {
-      k: "整次上传的支持情况",
-      v:
-        "一次上传会提交全部模块的信息与安装包，签名按整次上传计算。" +
-        "该流程要求服务端支持整批上传；旧版服务端会按字段缺失处理并直接报错，不会静默通过。",
-      ok: true,
-    },
-    {
-      k: CONFIG.COOLAPK_UID_FIELD,
-      v: IS_UID_VERIFY_ON
-        ? state.uidStatus === "idle"
-          ? `${CONFIG.COOLAPK_USER_PATH}?uid= 已接入，填入 UID 后显示实测结果`
-          : `${CONFIG.COOLAPK_USER_PATH}?uid= 已接入，实测：${USER_STATUS[state.uidStatus]?.title || state.uidStatus}`
-        : "仅校验格式，不核实账号是否存在",
-      // 这一行问的是「接线了没有」，所以端点在就算 OK；能不能真的核实由上面的实测文案说话
-      ok: IS_UID_VERIFY_ON,
-    },
-    {
-      k: "这个页面能解开的包",
-      v: canInflateRaw() ? "可在浏览器内解压" : "不支持，需手动填写",
-      ok: canInflateRaw(),
-    },
-  ];
-  // 说明页已不再提供这一节，容器可能不在：在就照常填，不在就跳过，不让整页崩在这里。
-  const list = $("#selfcheck");
-  if (list) {
-    list.textContent = "";
-    for (const { k, v, ok } of checks) {
-      const li = node("li");
-      li.append(node("span", "nm", k));
-      li.append(node("span", "val", v));
-      li.append(node("span", ok ? "chip chip--ok" : "chip chip--warn", ok ? "已就绪" : "未配置"));
-      list.append(li);
-    }
-  }
-
   const add = $("#addsrc");
   if (!add) return;
   add.textContent = "";
@@ -10789,7 +10926,8 @@ function renderAbout() {
     const intro = node("p");
     intro.append("本管理器（");
     const brand = node("a", null, "TsukiSU");
-    brand.href = "https://github.com/yufeng-liang/TsukiSU";
+    // 与顶栏「管理器下载」读同一份配置（CONFIG.MANAGER_REPO 是 owner/repo），不再写死两本账。
+    brand.href = `https://github.com/${String(CONFIG.MANAGER_REPO || "yufeng-liang/TsukiSU").trim()}`;
     brand.target = "_blank";
     brand.rel = "noopener noreferrer";
     intro.append(brand, "）已预置这条订阅地址，无需手动添加；其他支持自定义模块仓库地址的 App，可在其「模块仓库 -自定义地址」中手动添加：");
@@ -10867,7 +11005,9 @@ function renderAbout() {
       const schemeLink = node("a", "btn btn--ghost btn--sm", "在管理器中一键添加（实验功能）");
       schemeLink.href = schemeHref;
       schemeLink.title = "未在真机管理器上验证，点击后请确认加源对话框拿到的地址正确";
-      add.append(schemeLink);
+      const row = node("div", "act-row");
+      row.append(schemeLink);
+      add.append(row);
     }
   } else {
     add.append(
@@ -10987,7 +11127,7 @@ async function syncLimits() {
     paintLimit();
     refreshGate(); // 枚数与整套字节这两格依赖它，到货之后清单要说真话
     if (currentModTab() === "report") renderReport();
-    renderAbout();
+    if (parseHash().name === "about") renderAbout();
   })();
   try {
     await limitsLoad;
@@ -11049,35 +11189,42 @@ function init() {
       "人机校验尚未接入：接入后这里会显示校验部件；当前提交不携带校验结果，也不伪造。";
   }
 
-  bindFile();
-  bindSwap();
-  bindQueueBar();
-  bindCheck();
-  bindConfirm();
-  bindSearch();
-  buildIndexFilterControls();
-  bindMirror();
-  bindIncSearch();
-  bindReport();
-  bindTheme();
-  bindStage();
-  bindSession();
-  bindMine();
-  bindWho();
-  bindManagerDownload(); // 顶栏「管理器下载」：直达最新 Release 的 APK，失败退回 Release 页
-  bindNavOverflow(); // 顶栏导航放不下时收进「⋯」浮层菜单
-  bindIdentity();
-  bindRecords();
-  wireModerationTabs(); // 切换器是静态的两枚，绑一次就够，不随路由重绑
-  renderQueue(); // 一开始是空队列：整条收起，上传页与今天一模一样
+  // 每一步单独 try/catch：某一块绑定时抛错（比如某个容器被改没了）只让那一块缺功能，
+  // 不许中断后面的绑定与首屏路由 —— 以前一个 null 就能把整页停成白板。
+  const runStep = (name, fn) => {
+    try {
+      fn();
+    } catch (err) {
+      console.error(`[init] ${name} 失败：`, err);
+    }
+  };
+  runStep("bindFile", () => bindFile());
+  runStep("bindSwap", () => bindSwap());
+  runStep("bindQueueBar", () => bindQueueBar());
+  runStep("bindCheck", () => bindCheck());
+  runStep("bindConfirm", () => bindConfirm());
+  runStep("bindSearch", () => bindSearch());
+  runStep("bindMirror", () => bindMirror());
+  runStep("bindIncSearch", () => bindIncSearch());
+  runStep("bindReport", () => bindReport());
+  runStep("bindTheme", () => bindTheme());
+  runStep("bindStage", () => bindStage());
+  runStep("bindSession", () => bindSession());
+  runStep("bindMine", () => bindMine());
+  runStep("bindWho", () => bindWho());
+  runStep("bindManagerDownload", () => bindManagerDownload()); // 顶栏「管理器下载」：直达最新 Release 的 APK，失败退回 Release 页
+  runStep("bindNavOverflow", () => bindNavOverflow()); // 顶栏导航放不下时收进「⋯」浮层菜单
+  runStep("bindIdentity", () => bindIdentity());
+  runStep("bindRecords", () => bindRecords());
+  runStep("wireModerationTabs", () => wireModerationTabs()); // 切换器是静态的两枚，绑一次就够，不随路由重绑
+  runStep("renderQueue", () => renderQueue()); // 一开始是空队列：整条收起，上传页与今天一模一样
   // 先把「还不知道」那一档画出来（表单藏起、露出一行字），免得身份区先闪一下再消失。
-  paintAuth();
-  preloadIndex();
+  runStep("paintAuth", () => paintAuth());
+  runStep("preloadIndex", () => preloadIndex());
   // 会话刷新是异步的，不 await：本地那串令牌有没有效，不该拦住首屏。
-  refreshSession();
-  renderAbout();
-  layoutNav(); // 首帧就按当前宽度决定哪些导航项收进「⋯」
-  renderRoute();
+  runStep("refreshSession", () => refreshSession());
+  runStep("layoutNav", () => layoutNav()); // 首帧就按当前宽度决定哪些导航项收进「⋯」
+  runStep("renderRoute", () => renderRoute());
 
   $("#form").addEventListener("submit", (e) => e.preventDefault());
 }

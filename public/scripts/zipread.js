@@ -26,6 +26,14 @@ const MAX_ENTRY_BYTES = 1024 * 1024;
 
 // 通用标志位 bit 11：条目名/注释是 UTF-8（ZIP 规范 4.4.4）。
 const FLAG_UTF8 = 0x0800;
+// 加密标记：bit 0 = 传统 ZipCrypto 加密；bit 6 = 强加密（AES 等）。两者都意味着条目内容读不了。
+const FLAG_ENCRYPTED = 0x0001;
+const FLAG_STRONG_ENCRYPTION = 0x0040;
+
+/** 条目是否带加密标志位。 */
+function isEncrypted(flags) {
+  return Boolean((flags & FLAG_ENCRYPTED) || (flags & FLAG_STRONG_ENCRYPTION));
+}
 
 export function canInflateRaw() {
   return (
@@ -161,6 +169,13 @@ export function listEntries(arrayBuffer) {
     if (z64.localOffset !== undefined) localOffset = z64.localOffset;
 
     const name = decodeName(new Uint8Array(arrayBuffer, p + 46, nameLen), flags);
+    // 加密条目单独报「不支持加密」，不能落到后面按「损坏」处理（用户会以为是坏包）。
+    if (isEncrypted(flags)) {
+      throw new ZipError(
+        "encrypted",
+        `包内条目 ${name} 已加密：本站不支持带密码的 zip，请去掉加密后重新打包上传`
+      );
+    }
     const isDir = name.endsWith("/") || name.endsWith("\\");
 
     // 数据真正的位置由「本地文件头」决定，它的名字/扩展长度可以和中央目录不同。
@@ -212,6 +227,9 @@ export function decodeEntryText(entry, bytes) {
 /** 取出一个条目的字节；method 8 走原生 raw-deflate 解压。 */
 export async function readEntry(arrayBuffer, entry) {
   if (entry.isDir) return new Uint8Array(0);
+  if (isEncrypted(entry.flags || 0)) {
+    throw new ZipError("encrypted", `条目 ${entry.name} 已加密：本站不支持带密码的 zip，请去掉加密后重新打包上传`);
+  }
   if (entry.dataOffset < 0 || entry.dataOffset + entry.compSize > arrayBuffer.byteLength) {
     throw new ZipError("corrupt", `条目 ${entry.name} 的数据区间越界`);
   }

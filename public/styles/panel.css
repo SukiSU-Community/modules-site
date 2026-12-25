@@ -59,7 +59,7 @@
   --dock-bg: rgba(24, 29, 38, 0.94);
   --veil: rgba(6, 8, 12, 0.86);
   --shadow: rgba(0, 0, 0, 0.9);
-  --ring: rgba(255, 176, 32, 0.08);
+  --ring: rgba(255, 176, 32, 0.35);
   --grain-o: 0.04;
   --hazard-b: #141820;
 
@@ -90,7 +90,7 @@
   --line-hover: #b3aa96;
   --well: #fdfcf9;
   --btn-hover: #e7e2d8;
-  --ph: #736d60;
+  --ph: #6b6558;
 
   --ink: #15171b;
   --ink-2: #525a67;
@@ -127,7 +127,7 @@
   --dock-bg: rgba(255, 254, 251, 0.95);
   --veil: rgba(38, 32, 22, 0.44);
   --shadow: rgba(74, 62, 40, 0.3);
-  --ring: rgba(138, 83, 0, 0.1);
+  --ring: rgba(138, 83, 0, 0.38);
   --grain-o: 0.028;
   --hazard-b: #1a1712;
 }
@@ -618,6 +618,19 @@ main {
   display: block;
 }
 
+/* 无 JS 兜底：整页视图靠 app.js 挂 .is-active，脚本被关掉时只剩这一条说明可见。 */
+.noscript-note {
+  max-width: 720px;
+  margin: 40px auto;
+  padding: 16px 18px;
+  border: 1px solid var(--amber-line);
+  border-left: 3px solid var(--amber);
+  border-radius: var(--r);
+  background: var(--panel-2);
+  color: var(--ink);
+  font: 400 14px/1.7 var(--sans);
+}
+
 .hero {
   padding-bottom: 18px;
   margin-bottom: 16px;
@@ -861,6 +874,13 @@ h2 {
 .field__help b {
   color: var(--ink-2);
   font-weight: 600;
+}
+.field__help b.amber,
+.panel__note b.amber {
+  color: var(--amber);
+}
+.field__help--gap {
+  margin-top: 10px;
 }
 
 /* 02 与 01 在宽屏上被网格拉成等高，但它自己只有「一串 + 一句说明」：
@@ -1116,102 +1136,11 @@ textarea:focus {
   font: 600 12px/1.6 var(--mono);
   color: var(--amber);
 }
-.queue__list {
-  margin: 0;
-  padding: 0;
-  list-style: none;
-}
 /* 只有一枚且没被摘出去：这一条退化成一行 —— 标题行与那三句边界话都不出现。
    单枚路径的形状因此和队列之前一样，多枚时才展开成清单。 */
 .queue[data-quiet="1"] .queue__hd,
 .queue[data-quiet="1"] .queue__note {
   display: none;
-}
-.qrow {
-  display: grid;
-  gap: 4px;
-  padding: 2px 0 2px 10px;
-  border-bottom: 1px solid var(--line);
-}
-.qrow:last-child {
-  border-bottom: 0;
-}
-/* 当前那一枚靠左边一条琥珀实线认，不靠底色：底色在日间主题下会糊成一片 */
-.qrow.is-current {
-  border-left: 2px solid var(--amber);
-  background: var(--amber-wash);
-}
-.qrow__pick {
-  display: grid;
-  grid-template-columns: minmax(0, 1.25fr) minmax(0, 1fr) auto auto;
-  gap: 4px 10px;
-  align-items: center;
-  width: 100%;
-  padding: 8px 10px 8px 2px;
-  border: 0;
-  background: none;
-  color: inherit;
-  font: inherit;
-  text-align: left;
-  cursor: pointer;
-}
-.qrow__pick:hover {
-  background: var(--btn-hover);
-}
-.qrow__pick:focus-visible {
-  outline: 2px solid var(--amber);
-  outline-offset: 2px;
-}
-.qrow__id {
-  font: 500 12.5px/1.6 var(--mono);
-  color: var(--ink);
-  overflow-wrap: anywhere;
-}
-.qrow__nm {
-  font: 400 12.5px/1.6 var(--sans);
-  color: var(--ink-2);
-  overflow-wrap: anywhere;
-}
-.qrow__code {
-  font: 500 11.5px/1.6 var(--mono);
-  color: var(--ink-3);
-  white-space: nowrap;
-}
-.qrow .chip {
-  justify-self: end;
-}
-.qrow__res {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 8px;
-  align-items: center;
-  padding: 0 10px 8px 2px;
-  font: 400 12px/1.7 var(--mono);
-  color: var(--ink-2);
-}
-.qrow__pr {
-  color: var(--mint);
-  overflow-wrap: anywhere;
-}
-.qrow__why {
-  color: var(--red);
-  overflow-wrap: anywhere;
-}
-.qrow__rm {
-  justify-self: start;
-  align-self: start;
-  margin: 0 0 8px;
-  padding: 3px 8px;
-  border: 1px solid var(--line-2);
-  border-radius: var(--r);
-  background: none;
-  color: var(--ink-3);
-  font: 500 11px/1.6 var(--mono);
-  cursor: pointer;
-}
-.qrow__rm:hover {
-  color: var(--red);
-  border-color: var(--red-line);
 }
 .queue__note {
   margin: 0;
@@ -1224,6 +1153,11 @@ textarea:focus {
 .queue__dup {
   color: var(--amber);
 }
+.queue__ft {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+}
 
 /* 口令列表：一枚一串。只有一枚时它就是原来那一格，形状不变。 */
 .proofs {
@@ -1235,11 +1169,6 @@ textarea:focus {
   flex-wrap: wrap;
   gap: 8px;
   align-items: center;
-}
-.proof__k {
-  font: 500 11.5px/1.6 var(--mono);
-  color: var(--ink-3);
-  overflow-wrap: anywhere;
 }
 .proof .mono {
   padding: 7px 10px;
@@ -2398,6 +2327,21 @@ textarea:focus {
      窄屏上整页会被顶出横向滚动条（本地 516px 量到 .mod 的 min-content 544）。 */
   overflow-wrap: anywhere;
 }
+/* 列表卡片的简介整行可点进详情页（与标题同一条链接目标）。块级链接让右侧空白也可点，
+   手机上更好按；悬停/聚焦给与标题一致的主动色反馈。 */
+.mod__ds--link {
+  display: block;
+  color: inherit;
+  text-decoration: none;
+  border-radius: 6px;
+  transition: color 0.16s var(--ease);
+}
+.mod__ds--link:hover {
+  color: var(--amber);
+}
+.mod__ds--link:focus-visible {
+  color: var(--amber);
+}
 .mod__ft {
   display: flex;
   gap: 8px 14px;
@@ -2429,6 +2373,8 @@ textarea:focus {
   background: var(--amber-fill);
   border: 1px solid var(--amber-fill);
   border-radius: var(--r);
+  /* 与详情页「下载最新 ZIP」、版本行「下载 ZIP」同高（34px），三处下载按钮保持同一分量。 */
+  min-height: 34px;
   padding: 6px 13px;
   font: 700 12.5px/1.4 var(--sans);
   letter-spacing: 0.01em;
@@ -2458,10 +2404,6 @@ textarea:focus {
 }
 .mod__dl:active {
   transform: translateY(0);
-}
-.mod__dl:focus-visible {
-  outline: none;
-  box-shadow: 0 0 0 2px var(--ring), 0 10px 22px -12px var(--amber-glow);
 }
 /* 举报入口排在那一串读数后面、下载按钮左边：它不该抢下载的视觉权重，所以不套琥珀那套。 */
 .mod__rep {
@@ -2531,11 +2473,6 @@ textarea:focus {
   margin-top: 10px;
   font: 400 11.5px/1.7 var(--mono);
   color: var(--ink-3);
-}
-.mod__repo-sum {
-  cursor: pointer;
-  color: var(--ink-2);
-  width: fit-content;
 }
 .mod__repo-row {
   display: flex;
@@ -2932,7 +2869,9 @@ textarea:focus {
   overflow-wrap: anywhere;
 }
 .cmt__more {
-  margin-top: 10px;
+  /* 单个按钮靠右：块级 + 自动左边距，与卡片里的操作行保持同一套对齐 */
+  display: flex;
+  margin: 10px 0 0 auto;
 }
 /* 已删评论：位置还在、字没了，所以它既不该长得像一条正常评论，也不许留着旧头像。 */
 .cmt__it--del {
@@ -3203,33 +3142,6 @@ mark {
 }
 .callout b {
   color: var(--amber);
-}
-
-.selfcheck {
-  display: grid;
-  gap: 6px;
-  margin: 14px 0 0;
-  padding: 0;
-  list-style: none;
-  font: 500 12px/1.8 var(--mono);
-}
-.selfcheck li {
-  display: flex;
-  gap: 10px;
-  align-items: baseline;
-  flex-wrap: wrap;
-  padding: 8px 12px;
-  border: 1px solid var(--line);
-  border-radius: var(--r);
-  background: var(--void-2);
-}
-.selfcheck .nm {
-  color: var(--ink-2);
-  min-width: 148px;
-}
-.selfcheck .val {
-  color: var(--ink-3);
-  overflow-wrap: anywhere;
 }
 
 /* ==========================================================================
@@ -3519,13 +3431,9 @@ mark {
   padding: 0 0 12px;
   border: 1px solid var(--line);
   border-radius: var(--r);
-  background: var(--panel);
+  /* 兜底底色与主题无关的深色（下方同选择器区块同色覆盖，这里对齐避免浅底回归） */
+  background: #161b23;
   overflow: hidden;
-}
-.pc__cover {
-  padding: 12px;
-  background: linear-gradient(160deg, #1a212c 0%, #242e3c 55%, #181d26 100%);
-  border-bottom: 1px solid var(--line);
 }
 .pc__idrow {
   display: flex;
@@ -4128,13 +4036,15 @@ mark {
     padding: 3px 2px;
     margin: -3px -2px;
   }
-  /* 队列行整行就是「切到这一枚」的按钮，移除那颗只有 22px 高：都补到 44 的下限。 */
-  .qrow__pick {
-    min-height: 44px;
+  /* 舞台箭头 / 卡片「更多」原来只有 30×30：图标尺寸不动，用不可见外扩热区补到约 44。 */
+  .mod__more-sum {
+    position: relative;
   }
-  .qrow__rm {
-    min-height: 44px;
-    padding: 8px 12px;
+  .stage__arrow::after,
+  .mod__more-sum::after {
+    content: "";
+    position: absolute;
+    inset: -7px;
   }
 }
 
@@ -4144,38 +4054,6 @@ mark {
   .search {
     flex: 1 1 100%;
     min-width: 0;
-  }
-  /* 队列行折两行：id 与名称占第一行，versionCode 与状态占第二行。
-     四列在 360px 上会把 id 压到断字断到读不出来，而这一行的用途就是让人一眼认出是哪枚。 */
-  .qrow__pick {
-    grid-template-columns: minmax(0, 1fr) auto;
-    gap: 2px 10px;
-    padding: 9px 8px 9px 2px;
-  }
-  .qrow__id {
-    grid-column: 1;
-    grid-row: 1;
-  }
-  .qrow__nm {
-    grid-column: 1;
-    grid-row: 2;
-  }
-  .qrow__code {
-    grid-column: 2;
-    grid-row: 2;
-    text-align: right;
-  }
-  .qrow .chip {
-    grid-column: 2;
-    grid-row: 1;
-    justify-self: end;
-  }
-}
-
-@media (max-width: 380px) {
-  /* 极窄：口令那一行的模块 ID 让位给串本身（串是要抄进签名的，ID 只是认哪一枚） */
-  .proof__k {
-    flex: 1 1 100%;
   }
 }
 
@@ -4404,7 +4282,8 @@ mark {
   z-index: 0;
 }
 
-/* 左右邻居只露一窄条：看得出「还有别的」，但不抢主卡的注意力 */
+/* 左右邻居只露一窄条：看得出「还有别的」，但不抢主卡的注意力。
+   它是 <button>：复位 UA 按钮默认样式，外观沿用下面这些既有声明。 */
 .stage__peek {
   position: absolute;
   top: 10px;
@@ -4420,6 +4299,10 @@ mark {
   cursor: pointer;
   display: grid;
   gap: 4px;
+  font: inherit;
+  color: inherit;
+  text-align: inherit;
+  appearance: none;
   transition: opacity 0.2s var(--ease), transform 0.2s var(--ease);
 }
 
@@ -4665,23 +4548,6 @@ mark {
   color: var(--ink-3);
 }
 
-.session__btn {
-  margin-left: auto;
-  flex: 0 0 auto;
-  border: 1px solid var(--line-2);
-  border-radius: var(--r);
-  background: var(--panel-3);
-  color: var(--ink-2);
-  font: 600 11.5px/1 var(--mono);
-  padding: 6px 9px;
-  cursor: pointer;
-}
-
-.session__btn:hover {
-  border-color: var(--red-line);
-  color: var(--red);
-}
-
 /* —— 4b. 我的模块：会话成立时列出这个 UID 已收录的模块，每条一个「上传新版本」 ——
    这一格是便利，不是闸：读不到（degraded）就不显示、空清单就不占版面。
    所以它自己不带任何红/黄态 —— 一条提示都不该让「我的模块」看起来像一处报错。 */
@@ -4797,10 +4663,12 @@ mark {
   appearance: none;
   display: inline-flex;
   align-items: center;
-  gap: 8px;
+  gap: 6px;
   min-width: 0;
   max-width: min(15rem, 100%);
-  padding: 5px 10px 5px 6px;
+  /* 与顶栏日/夜切换胶囊同一套外形：1px 边框 + 3px 内边距 + 26px 内部圆，
+     合起来同为 34px 高、999px 全圆角、同一底色。 */
+  padding: 3px 10px 3px 3px;
   border: 1px solid var(--line-2);
   border-radius: 999px;
   background: var(--void-2);
@@ -4821,21 +4689,21 @@ mark {
 }
 .who__avatar {
   flex: none;
-  width: 24px;
-  height: 24px;
+  width: 26px;
+  height: 26px;
   border-radius: 50%;
   object-fit: cover;
   border: 1px solid var(--line-2);
   background: var(--panel-3);
 }
-/* 没有头像、或头像图挂了时顶上来的首字：与头像同尺寸同位置，
+/* 没有头像、或头像图挂了时顶上来的首字：与头像同尺寸同位置（26px，对齐主题胶囊里的太阳圆），
    所以图从无到有、从有到无的那一刻，顶栏宽度不会跳。 */
 .who__mono {
   flex: none;
   display: grid;
   place-items: center;
-  width: 24px;
-  height: 24px;
+  width: 26px;
+  height: 26px;
   border-radius: 50%;
   border: 1px solid var(--amber-line);
   background: var(--amber-wash);
@@ -4917,7 +4785,7 @@ mark {
   outline: 2px solid var(--amber);
   outline-offset: 1px;
 }
-/* 退出走红：与 .session__btn:hover 同一语义 —— 这一格会把本机上的令牌真的抹掉。 */
+/* 退出走红：这一格会把本机上的令牌真的抹掉。 */
 .who__item--out {
   color: var(--red-ink);
 }
@@ -5237,8 +5105,7 @@ mark {
   .doc > p,
   .doc > .pains,
   .doc > .flow,
-  .doc > .callout,
-  .doc > .selfcheck {
+  .doc > .callout {
     max-width: 76ch;
   }
 }
@@ -5507,17 +5374,23 @@ mark {
   }
 }
 
-/* 触控补档：上传人那颗胶囊只有 36 高。.nav a 的宽度取舍见 2791 那条注释
-   （390 顶栏排一行是硬约束），这里不动宽度。 */
+/* 触控补档：身份胶囊与主题开关同为 34 高的视觉尺寸，不靠 min-height 撑高
+   （撑高会破坏两颗胶囊并排时的高度一致），改用外扩 5px 的透明热区补到 44×44；
+   .nav a 的宽度取舍见 2791 那条注释（390 顶栏排一行是硬约束），这里不动宽度。 */
 @media (pointer: coarse), (max-width: 760px) {
   .who__btn {
-    min-height: 44px;
+    position: relative;
   }
-  /* 列表里的「下载 zip」只有 71×28：它是按钮不是行内链接，补到 44 高。 */
+  .who__btn::after {
+    content: "";
+    position: absolute;
+    inset: -5px;
+  }
+  /* 列表里的「下载 zip」高度与详情页同档 34px（不再单独撑到 44 高）。 */
   .mod__dl {
     display: inline-flex;
     align-items: center;
-    min-height: 44px;
+    min-height: 34px;
   }
   /* 输入框在触控档只有 42 高，差 2px 到 2.5.5 的下限。file 那颗是隐形铺层，跳过。 */
   .field input:not([type="file"]),
@@ -5708,9 +5581,6 @@ html.kb-open .dock {
 .pc__wall-grid {
   grid-template-columns: repeat(auto-fill, minmax(300px, 1fr));
 }
-.pc__cover {
-  padding: 11px 12px 12px;
-}
 
 /* —— 3. 处置卡：左边一条处置色，标题两层 —— */
 .ec {
@@ -5860,7 +5730,9 @@ html.kb-open .dock {
   padding: 0;
   border: 1px solid var(--line-2);
   border-radius: var(--r);
-  background: var(--panel);
+  /* 兜底底色与主题无关的深色：无封面快照时，白字不再压在浅色面板上；
+     有封面时被 .pc__bg 铺满盖住，不影响原图观感。 */
+  background: #161b23;
   overflow: hidden;
   isolation: isolate;
 }
@@ -5874,14 +5746,15 @@ html.kb-open .dock {
   opacity: 0.7;
   pointer-events: none;
 }
-/* 暗层：保证任何封面图上白字都读得清；压在最底与图之上、正文之下。 */
+/* 暗层：保证任何封面图上白字都读得清；压在最底与图之上、正文之下。
+   无封面时这层叠在深色兜底底色上，顶部也压到足够深，昵称/UID 对比稳定达标。 */
 .pc::after {
   content: "";
   position: absolute;
   inset: 0;
   z-index: 0;
   pointer-events: none;
-  background: linear-gradient(180deg, rgba(7, 8, 11, 0.26) 0%, rgba(7, 8, 11, 0.14) 38%, rgba(7, 8, 11, 0.62) 76%, rgba(7, 8, 11, 0.9) 100%);
+  background: linear-gradient(180deg, rgba(7, 8, 11, 0.5) 0%, rgba(7, 8, 11, 0.34) 38%, rgba(7, 8, 11, 0.7) 76%, rgba(7, 8, 11, 0.92) 100%);
 }
 .pc__body {
   position: relative;
@@ -6312,13 +6185,13 @@ html.kb-open .dock {
     gap: 3px 10px;
     flex-wrap: wrap;
   }
-  /* 手机上按钮纵高收一档：它只是卡片里的一个动作，不该占掉半行高度。 */
+  /* 手机上按钮纵高与详情页保持一致：min-height 34px，padding 收一档。 */
   .mod__dl {
     margin-left: auto;
     align-self: stretch;
     display: inline-flex;
     align-items: center;
-    min-height: 0;
+    min-height: 34px;
     padding: 2px 13px;
     border-radius: var(--r);
     font-size: 12.5px;
@@ -6565,6 +6438,22 @@ html.kb-open .dock {
 .edit-row:first-of-type {
   border-top: 0;
 }
+/* 从「xxx 待完善」胶囊跳过来时，目标字段短暂描边，提示看的就是这一格。 */
+.edit-row.is-jump {
+  border-radius: 8px;
+  animation: edit-row-jump 2s ease-out 1;
+}
+@keyframes edit-row-jump {
+  0%,
+  45% {
+    background: var(--amber-wash);
+    box-shadow: 0 0 0 2px var(--amber-line);
+  }
+  100% {
+    background: transparent;
+    box-shadow: 0 0 0 2px transparent;
+  }
+}
 .edit-row__top {
   display: flex;
   align-items: center;
@@ -6622,11 +6511,12 @@ html.kb-open .dock {
 .edit-row textarea:focus {
   outline: none;
   border-color: var(--amber);
-  box-shadow: 0 0 0 2px var(--ring);
+  box-shadow: 0 0 0 3px var(--amber-wash);
 }
 .edit-actions {
   display: flex;
   align-items: center;
+  justify-content: flex-end;
   gap: 10px;
   flex-wrap: wrap;
   margin-top: 12px;
@@ -6658,12 +6548,35 @@ html.kb-open .dock {
 }
 .edit-hist {
   border: 1px solid var(--line);
+  border-left: 4px solid var(--line-2);
   border-radius: 8px;
   padding: 9px 12px;
   background: var(--panel-2);
   font-size: 12.5px;
   line-height: 1.65;
   color: var(--ink-2);
+}
+/* 状态一眼可辨：整卡底色 + 左沿色条 + 实心状态胶囊。
+   待审核=琥珀（等你投票）、已生效=薄荷、已拒绝=红、已撤销=灰。 */
+.edit-hist.is-pending {
+  border-color: var(--amber-line);
+  border-left-color: var(--amber);
+  background: color-mix(in srgb, var(--amber) 14%, var(--panel));
+}
+.edit-hist.is-applied {
+  border-color: var(--mint-line);
+  border-left-color: var(--mint);
+  background: color-mix(in srgb, var(--mint) 14%, var(--panel));
+}
+.edit-hist.is-rejected {
+  border-color: var(--red-line);
+  border-left-color: var(--red);
+  background: color-mix(in srgb, var(--red) 12%, var(--panel));
+}
+.edit-hist.is-reverted {
+  border-color: var(--line-2);
+  border-left-color: var(--ink-3);
+  background: color-mix(in srgb, var(--ink-3) 10%, var(--panel));
 }
 .edit-hist__hd {
   display: flex;
@@ -6697,48 +6610,109 @@ html.kb-open .dock {
 .edit-hist__status {
   display: inline-block;
   margin-left: 6px;
-  padding: 0 7px;
+  padding: 0 9px;
   border-radius: 999px;
-  border: 1px solid var(--line);
-  font: 500 11px/1.6 var(--mono);
+  border: 1px solid transparent;
+  font: 700 11px/1.7 var(--mono);
+  letter-spacing: 0.02em;
+  vertical-align: 1px;
 }
 .edit-hist__status.is-applied {
-  color: var(--mint);
-  border-color: var(--mint-line);
+  color: var(--panel);
+  background: var(--mint);
+  border-color: var(--mint);
 }
 .edit-hist__status.is-pending {
-  color: var(--amber);
-  border-color: var(--amber-line);
+  color: var(--panel);
+  background: var(--amber);
+  border-color: var(--amber);
 }
-.edit-hist__status.is-rejected,
+.edit-hist__status.is-rejected {
+  color: var(--panel);
+  background: var(--red);
+  border-color: var(--red);
+}
 .edit-hist__status.is-reverted {
-  color: var(--ink-3);
+  color: var(--ink-2);
+  background: var(--panel-3);
+  border-color: var(--line-2);
 }
 .edit-hist__reason {
   color: var(--ink-2);
 }
 .edit-hist__btns {
   display: flex;
+  justify-content: flex-end;
+  align-items: center;
   gap: 8px;
-  margin-top: 6px;
+  margin-top: 8px;
   flex-wrap: wrap;
 }
 .edit-hist__btn {
-  padding: 3px 10px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 4px 14px;
   border: 1px solid var(--line-2);
-  border-radius: 6px;
+  border-radius: 999px;
   background: var(--panel);
   color: var(--ink);
-  font: 600 11.5px/1.6 var(--mono);
+  font: 600 12px/1.6 var(--sans);
   cursor: pointer;
+  transition: color 0.16s var(--ease), background 0.16s var(--ease),
+    border-color 0.16s var(--ease), box-shadow 0.16s var(--ease);
 }
 .edit-hist__btn:hover {
   border-color: var(--amber);
   color: var(--amber);
+  background: var(--amber-wash);
 }
+.edit-hist__btn:focus-visible {
+  outline: 2px solid var(--amber);
+  outline-offset: 2px;
+}
+/* 认可 / 上传者采纳：薄荷色描边，按下（is-on）为实心。
+   反对 / 拒绝 / 撤销：红色系，hover 才染红。 */
+.edit-hist__btn--yes,
+.edit-hist__btn--approve {
+  border-color: var(--mint-line);
+  color: var(--mint);
+}
+.edit-hist__btn--yes:hover,
+.edit-hist__btn--approve:hover {
+  border-color: var(--mint);
+  color: var(--mint);
+  background: var(--mint-wash);
+}
+.edit-hist__btn--no {
+  border-color: var(--red-line);
+  color: var(--red);
+}
+.edit-hist__btn--no:hover,
 .edit-hist__btn.is-danger:hover {
   border-color: var(--red);
   color: var(--red);
+  background: var(--red-wash);
+}
+.edit-hist__btn--yes.is-on {
+  border-color: var(--mint);
+  background: var(--mint);
+  color: var(--panel);
+}
+.edit-hist__btn--no.is-on {
+  border-color: var(--red);
+  background: var(--red);
+  color: var(--panel);
+}
+.edit-hist__btn--yes.is-on:hover {
+  border-color: var(--mint);
+  background: var(--mint);
+  color: var(--panel);
+}
+.edit-hist__btn--no.is-on:hover {
+  border-color: var(--red);
+  background: var(--red);
+  color: var(--panel);
 }
 .edit-empty {
   color: var(--ink-3);
@@ -6757,14 +6731,23 @@ html.kb-open .dock {
   color: var(--ink-2);
   font: 500 12px/1.6 var(--mono);
 }
-.edit-hist__btn.is-on {
-  border-color: var(--amber);
-  background: var(--amber-wash);
-  color: var(--amber);
-}
 a.edit-hist__btn {
   text-decoration: none;
-  display: inline-block;
+}
+/* 不能投票时的原因说明（自己的提案 / 等级不足）：跟按钮同一行靠右，弱化成一行小字 */
+.edit-hist__voteblock {
+  color: var(--ink-3);
+  font: 500 12px/1.6 var(--sans);
+}
+
+/* 单个操作的收尾行：一律靠右，与详情 / 共建页的按钮行同一套对齐 */
+.act-row {
+  display: flex;
+  justify-content: flex-end;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 8px;
 }
 
 /* ==========================================================================
@@ -6782,8 +6765,8 @@ a.edit-hist__btn {
   border-bottom-color: var(--amber-line);
 }
 .mod__nm--link:focus-visible {
-  outline: none;
-  box-shadow: 0 0 0 2px var(--ring);
+  outline: 2px solid var(--amber);
+  outline-offset: 2px;
   border-radius: 6px;
 }
 
@@ -6833,8 +6816,8 @@ a.edit-hist__btn {
   transform: translateX(-2px);
 }
 .detail__back:focus-visible {
-  outline: none;
-  box-shadow: 0 0 0 2px var(--ring);
+  outline: 2px solid var(--amber);
+  outline-offset: 2px;
 }
 .identity-back {
   display: flex;
@@ -6930,12 +6913,12 @@ a.edit-hist__btn {
   font-size: 13px;
 }
 
-/* 分段切换条：窄屏吸顶，桌面横排；触控目标在手机上补到 44px。 */
+/* 分段切换条：窄屏吸顶，桌面横排；高度做紧凑一些（约 40px，窄屏 44px），不占正文首屏。 */
 .dtabs {
   display: flex;
-  gap: 4px;
+  gap: 2px;
   overflow-x: auto;
-  padding: 4px;
+  padding: 3px;
   border: 1px solid var(--line);
   border-radius: var(--r);
   background: var(--panel);
@@ -6950,8 +6933,8 @@ a.edit-hist__btn {
   align-items: center;
   justify-content: center;
   gap: 6px;
-  min-height: 36px;
-  padding: 6px 12px;
+  min-height: 32px;
+  padding: 4px 10px;
   border: 1px solid transparent;
   border-radius: 8px;
   background: transparent;
@@ -6971,8 +6954,8 @@ a.edit-hist__btn {
   border-color: var(--amber-line);
 }
 .dtabs__btn:focus-visible {
-  outline: none;
-  box-shadow: 0 0 0 2px var(--ring);
+  outline: 2px solid var(--amber);
+  outline-offset: 2px;
 }
 .dtabs__n {
   font: 500 11px/1.4 var(--mono);
@@ -6988,7 +6971,7 @@ a.edit-hist__btn {
     z-index: 30;
   }
   .dtabs__btn {
-    min-height: 44px;
+    min-height: 36px;
     flex: 1 0 auto;
   }
 }
@@ -7127,12 +7110,23 @@ a.edit-hist__btn {
   gap: 4px;
 }
 .detail-miss__chip {
+  appearance: none;
   padding: 1px 7px;
   border: 1px solid var(--amber-line);
   border-radius: 999px;
   background: var(--amber-wash);
   color: var(--amber);
   font: 500 11px/1.6 var(--mono);
+  cursor: pointer;
+  transition: border-color 0.15s, box-shadow 0.15s;
+}
+.detail-miss__chip:hover,
+.detail-miss__chip:focus-visible {
+  border-color: var(--amber);
+}
+.detail-miss__chip:focus-visible {
+  outline: 2px solid var(--amber);
+  outline-offset: 2px;
 }
 .detail-ok {
   color: var(--mint);
@@ -7157,6 +7151,7 @@ a.edit-hist__btn {
 }
 .detail-actions {
   display: flex;
+  justify-content: flex-end;
   flex-wrap: wrap;
   gap: 8px;
   margin-top: 6px;
@@ -7204,6 +7199,8 @@ a.edit-hist__btn {
 .ver__dl {
   flex: none;
   margin-left: auto;
+  /* 与详情页头部「下载最新 ZIP」同高（34px）：版本行里的下载按钮不要比主下载更粗。 */
+  min-height: 34px;
 }
 .ver__meta {
   margin-top: 4px;
@@ -7341,18 +7338,6 @@ a.edit-hist__btn {
   min-width: 0;
   overflow-wrap: anywhere;
   word-break: break-all;
-}
-.ver__act {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  justify-content: flex-end;
-  gap: 10px;
-  margin-top: 10px;
-}
-.ver__mirror {
-  font: 400 11px/1.5 var(--mono);
-  color: var(--ink-3);
 }
 
 /* Markdown 正文（自述 tab） */
@@ -7605,8 +7590,8 @@ a.edit-hist__btn {
   cursor: default;
 }
 .detail-like:focus-visible {
-  outline: none;
-  box-shadow: 0 0 0 2px var(--ring);
+  outline: 2px solid var(--amber);
+  outline-offset: 2px;
 }
 
 /* 自述 tab：酷安原帖内容（对应 APP 端 CoolapkPostContent）
@@ -7627,8 +7612,16 @@ a.edit-hist__btn {
   line-height: 1.78;
   overflow-wrap: anywhere;
 }
-.cp__title {
+.cp__title-row {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
   margin: 0 0 8px;
+}
+.cp__title {
+  flex: 1 1 auto;
+  min-width: 0;
+  margin: 0;
   font: 700 18px/1.45 var(--sans);
   color: var(--ink);
 }
@@ -7639,6 +7632,69 @@ a.edit-hist__btn {
 }
 .cp__title a:hover {
   text-decoration: underline;
+}
+/* 酷安原帖出处：标题右侧的「i」图标，点开是来源浮层，链接保留原帖 ?s= 分享凭证。 */
+.cp__src {
+  position: relative;
+  flex: 0 0 auto;
+  margin-left: auto;
+}
+.cp__src-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 22px;
+  height: 22px;
+  margin-top: 2px;
+  border: 1px solid var(--line);
+  border-radius: 50%;
+  background: var(--well);
+  color: var(--ink-3);
+  cursor: pointer;
+  list-style: none;
+  user-select: none;
+  transition: color 0.16s var(--ease), border-color 0.16s var(--ease), background 0.16s var(--ease);
+}
+.cp__src-btn::-webkit-details-marker {
+  display: none;
+}
+.cp__src-btn:hover,
+.cp__src[open] > .cp__src-btn {
+  color: var(--amber);
+  border-color: var(--amber);
+  background: var(--amber-wash);
+}
+.cp__src-btn:focus-visible {
+  outline: 2px solid var(--amber);
+  outline-offset: 2px;
+}
+.cp__src-i {
+  font: 700 12px/1 Georgia, "Times New Roman", serif;
+  font-style: italic;
+  transform: translateY(-0.5px);
+}
+.cp__src-pop {
+  position: absolute;
+  top: calc(100% + 8px);
+  right: 0;
+  z-index: 40;
+  padding: 8px 12px;
+  border: 1px solid var(--line-2);
+  border-radius: 10px;
+  background: var(--panel);
+  box-shadow: 0 14px 32px rgba(0, 0, 0, 0.28), 0 2px 8px rgba(0, 0, 0, 0.12);
+  white-space: nowrap;
+  font: 600 12.5px/1.6 var(--sans);
+}
+.cp__src-link {
+  color: var(--amber);
+  text-decoration: none;
+}
+.cp__src-link:hover {
+  text-decoration: underline;
+}
+.cp__src:not([open]) > .cp__src-pop {
+  display: none;
 }
 .cp__meta {
   display: flex;

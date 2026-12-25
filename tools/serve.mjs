@@ -1,6 +1,12 @@
 // 本地预览服务器：只监听 127.0.0.1，把 public/ 当静态根目录。
 // 源码可直接静态托管；这个脚本唯一的额外价值是给出正确的 MIME ——
 // .js 必须是 text/javascript，否则浏览器会以 classic script 解析 ES module 而报错。
+//
+// 已知限制（刻意不做）：
+//   - 不模拟 `/api/*` 转发：本脚本不连投稿 Worker，接口请求会 404；
+//   - 不做 hash 路由之外的 SPA fallback：未知路径一律 404，不回落到 index.html。
+// 需要在本机联调后端（投稿 / 评论 / 点赞 / 身份核实等接口）时，请改用
+// `wrangler pages dev`（它会带上 functions/ 转发层与服务绑定），不要拿本脚本测接口。
 import { createServer } from "node:http";
 import { readFile, stat } from "node:fs/promises";
 import { extname, dirname, join, normalize, sep } from "node:path";

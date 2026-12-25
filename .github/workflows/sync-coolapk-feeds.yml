@@ -29,7 +29,7 @@ permissions:
   contents: write
 
 concurrency:
-  group: sync-coolapk-feeds
+  group: pages-sync-deploy
   cancel-in-progress: false
 
 jobs:
@@ -47,6 +47,7 @@ jobs:
         uses: actions/setup-node@v4
         with:
           node-version: "24"
+          cache: npm
 
       - name: 抓取酷安原帖并生成静态 JSON
         id: sync
@@ -71,7 +72,19 @@ jobs:
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git add public/data/coolapk-feeds
           git commit -m "chore: 同步酷安原帖静态数据"
-          git push origin "HEAD:${GITHUB_REF_NAME}"
+          # 索引更新会同时触发 README / 索引等其它同步工作流，push 可能和别人撞车：
+          # 失败就 rebase 到最新 main 再试，确保这次变更不丢；最后还是失败才标红。
+          for i in 1 2 3; do
+            if git push origin "HEAD:${GITHUB_REF_NAME}"; then
+              break
+            fi
+            if [ "$i" = "3" ]; then
+              echo "::error::推送酷安原帖静态数据到 ${GITHUB_REF_NAME} 连续失败"
+              exit 1
+            fi
+            sleep 3
+            git pull --rebase origin "${GITHUB_REF_NAME}"
+          done
 
       - name: 检查 Cloudflare 自动部署凭据
         id: cf
@@ -110,7 +123,21 @@ jobs:
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
         run: |
           set -euo pipefail
-          npx --yes wrangler@4 pages deploy dist \
+          npx --yes wrangler@4.177.0 pages deploy dist \
             --project-name="$PAGES_PROJECT" \
             --branch="$PAGES_BRANCH" \
             --commit-dirty=true
+
+      - name: 记录失败摘要
+        if: failure()
+        shell: bash
+        run: |
+          set -euo pipefail
+          echo "::error::同步工作流有步骤失败，请查看上方日志定位原因"
+          {
+            echo "### 同步失败摘要"
+            echo "- 工作流：${GITHUB_WORKFLOW}"
+            echo "- 触发事件：${GITHUB_EVENT_NAME}"
+            echo "- 分支：${GITHUB_REF_NAME}"
+            echo "- 运行详情：${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}"
+          } >> "$GITHUB_STEP_SUMMARY"

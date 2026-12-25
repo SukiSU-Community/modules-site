@@ -8,46 +8,23 @@
       name="description"
       content="将分散在酷安帖子与网盘中的 KernelSU / Magisk 模块收录到公共索引：上传 ZIP、自动读取信息、查重，通过检查后收录；管理器可直接搜索并一键安装。"
     />
+    <meta property="og:type" content="website" />
+    <meta property="og:title" content="酷模 · 模块商店" />
+    <meta
+      property="og:description"
+      content="将分散在酷安帖子与网盘中的 KernelSU / Magisk 模块收录到公共索引：上传 ZIP、自动读取信息、查重，通过检查后收录；管理器可直接搜索并一键安装。"
+    />
+    <meta property="og:url" content="https://cool-module.pages.dev/" />
+    <meta property="og:site_name" content="酷模 · 模块商店" />
+    <meta name="twitter:card" content="summary" />
+    <meta name="twitter:title" content="酷模 · 模块商店" />
+    <meta
+      name="twitter:description"
+      content="将分散在酷安帖子与网盘中的 KernelSU / Magisk 模块收录到公共索引：上传 ZIP、自动读取信息、查重，通过检查后收录；管理器可直接搜索并一键安装。"
+    />
     <meta name="theme-color" id="theme-color" content="#0F1218" />
-    <script>
-      // 首屏绘制前就把主题定下来：app.js 是 module（defer），等它再设会先闪一帧深色底。
-      // 用户手动选过就一直用他选的；没选过则跟随系统，并跟着系统切换。
-      (function () {
-        var mode;
-        try {
-          var saved = localStorage.getItem("panel-theme");
-          mode =
-            saved === "light" || saved === "dark"
-              ? saved
-              : window.matchMedia("(prefers-color-scheme: light)").matches
-              ? "light"
-              : "dark";
-        } catch (e) {
-          mode = "dark";
-        }
-        document.documentElement.setAttribute("data-theme", mode);
-        document
-          .getElementById("theme-color")
-          .setAttribute("content", mode === "light" ? "#F5F3EE" : "#0F1218");
-      })();
-    </script>
-    <script>
-      // 身份闸的首屏档位：本地有令牌就先按「待确认」（pending）画，没有就按「没有会话」（out）画。
-      // 不这么写的话，带令牌回来的人会先看见上传表单、再被送去身份页 —— 闪一下比等一会儿难受。
-      // 这里只读 localStorage，不判有效性（那要问后端，见 app.js 的 refreshSession）。
-      (function () {
-        var state = "out";
-        try {
-          var obj = JSON.parse(localStorage.getItem("sukisu-session") || "null");
-          var token = obj && typeof obj.token === "string" ? obj.token : "";
-          var expiresAt = obj ? Number(obj.expiresAt) || 0 : 0;
-          if (/^[0-9a-f]{64}$/.test(token) && !(expiresAt && expiresAt <= Date.now())) state = "pending";
-        } catch (e) {
-          state = "out";
-        }
-        document.documentElement.setAttribute("data-auth", state);
-      })();
-    </script>
+    <script src="./scripts/boot-theme.js"></script>
+    <script src="./scripts/boot-auth.js"></script>
     <!-- favicon 与页头同一套形状（圆角方块里刻 M），但 M 直接填实色 --amber-ink：
          图标会被贴到标签栏、书签列表、桌面、分享卡各种底上，刻穿在浅底上会糊掉。
          也不铺底色矩形，圆角外面留透明，免得在浅色标签栏上出现一个深色方块。 -->
@@ -57,58 +34,30 @@
     />
     <!-- 首屏预连由 app.js 按 CONFIG.API_BASE / CONFIG.INDEX_URL 动态注入，避免这里再抄一份写死的域名。
          人机校验那个第三方域**故意不**预连：它按需加载，预连等于又把懒加载省下的时间还回去。 -->
-    <!-- 字体声明直接内联：819 B 的 fonts.css 多一次请求就是多一个 RTT，而这段永远只有 5 条 @font-face。 -->
-    <style>
-      @font-face {
-        font-family: 'Chakra Petch';
-        font-style: normal;
-        font-weight: 600;
-        font-display: swap;
-        src: url('./fonts/chakrapetch-600.woff2') format('woff2');
-      }
-      @font-face {
-        font-family: 'Chakra Petch';
-        font-style: normal;
-        font-weight: 700;
-        font-display: swap;
-        src: url('./fonts/chakrapetch-700.woff2') format('woff2');
-      }
-      @font-face {
-        font-family: 'IBM Plex Mono';
-        font-style: normal;
-        font-weight: 400;
-        font-display: swap;
-        src: url('./fonts/plexmono-400.woff2') format('woff2');
-      }
-      @font-face {
-        font-family: 'IBM Plex Mono';
-        font-style: normal;
-        font-weight: 500;
-        font-display: swap;
-        src: url('./fonts/plexmono-500.woff2') format('woff2');
-      }
-      @font-face {
-        font-family: 'IBM Plex Mono';
-        font-style: normal;
-        font-weight: 600;
-        font-display: swap;
-        src: url('./fonts/plexmono-600.woff2') format('woff2');
-      }
-    </style>
+    <!-- 首屏用到的两枚关键字体：标题用 Chakra Petch 700，读数/标签用 Plex Mono 400，先预载；
+         其余字重由 fonts.css 在需要时再拉。 -->
+    <link rel="preload" href="./fonts/chakrapetch-700.woff2" as="font" type="font/woff2" crossorigin />
+    <link rel="preload" href="./fonts/plexmono-400.woff2" as="font" type="font/woff2" crossorigin />
+    <link rel="stylesheet" href="./fonts/fonts.css" />
     <link rel="stylesheet" href="./styles/panel.css" />
-    <!-- app.js 的五个静态依赖：不预载的话，浏览器要先下完 app.js 才知道它们存在，
-         串成两级瀑布。modulepreload 让六个文件同时开始下载。 -->
+    <!-- app.js 启动时就会用到的静态依赖：不预载的话，浏览器要先下完 app.js 才知道它们存在，
+         串成两级瀑布。modulepreload 让各文件同时开始下载。
+         zipread.js（选包后解析 ZIP）、moduleprop.js（解析 module.prop）、markdown.js（详情页
+         自述/更新日志渲染）改成按需 import，不在这里预载，首屏少下 3 个文件。 -->
     <link rel="modulepreload" href="./scripts/config.js" />
     <link rel="modulepreload" href="./scripts/api.js" />
-    <link rel="modulepreload" href="./scripts/zipread.js" />
-    <link rel="modulepreload" href="./scripts/moduleprop.js" />
+    <link rel="modulepreload" href="./scripts/coedit-model.js" />
     <link rel="modulepreload" href="./scripts/proof.js" />
+    <link rel="modulepreload" href="./scripts/coolapk-emoji.js" />
     <script type="module" src="./scripts/app.js"></script>
     <!-- 模块商店索引的预取由 app.js 在启动时按 CONFIG.INDEX_URL 发出（单一配置来源，避免这里
          再抄一遍地址导致漂移）；本地 10 分钟内有缓存时不预取，判据与 app.js 的
          INDEX_CACHE_KEY / INDEX_CACHE_TTL 保持一致。 -->
   </head>
   <body>
+    <noscript>
+      <div class="noscript-note">本页面需要启用 JavaScript 才能浏览模块商店、上传模块与查看公示记录。请在浏览器设置中打开 JavaScript 后刷新页面。</div>
+    </noscript>
     <div class="grain" aria-hidden="true"></div>
     <a class="skip" href="#main">跳到主内容</a>
 
@@ -145,10 +94,10 @@
           <span class="plate__lat" id="brand-lat"><span data-w>COOL</span><span data-w>MODULE</span></span>
         </div>
         <!-- 顶栏导航：窄屏放不下时，末尾的项由 JS（layoutNav）收进「⋯」浮层菜单。
-             顺序固定为 上传模块 → 模块商店 → 举报与处置 → TsukiSU管理器 → 说明。 -->
+             顺序固定为 上传 → 模块商店 → 举报与处置 → TsukiSU管理器 → 说明。 -->
         <div class="nav-wrap">
           <nav class="nav" id="nav" aria-label="站点导航">
-            <a href="#/submit">上传模块</a>
+            <a href="#/submit">上传</a>
             <a href="#/index">模块商店</a>
             <a href="#/moderation?tab=ledger">举报与处置</a>
             <a href="https://github.com/yufeng-liang/TsukiSU">TsukiSU管理器</a>
@@ -163,13 +112,13 @@
              整颗仍是一个按钮，点哪儿都切；文字只留给读屏（视觉上收在 .theme__txt 里）。 -->
         <button class="theme" id="theme" type="button" title="切换深色 / 浅色">
           <span class="theme__slot theme__slot--sun">
-            <svg class="theme__ico theme__ico--sun" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true">
+            <svg class="theme__ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true">
               <circle cx="12" cy="12" r="4.4" />
               <path d="M12 2.6v2.2M12 19.2v2.2M2.6 12h2.2M19.2 12h2.2M5.4 5.4l1.6 1.6M17 17l1.6 1.6M18.6 5.4 17 7M7 17l-1.6 1.6" stroke-linecap="round" />
             </svg>
           </span>
           <span class="theme__slot theme__slot--moon">
-            <svg class="theme__ico theme__ico--moon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true">
+            <svg class="theme__ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true">
               <path d="M20 14.5A8.5 8.5 0 1 1 9.5 4a7 7 0 0 0 10.5 10.5Z" />
             </svg>
           </span>
@@ -179,14 +128,14 @@
              头像与昵称只认后端 /session/check 回来的那一张，输入框里的字不算数。 -->
         <div class="who" id="who" hidden>
           <button class="who__btn" id="who-btn" type="button" aria-haspopup="menu" aria-expanded="false" aria-controls="who-menu">
-            <img class="who__avatar" id="who-avatar" alt="" width="24" height="24" decoding="async" referrerpolicy="no-referrer" hidden />
+            <img class="who__avatar" id="who-avatar" alt="" width="26" height="26" decoding="async" referrerpolicy="no-referrer" hidden />
             <span class="who__mono" id="who-mono" aria-hidden="true"></span>
             <span class="who__name" id="who-name"></span>
             <svg class="who__caret" viewBox="0 0 10 6" aria-hidden="true"><path d="M1 1.4 5 5 9 1.4" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" /></svg>
           </button>
           <div class="who__menu" id="who-menu" role="menu" aria-labelledby="who-btn" hidden>
             <div class="session" id="session-bar" hidden>
-              <div class="session__txt">
+              <div>
                 <div class="session__t" id="session-t"></div>
                 <div class="session__d" id="session-d"></div>
               </div>
@@ -298,7 +247,7 @@
             </div>
             <!-- 这一屏编的是「当前那一枚」：多枚时先在 01 的队列里点到哪一枚，这里就是哪一枚。
                  读数与队列用的是同一份判据（activeCard），不是第二个状态；只有一枚时这一行不出现。 -->
-            <div class="editing" id="editing" hidden></div>
+            <div id="editing" hidden></div>
             <p class="panel__note" id="meta-note">
               此处为当前编辑的模块，可用左右箭头切换。信息通常从包内的
               <code>module.prop</code> 读取；修改只影响本次提交，不会改动 ZIP 文件。
@@ -309,12 +258,12 @@
                  判据在 app.js 的 completenessOf 一处；暂时不知道的字段可留空，收录后其他人可以补充完善。 -->
             <div class="stage" id="stage">
               <div class="stage__rail" aria-hidden="true">
-                <div class="stage__peek stage__peek--prev" id="stage-peek-prev">
+                <button type="button" class="stage__peek stage__peek--prev" id="stage-peek-prev" aria-label="上一个模块">
                   <span class="stage__peek-id"></span><span class="stage__peek-nm"></span><span class="stage__peek-ver"></span>
-                </div>
-                <div class="stage__peek stage__peek--next" id="stage-peek-next">
+                </button>
+                <button type="button" class="stage__peek stage__peek--next" id="stage-peek-next" aria-label="下一个模块">
                   <span class="stage__peek-id"></span><span class="stage__peek-nm"></span><span class="stage__peek-ver"></span>
-                </div>
+                </button>
               </div>
               <button type="button" class="stage__arrow stage__arrow--prev" id="stage-prev" aria-label="上一个模块">‹</button>
               <button type="button" class="stage__arrow stage__arrow--next" id="stage-next" aria-label="下一个模块">›</button>
@@ -400,7 +349,7 @@
               <span class="panel__tag">来源</span>
             </div>
             <p class="panel__note">
-              来源有两种：<b>酷安帖子链接</b>和<b>GitHub 源码仓库</b>，<b style="color: var(--amber)">至少填写一项，也可以都填</b>。
+              来源有两种：<b>酷安帖子链接</b>和<b>GitHub 源码仓库</b>，<b class="amber">至少填写一项，也可以都填</b>。
               帖子用于说明模块包来源，出问题时能找到发布者；源码仓库用于对照源码核对模块包。
               两项都<b>按模块单独填写</b>，在「模块信息」中跟随当前模块切换。
             </p>
@@ -455,11 +404,11 @@
               <span class="panel__tag">不可撤销</span>
             </div>
             <p class="panel__note">
-              上传内容会<b style="color: var(--amber)">公开并长期保留</b>，因此提交前需要再次确认。
+              上传内容会<b class="amber">公开并长期保留</b>，因此提交前需要再次确认。
             </p>
             <p class="panel__note" id="pack-hint" hidden></p>
 
-            <div class="callout callout--auth" id="authbar" hidden>
+            <div class="callout" id="authbar" hidden>
               <span class="authbar__ico" aria-hidden="true">
                 <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">
                   <circle cx="12" cy="8" r="3.4" />
@@ -529,7 +478,7 @@
               筛选与排序
             </span>
             <div class="filters__acts">
-              <button type="button" class="fchip fchip--repo" id="fi-repo" aria-pressed="false">只看开源</button>
+              <button type="button" class="fchip" id="fi-repo" aria-pressed="false">只看开源</button>
               <button type="button" class="filters__clear" id="fi-clear" hidden>清除筛选</button>
             </div>
           </div>
@@ -746,7 +695,7 @@
               </p>
             </div>
 
-            <div class="panel rise doc inc-how">
+            <div class="panel rise doc">
               <h3><span>图例</span>术语说明</h3>
               <ul class="inc-legend" id="inc-legend"></ul>
             </div>
@@ -762,7 +711,7 @@
           <p class="hero__lede">
             模块由上传者提交，但上传者未必知道全部信息。<b class="hl">知情的人可以在这里补充或纠正</b>：
             补充空缺、且通过格式校验的内容会直接生效；改动已有内容会进入社区评议，由其他已核实酷安身份的用户投票 ——
-            认可票领先达到 3 票自动生效，反对票领先达到 3 票自动拒绝，满 7 天按多数票结算。上传者本人也可直接采纳、拒绝或撤销；
+            认可票至少 3 票且领先 3 票自动生效，反对票至少 3 票且领先 3 票自动拒绝；满 4 天按多数票结算。上传者本人也可直接采纳、拒绝或撤销；
             每次修改都留痕、可查、可撤销。
           </p>
         </div>
@@ -1082,7 +1031,7 @@
               <span class="bar__pct" id="run-pct">0%</span>
             </div>
             <div class="bar"><div class="bar__fill" id="run-fill"></div></div>
-            <p class="field__help" style="margin-top:10px">
+            <p class="field__help field__help--gap">
               请保持页面打开。上传完成后，服务端会解包检查，再提交审核；这两步不受本页控制。
             </p>
           </div>
@@ -1095,10 +1044,5 @@
     <footer class="nameplate">
       <span>COOL MODULE · 公共模块商店</span>
     </footer>
-
-    <script>
-      // 无 JS 时至少说清楚为什么不行，别留一屏空白
-      document.documentElement.classList.add("js");
-    </script>
   </body>
 </html>

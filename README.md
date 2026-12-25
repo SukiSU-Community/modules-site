@@ -22,7 +22,7 @@
 | 处置公示地址 | `config.js` `DISPOSITIONS_URL` | **留空就按 `INDEX_URL` 同目录换文件名推导**（推导出 `/data/dispositions.json`，证据在 `/data/evidence/`，由同一个 Action 一起同步成静态文件）。只有把公示放去了别处才显式填。「举报与处置」页的公示那一半（`#/moderation?tab=ledger`）读它。 |
 | **反机器人校验** | `config.js` `TURNSTILE_SITEKEY` / `TURNSTILE_FIELD` | 留空 = 界面显示「待接入」说明，提交时只随表带一个空的 token 字段。填入 sitekey 后自动加载 Turnstile 脚本并渲染部件，token 用 `TURNSTILE_FIELD` 的字段名发出（后端字段名不同就只改这一行）。 |
 | **酷安 UID 字段名** | `config.js` `COOLAPK_UID_FIELD` | 投稿人身份发两个字段：`uploader` = 昵称（索引里公开显示），`coolapkUid` = 酷安 UID 数字。后端约定的名字不同就改这一行。 |
-| **酷安核实端点** | `config.js` `COOLAPK_USER_PATH` | 见下面第 2 节。路径留空 = 不核实，界面显示「未经核实」，**投稿口令也就生成不了** —— 口令是清单里硬拦的一条，于是「上传前确认」按钮一直按死：这条端点没接上之前投稿通道是不开放的（口令是这套流程的硬要求，不是可关的旁路）。核实这条**没有前端开关**：能在浏览器里改到的开关就能被绕过，判定在 Worker。**四种状态**：`verified`（真反查到昵称，口令到这一步才生成）/ `self_reported`（后端只回显，这次没核实）/ `not_found`（这一条拦住）/ `unavailable`（想核实但没核实成；这一条本身只提示，可口令同样不会生成，按钮也就不会亮）。前两种在界面上文案不同，不许混。 |
+| **酷安核实端点** | `config.js` `COOLAPK_USER_PATH` | 见下面第 2 节。路径留空 = 不核实，界面显示「未经核实」，**投稿口令也就生成不了** —— 口令是清单里硬拦的一条，于是「上传前确认」按钮一直按死：这条端点没接上之前投稿通道是不开放的（口令是这套流程的硬要求，不是可关的旁路）。核实这条**没有前端开关**：能在浏览器里改到的开关就能被绕过，判定在 Worker。前端一共认六种状态：`off`（核实端点未配置，前端不发请求）/ `invalid`（UID 形状不对，本地拦截，不发请求）/ `self_reported`（后端非 2xx、只回显，本次没有核实能力）/ `unavailable`（想核实但酷安不可达/超时/回包读不懂；这一条本身只提示，可口令同样不会生成，按钮也就不会亮）/ `not_found`（查无此人，拦住提交）/ `verified`（真反查到昵称，口令到这一步才生成）。各状态界面文案不同，不许混。 |
 | 一键加源 scheme | `config.js` `SCHEME_ADD_SOURCE` | 值是 scheme 前缀，如 `kernelsu://mmrl?url=`；说明页渲染时把编码后的 `INDEX_URL` 拼在后面生成加源按钮。⚠️ 这条**没在真机管理器上验过**（编码形式是按惯例写的），所以别照着它宣传「一键加源」。 |
 | **大小上限** | 无前端配置项 | **前端不抄任何上限数字。** 真实上限由 Worker 通过 `GET ${API_BASE}/` 的 `maxBytes` / `maxTotalBytes` / `maxModules` 字段自报，页面启动时问一次（`api.js` 的 `fetchServiceLimits()`），问到就重画拖放区提示、投稿规格与说明页状态。以前在这里抄一份兜底值的结果是抄出 8MB、后端实际 2MB：用户按页面写的数字传到一半被 400 拒，而页面还写着允许 8MB。 |
 | 站名 | `config.js` `SITE_NAME` / `SITE_SUBTITLE` | 只影响标题、导航铭牌与 `<title>`。 |
@@ -34,27 +34,27 @@
 
 ## 2. 需要你在 Worker 侧配合的事（重要）
 
-**跨域：`/submit` 我特意保持成「CORS 简单请求」。**
-`multipart/form-data` 本身在 CORS 允许列表里，而且我在 `submitModule()`（`public/scripts/api.js:82` 起）
-里**不设置任何自定义请求头**，所以浏览器不会发 `OPTIONS` 预检。
+**浏览器主线走同源 `/api`，不跨域。** 页面上的业务请求统一打到本站同源前缀 `${API_BASE}`（即 `/api/*`），由 Pages Function `functions/api/[[path]].js` 剥掉 `/api` 前缀后，经 `wrangler.toml` 里的服务绑定 `API`（Worker `sukisu-module-submit`）转交；同源请求浏览器不会发 `OPTIONS` 预检，也不带跨域头。
+`/submit` 在 `submitContribution()`（`api.js`）里**不设置任何自定义请求头**；`multipart/form-data` 本身在 CORS 简单请求列表里，即便将来改回跨域网关，这个上传请求也不会触发预检。
 
-Worker 侧已经落好了（`contrib/worker/src/index.ts`）：所有响应统一带
+Worker 侧保留了一套 CORS 响应头（`contrib/worker/src/index.ts`）：所有响应统一带
 `Access-Control-Allow-Origin: *`（含 400 与 404，否则错误也会被 CORS 掩盖成看不懂的浏览器报错），
-`OPTIONS` 预检回 204 并带 `Allow-Methods` / `Allow-Headers` 作为保险，另外
-**`GET /` 现在多返回一个 `maxBytes` 字段**，前端启动时读它，上限因此只有后端一个定义处。
+`OPTIONS` 预检回 204 并带 `Allow-Methods` / `Allow-Headers`。这套头**只服务公网镜像与兜底订阅等跨域直连方**，
+不是浏览器主线；`GET /` 除状态外还自报 `maxBytes` / `maxTotalBytes` / `maxModules` 等上限，
+前端启动时读它，上限因此只有后端一个定义处。
 
 我**没有**在前端做任何绕过（没改 `no-cors`、没上 JSONP、没加代理）。联调时若还看到 CORS 报错，
-那是部署的版本还没带上这些头，请在那里修。
+先确认请求是不是被指回了跨域网关；那是部署配置的问题。
 
 **错误原因会被原样显示。** 文档写「失败返回 400 加中文原因」，我按两种形态都做了兼容
-（`api.js:152` 的 `readReason` / `stripHtml`）：
+（`api.js` 的 `readReason` / `stripHtml`）：
 
 - JSON：依次读 `error` → `message` → `reason` → `detail` 字段
 - 纯文本：直接当原因显示（超过 300 字截断）；如果返回的是 HTML 错误页（Cloudflare 那种），
   则退化成 `服务端拒绝了这次投稿（HTTP 400）。`
 
 **`/check` 只读 `status`，不看状态码**，四种值 `new / version_update / recorded / unknown` 的文案
-都在 `api.js:20` 的 `CHECK_STATUS` 里。非 2xx 或 JSON 解析失败会走「查不了重」分支，
+都在 `api.js` 的 `CHECK_STATUS` 里。非 2xx 或 JSON 解析失败会走「查不了重」分支，
 照样允许投稿，不阻塞。
 
 ### 新增端点：`GET /user?uid=<酷安UID>`（核实投稿人身份）
@@ -103,6 +103,66 @@ GET ${API_BASE}/user?uid=99999999
 前端在 UID 上拦人的只有「查无此人」与「UID 形状不对」两种。
 这个选择没有开关：能在浏览器里改到的闸拦不住任何真想提交的人，而「这个账号是不是本人、签名里有没有口令」
 本来就一律由 Worker 判。
+
+### 本站前端调用的端点一览
+
+下表按前端 `api.js` 的实际调用列出；路径相对 `${API_BASE}`，鉴权列「会话令牌」指
+`Authorization: Bearer <token>`（由 `/session/issue` 签发）。Worker 另留 `GET /index.json`、
+`GET /dispositions.json` 镜像端点作兜底订阅。
+
+| 方法 | 路径 | 用途 | 鉴权 |
+|---|---|---|---|
+| GET | `/check?id=&versionCode=&uid=` | 单枚查重，只读 `status` | 无 |
+| POST | `/check` | 批量查重（模块数组） | 无 |
+| POST | `/submit` | 投稿（multipart/form-data；Turnstile token + 投稿口令） | 无 |
+| GET | `/user?uid=` | 酷安身份核实 | 无 |
+| GET | `/` | 服务信息：大小/数量上限、举报限流配置、端点清单自报 | 无 |
+| POST | `/session/issue` | 签发身份会话（带承诺 pledge） | 无 |
+| POST | `/session/check` | 校验会话令牌 | 会话令牌 |
+| POST | `/session/revoke` | 吊销会话（退出登录） | 会话令牌 |
+| GET | `/mine` | 当前账号已收录模块清单 | 会话令牌 |
+| GET | `/comments?module_id=` | 评论列表 | 无（可带令牌） |
+| POST | `/comments` | 发布评论 | 会话令牌 |
+| GET | `/likes?module_id=` | 点赞态与计数 | 无（可带令牌） |
+| POST | `/likes` | 点赞 | 会话令牌 |
+| DELETE | `/likes` | 取消点赞 | 会话令牌 |
+| GET | `/my-likes` | 当前账号赞过的全部模块 ID | 会话令牌 |
+| GET | `/reports` | 待审举报队列 | 会话令牌 |
+| POST | `/report` | 提交举报 | 会话令牌 |
+| GET | `/edits?module_id=` | 资料修改记录、我的票、可否投票/评议资格、`vote_rule` | 会话令牌 |
+| POST | `/edits` | 提交资料修改（带 `from` 旧值做乐观并发校验） | 会话令牌 |
+| POST | `/edits/vote` | 对一条待评议修改投票（认可 / 反对 / 撤销） | 会话令牌 |
+| POST | `/edits/decide` | 采纳 / 拒绝 / 撤销（模块归属人） | 会话令牌 |
+
+### 资料共建与社区评议（`/edits`）
+
+模块收录后，知道情况的人可以补充或纠错资料，护栏全部在 Worker（`contrib/worker/src/edits.ts`）：
+
+- **可编辑字段**：模块描述、模块作者、作者酷安主页、作者 GitHub 主页、模块名称、酷安帖子链接、源码仓库（GitHub），共 7 格；形状校验与投稿表单同一套规则，`repoUrl` 还必须过 GitHub 证据校验（zip sha256 对得上 Release/checksums.txt）。
+- **实名门槛**：必须持有效酷安会话且酷安等级 Lv2 及以上（提交修改与投票同一条门槛）；每次编辑都记下 uid / 昵称 / 时间 / 修改理由。
+- **分级放行**：
+  - 模块归属人（首个成功上传者）提交的修改立即生效；
+  - 其他贡献者只补「空缺 / 索引兜底占位」的格子，立即生效（加信息不改旧信息）；
+  - 改动已有内容进入 `pending`，交社区评议。
+- **投票裁决**：认可票 ≥3 且净胜 ≥3 自动生效；反对票 ≥3 且净胜 ≥3 自动拒绝；满 4 天按多数票兜底（无人投票则拒绝）。归属人仍可直接采纳 / 拒绝 / 撤销，直通不计入投票。投票门槛（最少票数、净胜差、期限天数）由后端在 `GET /edits` 的 `vote_rule` 下发，前端兜底 `{ min: 3, margin: 3, deadline_days: 4 }`。
+- **状态**：`applied`（已生效）/ `pending`（待评议）/ `rejected`（已拒绝）/ `reverted`（已撤销）；记录不物理删除，公开只读。
+- **乐观并发**：请求必须带客户端看到的旧值 `from`，与当前生效值不一致回 409，避免覆盖刚发生的变更。
+- **限流**：每 uid 每小时 10 次资料修改、最多 10 条待审；投票每 uid 每小时 60 次。
+- 前端对应函数：`api.js` 的 `fetchModuleEdits` / `submitModuleEdit` / `voteModuleEdit` / `decideModuleEdit`。
+
+### 评论限流与正文长度
+
+评论的裁决在 Worker（`contrib/worker/src/hotness.ts`）：
+
+- 同一模块、同一人 60 秒内只能发 1 条；
+- 每用户每 UTC 日最多 50 条；
+- 正文 1–500 字（按 Unicode 码点计）。
+
+前端只做字数计数与发送前提示，真正的裁决仍在服务端；超限回 429，前端按服务端返回的文案显示。
+
+上面这四个数前端只在**服务端还没自报时**当作默认占位（`api.js` 的 `COMMENT_LIMITS`），启动时读 `GET /` 自报的
+`commentLimits`（`minChars / maxChars / moduleIntervalSec / dailyLimit`，由 `hotness.ts` 的 `commentLimits()` 导出）
+原地覆盖；字数按 Unicode 码点计（`Array.from(str).length` / `codePointLength`，emoji 算 1 个字），与后端 `[...str].length` 同口径。
 
 ### 投稿口令绑的是「模块 ID + 整包 sha256」（`/submit` 多发一个 `sha256` 字段）
 
@@ -162,13 +222,13 @@ versionCode 只在 module.prop 声明了它时才被绑。
 面板 03 的两格**至少填一项**：都空时报「请至少填写「来源」或「源码仓库」之一」，批量上传时每一枚
 都按同一条规则判。两格的分工是「包从哪来」与「源码在哪」。
 
-`normalizeCoolapkUrl()`（`api.js:609`）用 `URL` 解析而不是字符串正则：必须 `http(s)` 协议、
+`normalizeCoolapkUrl()`（`api.js`）用 `URL` 解析而不是字符串正则：必须 `http(s)` 协议、
 主机是 `coolapk.com` 或其子域，`coolapk.com.evil.tld`、`https://evil.tld/https://www.coolapk.com`、
 `javascript:` 都会被拒。用户只粘 `www.coolapk.com/feed/123` 时会自动补上 `https://`。
 **服务端已经按同一条规则复核过了**（`contrib/worker` 的 `coolapkSourceUrl()`，与 `normalizeCoolapkUrl()`
 逐条对齐：协议白名单、`URL` 解析后比主机名、拒 `coolapk.com.evil.tld` 与路径藏域名、漏协议补 `https://`）。
 
-`normalizeRepoUrl()`（`api.js:713`）比它更紧：只认 `https://github.com/<owner>/<repo>` 这一个形状 ——
+`normalizeRepoUrl()`（`api.js`）比它更紧：只认 `https://github.com/<owner>/<repo>` 这一个形状 ——
 https 且**不替人补协议**、主机必须正好是 `github.com`、路径正好两段（`/tree/main`、`?tab=readme` 一律拒），
 只会顺手吃掉末尾的 `/` 与 `.git`。仓库地址要写进索引、将来由机器人照着它发版，所以半截地址在
 来源那边可以宽容，在这边必须让用户自己补全。服务端同样会复核（`contrib/worker` 的 `normalizeRepoUrl()`
@@ -257,9 +317,9 @@ App 端投稿（模块页投稿对话框、模块上传页）用同一套规则�
 | 需求 | 实现位置 |
 |---|---|
 | 选 zip → 自动解析预填（可改） | `zipread.js` + `moduleprop.js` + `app.js:intake()/applyProp()` |
-| 填完 ID 与版本号自动查重、实时显示 | `app.js:runCheck()`（防抖 420ms），结果显示在 02 面板下方 |
+| 填完 ID 与版本号自动查重、实时显示 | `app.js:runCheckFor()`（防抖 420ms，`scheduleCheck` 调度），结果显示在 02 面板下方 |
 | 来源 / 源码仓库二选一 + 署名必填 + 明确说明为什么要填 | 面板 03「来源与源码仓库」：来源限酷安站内链接、源码仓库限 GitHub 公开仓库（两格至少填一项）；署名与酷安 UID 双字段；说明页 D 节解释为什么必须是 UID |
-| 酷安 UID 核实（含端点未接入时的降级） | `api.js:lookupCoolapkUser()` + `app.js:runUidCheck()`，四种状态 verified / not_found / unavailable / off，通过后自动填昵称并显示头像 |
+| 酷安 UID 核实（含端点未接入时的降级） | `api.js:lookupCoolapkUser()` + `app.js:runUidCheck()`，六种状态 off / invalid / unavailable / self_reported / verified / not_found，通过后自动填昵称并显示头像 |
 | 投稿口令绑「模块 ID + 整包 sha256」 | `proof.js`（与 Worker `src/proof.ts` 同一套算法的第二份）+ `app.js:intake()` 算整包哈希、`renderProof()` 现算显示串；载荷只发 `sha256` / `pledge` / `nonce`，派生串不发 —— 见第 2 节 |
 | 承诺分两层：账号级三条 + 本次级两条 | 身份页 `#ck-pledge`（90 天验一次，随 `/session/issue` 的 `pledge` 版本存档）；提交弹窗 `#layer-confirm` 只留一枚 `#ck-confirm` 确认「公开存储 / 机审判据」两条，勾上才解锁「上传」 |
 | 成功给 PR 链接 | `app.js:showSuccess()`，含「点进去看审核进度」与后续流程说明 |
@@ -267,7 +327,7 @@ App 端投稿（模块页投稿对话框、模块上传页）用同一套规则�
 | 已收录模块浏览页（MMRL） | `#view-index` + `api.js:fetchIndex()/normalizeIndex()`，搜索按 ID/名称/作者/描述过滤并高亮 |
 | 模块商店筛选与排序 | 搜索框下方 `.filters` 筛选条（`index.html` + `app.js` + `panel.css`）：风险等级多选（OR）、排除能力特征多选（勾选「联网」= 只看不联网的，缺 `autoCheck` 的模块在风险/特征筛选启用时不显示）、只看开源（`repoUrl && repoVerified && repoCoversLatest`）、作者/上传者单选下拉（按当前索引动态去重，模块数多→少再按名称）。排序下拉：默认（索引原序）/ 热度（`likes + stars`，同分先比点赞再按名称）/ 最近更新（最新版 `publishedAt` / `time` 与 `submittedAt` 的最大值，缺时间的排最后）/ 名称 A→Z。筛选与搜索之间是 AND；口径全部在 `api.js:selectModules()/moduleFacets()`（`selftest.mjs` 逐条测），`app.js` 只传状态并渲染。状态写入地址栏参数 `q / sort / risk / feat / repo / author / uploader`（`history.replaceState` 原地替换，刷新/分享可还原）；筛选筛空时给「清除筛选」出口且不查公示，搜索本身无结果才走原有的下架公示查询 |
 | 下架 / 拉黑的公示 | `#view-moderation?tab=ledger` + `api.js:fetchDispositions()/normalizeDispositions()`，读索引仓库那份 `json/dispositions.json` 原文，按 reason 分组、时间倒序。**前端不判公示**：判据在 `contrib/repo/scripts/dispositions.mjs`（推导与 CI 用同一份），这里只负责公开。读取层故意**一条都不丢**（未知 schema / kind / reason / 坏时间都标出来继续显示）—— 公示页丢掉一条就等于公示漏一项处置，而它在 CI 那份的失效方向是「读不懂就停住」，两边反着是有意的。另外浏览页搜不到时会拿这个查询去公示里精确比一次命中条件，命中就写「它不是没被投过，是被下架了」并给跳转。`by` 指针只在形状是 GitHub 评论永久链接时才渲染成链接（`api.js:byLink`，服务的是 main 上那 5 条旧记录），机器章 `ci:audit@<40hex>` 走 `api.js:bySeal` 渲染成「钉在哪一枚提交上」的文字 + 那条可复验命令（章里不带 owner/repo，拼不出能点的地址）；其它一律文本 —— 猜出来的链接等于公示页替一条它不知道去向的证据背书；这两个形状与写入端 `revoke.mjs` 的 `MACHINE_SEAL_RE` 由 selftest 逐样本比对 |
-| 举报已上架的模块 | `#view-moderation?tab=report` + `app.js:submitReport()`、`api.js:postReport()`。「处置公示」与「举报」原本是两屏，现在是同一屏的两半：tab 写在查询串里（`?tab=ledger` / `?tab=report`，**默认那一半也显式写**，刷新/收藏/贴给别人的落点都唯一），旧地址 `#/incidents`、`#/report` 只做一次性入口，进来后用 `history.replaceState` 收敛成规范写法（用 pushState 会在别名与规范地址之间来回弹）。tab 是完整的 ARIA tab 模式：左右箭头在 tablist 内移动焦点并立刻切换，`Tab` 跳出到面板。索引页每条模块的「举报这一枚」带着 id 与 versionCode 跳到举报那一半，用户不必重打。 |
+| 举报已上架的模块 | `#view-moderation?tab=report` + `app.js:submitReport()`、`api.js:reportModule()`。「处置公示」与「举报」原本是两屏，现在是同一屏的两半：tab 写在查询串里（`?tab=ledger` / `?tab=report`，**默认那一半也显式写**，刷新/收藏/贴给别人的落点都唯一），旧地址 `#/incidents`、`#/report` 只做一次性入口，进来后用 `history.replaceState` 收敛成规范写法（用 pushState 会在别名与规范地址之间来回弹）。tab 是完整的 ARIA tab 模式：左右箭头在 tablist 内移动焦点并立刻切换，`Tab` 跳出到面板。索引页每条模块的「举报这一枚」带着 id 与 versionCode 跳到举报那一半，用户不必重打。 |
 | 人机校验（Turnstile）进提交门禁 | 部件按需加载（第一次选包 / 打开确认层），加载失败给可点重试的出口；令牌过期、超时、出错、上传失败都清空并重画门禁；`gateItems()` 里有一条独立条目，没过校验「上传前确认」就是灰的 |
 | 上传大小 / zip 形态前端预检 | 超过上限、非 `.zip`、根目录无 `module.prop` 都在选文件那一刻就拒掉并把原因打出来 |
 | 包内 `module.prop` 与表单一致性 | **服务端判**（`contrib/worker/src/index.ts` 的 ⑤-a）：`id` 必须一致，包内写了 `versionCode` 也必须一致；不一致 → 400 并把两边的值都打出来。前端不做同一条检查 —— 它已经解析过 module.prop，再判一次就是第二处规则，迟早和后端漂移（本站的做法是让前端问后端，不抄第二份，见「上限自报」）；服务端的原因原样显示在失败屏（`api.js:readReason`） |
@@ -280,13 +340,24 @@ App 端投稿（模块页投稿对话框、模块上传页）用同一套规则�
 ## 4. 本地预览 / 自检
 
 ```bash
+npm test                    # selftest.mjs + node --test 三个 .test.mjs
+npm run test:ci             # 同上，但后端源码缺失时跨仓库契约组按失败处理
 node tools/serve.mjs        # http://127.0.0.1:4321/   （PORT=xxxx 可换端口）
-node tools/selftest.mjs     # zip 解析与 module.prop 预填的自检
 node tools/build.mjs        # 复制 public/ -> dist/ ，供静态托管商当输出目录
 node tools/fetch-fonts.mjs  # 换字体时才需要：重新下载 woff2 子集
 ```
 
 需要 **Node ≥22.6**（CI 钉 Node 24；`package.json` 的 `engines.node` 同此下限，跨仓库自检要直接 import `worker/src/proof.ts`，靠类型擦除）。站点**运行时零依赖、零框架**，但构建期有一个 devDependency `esbuild`：先跑一次 `npm ci`（仅 `npm test` / `serve.mjs` 本身不依赖它，`node tools/build.mjs` 和 CI 需要）。
+
+**测试组成**：`npm test` = `node tools/selftest.mjs` 加 `node --test` 跑 `tools/` 下的
+`coolapk-feed.test.mjs` / `module-extras.test.mjs` / `sync-module-data.test.mjs`；
+`test:ci` 只在 selftest 上多带 `--require-backend`。selftest 里那几组「跨仓库后端契约校验」要直接读
+`contrib/worker/src/index.ts` 与 `proof.ts`（候选路径含 `../contrib/...`，也可用 `WORKER_SRC` 环境变量指定）：
+检出了 contrib 才跑；缺后端源码时默认整组 skip（总结里如实报出跳过条数），`--require-backend` 下缺源码直接判失败。
+GitHub Actions 的 `deploy-pages.yml` 只检出本仓库、跑 `npm test`，不含后端契约校验。
+
+**`serve.mjs` 只做静态预览**：它不起 `/api` 转发，也不做 hash 路由 fallback（深链刷新 404 是正常的）；
+要联调后端接口，用 `wrangler pages dev` 起本地 Pages 预览。
 
 `selftest.mjs` 会手搓真实字节（本地头 + 中央目录 + EOCD）喂给浏览器端同一份解析代码，覆盖：
 deflate 与 stored 两种压缩、UTF-8 中文内容、`description` 里再出现 `=`、目录条目、
@@ -322,8 +393,8 @@ npx wrangler pages deploy dist --project-name=cool-module --commit-dirty=true
 
 > 项目根目录的 `wrangler.toml` 声明了 `pages_build_output_dir = "dist"` 和指向 Worker
 > `sukisu-module-submit` 的服务绑定 `API`；`wrangler pages deploy dist` 会自动打包 `functions/`
-> 并上传 `_routes.json`。服务绑定不能省：走公网 `workers.dev` 时 `cf-connecting-ip` 会被覆写成
-> Cloudflare 内部地址，Worker 的按 IP 限流会退化成全体共享配额。
+> 并上传 `_routes.json`。服务绑定不能省：绑定缺失时 Function 直接回 502，不再回退公网地址；
+> 服务绑定模式保留真实 `cf-connecting-ip`，Worker 的按 IP 限流不会退化成全体共享配额。
 
 **Qoder Sites（旧地址，待下线）**：`https://module-panel-k97iem2de1f.qoder.zone`。
 搬走后它仍以旧品牌和旧后端地址对外服务（旧地址指向 `*.workers.dev`，在国内打不通），
@@ -367,15 +438,41 @@ Actions 权限是 read，工作流里已显式声明 `contents: write` 用于提
 
 `.github/workflows/sync-module-data.yml` 运行 `node tools/sync-module-data.mjs`，把三类只读数据写成静态文件：
 
-- `public/data/index.json`：向 Worker 镜像（`GET /index.json`）取一次**已经合并好的索引**
+- `public/data/index.json`：向 Worker 镜像（`GET /index.json`）取**已经合并好的索引**
   （含 Worker 注入的点赞数、评论数、Star 数与社区共建覆盖，这些在索引仓库的 `modules.json` 里没有），
-  所以每轮同步只花 1 次 Worker 请求，而不是每个访客/每台管理器各花一次；
+  一轮正常只取 1 次；镜像新鲜度对不上时带缓存击穿参数重试（默认最多 2 次重试，即一轮最多 3 次 `/index.json` 请求），
+  仍对不上就保旧等下一轮 —— 总而言之，每一轮的成本由同步脚本承担，而不是每个访客/每台管理器各花一次；
 - `public/data/dispositions.json` 与 `public/data/evidence/<sha>.json`：直接从索引仓库 raw 文件读取，不碰 Worker。
 
 触发方式：每 15 分钟定时刷新（动态字段会变）、`coolapk-index-updated` 事件（索引/公示/证据更新后立即同步）、
 手动 `workflow_dispatch`。任何一项拉取或校验失败都会保留旧静态文件不覆盖线上；数据有变化时在同一个工作流里提交、
 构建并部署 Pages（所需 Secrets 与酷安原帖同步相同）。本地刷新运行 `npm run sync:module-data`，可用
 `--worker-base` / `--raw-base` / `--out-dir` 或对应环境变量覆盖默认地址与输出目录。
+
+### README / Releases 静态同步（不消耗 Worker 额度）
+
+`.github/workflows/sync-module-extras.yml` 运行 `node tools/sync-module-extras.mjs`，把仓库 README 与
+Releases 也写成静态 JSON：
+
+- `public/data/readmes/<模块 id>.json`：模块仓库 README（有 `readmeUrl` 按它读，否则按 HEAD → main → master 顺序试）；
+- `public/data/releases/<模块 id>.json`：该仓库 Releases 列表（每仓库一次 `/releases?per_page=30` 请求，只保留站点需要的字段并裁掉超长正文）。
+
+触发方式与上一节相同：`coolapk-index-updated` 事件、每 6 小时定时兜底（cron `41 */6`，错开酷安同步整点）、
+手动 `workflow_dispatch`。抓到 404（仓库无 README / Releases 不存在）时删掉该模块对应的旧快照；
+网络失败或临时错误保留旧文件不覆盖。本地刷新运行 `npm run sync:extras`，可用
+`--index` / `--readme-out` / `--releases-out` / `--only` 覆盖。
+
+### 酷安图床 Service Worker
+
+详情页里的酷安配图直连 `image.coolapk.com`：浏览器默认图片请求的 `Accept` 头会被酷安 WAF 判成盗链返回 567。
+`public/coolapk-image-worker.js` 这个 Service Worker 在浏览器本地把这一层处理掉，**不经过本站任何服务器**：
+
+- 注册：`app.js` 启动时 `navigator.serviceWorker.register('/coolapk-image-worker.js')`，默认注册范围为本站源（同源页面）；
+- 拦截条件：只接 `GET`、`destination: image`、`mode: no-cors` 且源为 `https://image.coolapk.com` 的图片请求，其余一律放行；
+- 改写：`Accept` 置为 `*/*`，`referrerPolicy: no-referrer`（去掉 Referer），`cache: no-cache`；
+- 缓存策略：不做本地缓存，每次仍直连酷安 CDN；正常情况下一张图都不消耗 Cloudflare Worker 请求额度。
+
+浏览器不支持 Service Worker 或注册失败时，图片按普通直连加载，站点功能不受影响。
 
 ### 点赞态批量查询（GET /my-likes，不按详情页次数消耗 Worker 额度）
 
@@ -411,7 +508,7 @@ Node 版本在 workflow 里钉的是 **24**，别照着别的仓库改成 20：`
 ## 6. 技术选型与理由
 
 - **零框架、零运行时依赖的原生 ES Module**。需求是纯静态站，而且面向国内手机用户：
-  不引入 React/打包器，产物就是 200 KB 出头的 HTML+CSS+JS+字体，源码可以直接读懂；
+  不引入 React/打包器，产物（HTML+CSS+JS+字体，不含 141 个表情 webp 与静态数据 JSON）未压缩约 0.5 MB、gzip 后约 200 KB（按上次构建产物实测；最新体积以 `node tools/build.mjs` 产物为准），源码可以直接读懂；
   只有构建期用 esbuild 做一次 JS/CSS 压缩（`tools/build.mjs`），源码目录本身可直接静态托管。
 - **zip 前端解析自己写（`zipread.js`）而不是引 JSZip**。只用浏览器原生
   `DecompressionStream('deflate-raw')`（Chrome 80+ / Edge 84+ / Firefox 113+ / Safari 16.4+），
@@ -454,9 +551,12 @@ Node 版本在 workflow 里钉的是 **24**，别照着别的仓库改成 20：`
 5. **查重结果不是提交的前置条件**：`unknown` 和「查不了重」都允许继续投稿（符合你文档
    「任何情况下都返回 200、客户端只读 status」的设计意图）。只有 `recorded`（已收录且不更新）
    我给的文案是「不需要再投稿」，但没有硬拦 —— 让服务端做最终判断更稳。
-6. **后端侧现状（已更新）**：`/submit` 现在有了两道准入闸 —— 按 IP 每小时 5 次的 KV 滑动窗口限流，
+6. **后端侧现状（已更新）**：`/submit` 有两道准入闸 —— 按 IP 每小时 5 次的 KV 滑动窗口限流，
    以及 Cloudflare Turnstile 人机校验（`contrib/worker` 的 `kvRateLimiter` / `turnstileVerifier`，
-   不配对应环境变量就自动跳过）。原先写的「无鉴权限流、第一个被刷的会是 PR 队列」已经不成立。
+   不配对应环境变量就自动跳过）。其余限流都是按小时 / 按天的 KV 窗口，不存在「每人每天 5 次」这类日配额：
+   `/session/check` 与 `/session/revoke` 每 IP 30 次/小时，`/session/issue` 每 IP 10 次/小时；
+   评论同模块同人 60 秒 1 条、每用户每 UTC 日 50 条；资料修改每 uid 10 次/小时、最多 10 条待审，投票 60 次/小时；
+   举报限流按 `GET /` 自报的 `reportLimits`（每 IP / 每 uid 各一小时窗口）。原先写的「无鉴权限流、第一个被刷的会是 PR 队列」已经不成立。
    两处仍要注意：① Turnstile 在 Cloudflare 自身故障时是 **fail-open**（放行，让限流兜底），
    ② 限流的 IP 只认 `cf-connecting-ip` —— 以前会回退读 `x-forwarded-for` 的第一段，
    而那个头是客户端自己写的，每次换一个伪造值就是一个新桶，限流形同虚设。

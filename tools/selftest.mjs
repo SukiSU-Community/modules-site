@@ -710,8 +710,18 @@ async function main() {
   /* 评论是本站唯一一处「任何人写、所有人读」的内容。数据层只钉类型与原样：正文一个字都不改，
      所以在数据层测「转义」是测错了地方；这里测的是**不做**转义、以及头像那一格只放行 http(s)。 */
   console.log("\n[7b] 评论与点赞的数据层");
-  const { COMMENT_MAX, normalizeComment, normalizeCommentPage } = await import("../public/scripts/api.js");
-  check("COMMENT_MAX 是 500（前后端同一档）", COMMENT_MAX === 500, String(COMMENT_MAX));
+  const { COMMENT_LIMITS, normalizeComment, normalizeCommentPage } = await import("../public/scripts/api.js");
+  const apiForCommentLimits = readFileSync(resolve(dirname(fileURLToPath(import.meta.url)), "../public/scripts/api.js"), "utf8");
+  check(
+    "评论上限默认值与后端同档（1–500 码点、同人同模块 60 秒、每 UTC 日 50 条），且可在服务端自报后原地覆盖",
+    COMMENT_LIMITS.maxChars === 500 &&
+      COMMENT_LIMITS.minChars === 1 &&
+      COMMENT_LIMITS.moduleIntervalSec === 60 &&
+      COMMENT_LIMITS.dailyLimit === 50 &&
+      /if \(mc !== null\) COMMENT_LIMITS\.maxChars = mc;/.test(apiForCommentLimits) &&
+      /Array\.from\(body\)\.length/.test(apiForCommentLimits),
+    JSON.stringify(COMMENT_LIMITS)
+  );
   const one = normalizeComment({
     id: 12,
     uid: 99999999,
@@ -1028,6 +1038,39 @@ async function main() {
   }
   check("UID 形状不对时直接判 invalid，一个请求都不发", invalid.status === "invalid", JSON.stringify(invalid));
 
+  // P3-56：核实结果的诚实口径 —— 只有 404 / 服务端原样回显 self_reported 时才是 self_reported；
+  // 其它非 2xx（5xx / 429 / 403）是「这次没核实成」→ unavailable；任何情况下 self_reported 都不升格成 verified。
+  {
+    const callUid = async (responder) => {
+      const saved = globalThis.fetch;
+      globalThis.fetch = responder;
+      try {
+        return await lookupCoolapkUser("12345678");
+      } finally {
+        globalThis.fetch = saved;
+      }
+    };
+    const jsonRes = (status, obj) =>
+      new Response(JSON.stringify(obj), { status, headers: { "content-type": "application/json" } });
+    const notFound = await callUid(async () => new Response("not found", { status: 404 }));
+    const down = await callUid(async () => new Response("boom", { status: 500 }));
+    const limited = await callUid(async () => new Response("slow", { status: 429 }));
+    const echo = await callUid(async () =>
+      jsonRes(200, { status: "self_reported", uid: "12345678", nickname: "n", avatar: "https://x/y.png" })
+    );
+    const verified = await callUid(async () => jsonRes(200, { status: "verified", uid: "12345678", nickname: "n" }));
+    check(
+      "UID 核实：404 / 服务端原样回显才是 self_reported，5xx/429 归 unavailable，self_reported 不升格成 verified（P3-56）",
+      notFound.status === "self_reported" &&
+        down.status === "unavailable" &&
+        limited.status === "unavailable" &&
+        echo.status === "self_reported" &&
+        echo.nickname === undefined &&
+        verified.status === "verified",
+      JSON.stringify({ notFound, down, limited, echo, verified })
+    );
+  }
+
   console.log("\n[9] 处置公示（下架 / 拉黑）");
   const {
     normalizeDispositions,
@@ -1189,10 +1232,16 @@ async function main() {
   // 索引与公示两处读取都必须绕本地缓存：jsDelivr 对 @分支 回 max-age=604800（七天），
   // 源站清完缓存之后浏览器里那份旧的还能留七天 —— 而「这个模块被下架了」最不能用旧数据答。
   check(
-    "索引与公示两处读取都带 cache: no-cache（不吃那七天的本地缓存）",
+    "索引与公示读取：跨域仍带 cache: no-cache（不吃那七天的本地缓存），同源静态快照按 _headers 的 Cache-Control 走；静态快照失败时才退回同源 Worker 镜像",
     /const FRESH = \{ method: "GET", cache: "no-cache" \};/.test(apiSrc) &&
-      /fetchWithTimeout\(CONFIG\.INDEX_URL, FRESH/.test(apiSrc) &&
-      /fetchWithTimeout\(target, FRESH/.test(apiSrc)
+      /const CACHEABLE = \{ method: "GET" \};/.test(apiSrc) &&
+      /function readCacheOpts\(target\) \{/.test(apiSrc) &&
+      /new URL\(target, location\.href\)\.origin === location\.origin/.test(apiSrc) &&
+      /const targets = \[CONFIG\.INDEX_URL\.trim\(\)\];/.test(apiSrc) &&
+      /targets\.push\(url\("\/index\.json"\)\)/.test(apiSrc) &&
+      /const targets = \[target\];/.test(apiSrc) &&
+      /targets\.push\(url\("\/dispositions\.json"\)\)/.test(apiSrc) &&
+      (apiSrc.match(/fetchWithTimeout\([a-zA-Z]+, readCacheOpts\([a-zA-Z]+\)/g) || []).length >= 2
   );
   check("浏览页搜不到时会去查公示，命中就说明是被处置了", /ledgerHitFor\(q\)/.test(appSrc) && /该模块并非未被上传，而是已被下架或拒收/.test(appSrc));
 
@@ -1348,9 +1397,9 @@ async function main() {
       /它没消耗你的签名/.test(appSrc)
   );
   check(
-    "举报只 POST /report，失败一律过那张码表；「不成立」留在 200 里当结论而不是当请求失败",
+    "举报只 POST /report，失败一律过那张码表（带 report 场景）；「不成立」留在 200 里当结论而不是当请求失败",
     /fetchWithTimeout\(\s*url\("\/report"\)/.test(apiSrc) &&
-      /if \(!res\.ok\) throw backendFailure\(res\.status, json, text\);/.test(apiSrc) &&
+      /if \(!res\.ok\) throw backendFailure\(res\.status, json, text, "report"\);/.test(apiSrc) &&
       !/established === false[\s\S]{0,120}throw new BackendError/.test(apiSrc),
     "把「没有成立」做成 4xx 会让人以为没提交成功，而它其实是这条路上最常见、也最该被如实展示的那一条结论"
   );
@@ -1469,11 +1518,11 @@ async function main() {
     /\.bezel__in\s*\{[^}]*flex-wrap: nowrap/.test(panelCss)
   );
   check(
-    "顶栏导航五项按定好的顺序排：上传模块 → 模块商店 → 举报与处置 → TsukiSU管理器 → 说明",
+    "顶栏导航五项按定好的顺序排：上传 → 模块商店 → 举报与处置 → TsukiSU管理器 → 说明",
     (() => {
       const nav = (formHtml.match(/<nav class="nav" id="nav"[\s\S]*?<\/nav>/) || [""])[0];
       const labels = [...nav.matchAll(/<a\b[^>]*>([^<]+)<\/a>/g)].map((m) => m[1].trim());
-      return labels.join("→") === "上传模块→模块商店→举报与处置→TsukiSU管理器→说明";
+      return labels.join("→") === "上传→模块商店→举报与处置→TsukiSU管理器→说明";
     })()
   );
   check(
@@ -1597,8 +1646,10 @@ async function main() {
   );
   // 删 DOM 节点必须连脚本引用一起删：留一个 $("#boot") 就是开机直接抛异常、整页不初始化
   check(
-    "删掉的三处（查重提示、开机读数、举个例子）在标记与脚本里都没有残留",
-    ["check-where", "boot", "举个例子"].every((k) => !formHtml.includes(k) && !appSrc.includes(k))
+    "删掉的三处（查重提示、开机读数、举个例子）在标记与脚本里都没有残留（#boot 节点本身，不是 boot-*.js 外置脚本）",
+    ["check-where", "举个例子"].every((k) => !formHtml.includes(k) && !appSrc.includes(k)) &&
+      !/id="boot"/.test(formHtml) &&
+      !appSrc.includes("#boot")
   );
 
   /* ------------------------------------------------------- 所有权口令（P0）
@@ -2018,7 +2069,7 @@ async function main() {
         预填的 id（applyProp 见 data-auto 就该覆盖），而 id 是口令的三个来源之一，于是「旧包的 id +
         新包的整包哈希」这一串会被真算出来、画上屏幕、装进载荷；这一次不只是显示，id 真的发出去了。 */
   const iZipSet = intakeSrc.search(/\n\s*state\.zip\s*=\s*\{/);
-  const iReadAwait = intakeSrc.search(/\bawait\s+readEntry/);
+  const iReadAwait = intakeSrc.search(/\bawait\s+(?:[a-zA-Z_$][\w$]*\.)?readEntry/);
   const iPropWrite = intakeSrc.search(/state\.zip\.prop\s*=/);
   const guardIdx = [
     ...intakeSrc.matchAll(/(?:state\.file\s*!==\s*file|file\s*!==\s*state\.file)/g),
@@ -2986,10 +3037,11 @@ async function main() {
     "示例与占位里不许出现真实酷安 UID 或真实 handle：新增的 placeholder 全是文字规则（钉的是纯数字占位这条老规矩）",
     !/placeholder="\d{4,}"/.test(formHtml)
   );
+  /* 旧的队列行样式（.qrow* / .queue__list）已随「重复项只在卡上标」改版删掉（P3-35）；这里改成钉「不复活」，
+     免得哪天又加回一份没人用的平行样式。断点地图那条老断言也随之退役。 */
   check(
-    "队列条窄屏有自己那一档（四列在 360px 会把 id 压断字），且极窄档登记在断点地图里",
-    /\.qrow__pick \{\s*\n\s*grid-template-columns: minmax\(0, 1fr\) auto;/.test(panelCss) &&
-      /队列行折两行/.test(panelCss)
+    "旧队列行样式 .qrow* 已删且不残留（队列条现用 .zip 卡 + .queue* 容器，不再有两套平行样式）",
+    !/\.qrow\b|\.qrow__/.test(panelCss) && !/qrow/.test(appSrc)
   );
 
   // 后端仓库在同一台机器上时，直接把它的源码当契约的另一端来读。
@@ -3858,7 +3910,7 @@ async function main() {
     );
     check(
       "换包入口在启动序列里仍然被绑定（bindSwap() 还在 init 里）",
-      /^ {2}bindSwap\(\);/m.test(appSrc),
+      /runStep\("bindSwap", \(\) => bindSwap\(\)\);|^ {2}bindSwap\(\);/m.test(appSrc),
       "bindSwap() 没被调用，点 ↻ 只会打开一个没人接的选包框"
     );
 
@@ -3914,6 +3966,35 @@ async function main() {
       headers !== "" && (headers.match(/Cache-Control: public, max-age=31536000, immutable/g) || []).length === woff2Files.length,
       `Cache-Control 行数对不上字体文件数（${woff2Files.length}）`
     );
+    // P3-37 / P3-45：全站无内联脚本、无内联样式之后，CSP 不该再带 'unsafe-inline'；补齐 nosniff /
+    // frame-ancestors / worker-src；turnstile.html 的样式已外置（不再有 <style> 或 style= 属性）。
+    const cspLine = (headerRules.match(/Content-Security-Policy:\s*(.+)/) || [, ""])[1];
+    check(
+      "_headers 的 CSP 已收紧：script-src/style-src 都不含 'unsafe-inline'，且带 nosniff / frame-ancestors 'none' / worker-src",
+      headers !== "" &&
+        cspLine !== "" &&
+        !/unsafe-inline/.test(cspLine) &&
+        /worker-src 'self'/.test(cspLine) &&
+        /frame-ancestors 'none'/.test(cspLine) &&
+        /X-Content-Type-Options: nosniff/.test(headers) &&
+        /style-src 'self'/.test(cspLine) &&
+        /script-src 'self' https:\/\/challenges\.cloudflare\.com/.test(cspLine),
+      `CSP=${cspLine || "(没找到)"}`
+    );
+    const turnstileHtml = readFileSync(resolve(here, "../public/turnstile.html"), "utf8");
+    check(
+      "index.html 与 turnstile.html 都不再有内联脚本 / 内联样式：主题与身份预刷已外置为 boot-*.js，turnstile 样式已外置为 styles/turnstile.css",
+      !/<style[\s>]/i.test(html) &&
+        !/\sstyle="/i.test(html) &&
+        !/<script(?![^>]*\bsrc=)/i.test(html) &&
+        !/<style[\s>]/i.test(turnstileHtml) &&
+        !/\sstyle="/i.test(turnstileHtml) &&
+        !/<script(?![^>]*\bsrc=)/i.test(turnstileHtml) &&
+        /<link rel="stylesheet" href="\.\/styles\/turnstile\.css"/.test(turnstileHtml) &&
+        /<script src="\.\/scripts\/boot-theme\.js"><\/script>/.test(html) &&
+        /<script src="\.\/scripts\/boot-auth\.js"><\/script>/.test(html) &&
+        existsSync(resolve(here, "../public/styles/turnstile.css"))
+    );
 
     // Turnstile 脚本只该由 ensureTurnstile() 那一处拉起。首屏无条件加载是本仓库刚改掉的事，
     // 有人把 loadTurnstile() 加回 init() 或模块顶层，这三条断言里第一条会先响。
@@ -3955,16 +4036,16 @@ async function main() {
       "门禁清单里没有 turnstile 这一格，确认层就还能在没校验时打开"
     );
     check(
-      "确认层放行前会检查令牌（openConfirm 里 !turnstileOk() 直接 return）",
-      /if \(!turnstileOk\(\)\) \{[\s\S]*?return;\s*\}/.test(
+      "确认层放行前会检查令牌（openConfirm 里配置了 sitekey 且 !turnstileOk() 直接 return）",
+      /if \(IS_TURNSTILE_CONFIGURED && !turnstileOk\(\)\) \{[\s\S]*?return;\s*\}/.test(
         appSrc.slice(appSrc.indexOf("function openConfirm()"), appSrc.indexOf("function closeConfirm()"))
       ),
-      "openConfirm 不看令牌就会把用户放进那个盖住校验部件的全屏层"
+      "openConfirm 不看令牌就会把用户放进那个盖住校验部件的全屏层（没配 sitekey 时不该拦）"
     );
     check(
-      "上传失败与重试都会先处理废令牌（catch 里 dropTurnstileToken，retryBatch 里判空）",
+      "上传失败与重试都会先处理废令牌（catch 里 dropTurnstileToken，retryBatch 里配置了 sitekey 才判空）",
       /catch \(err\) \{[\s\S]*?dropTurnstileToken\(\);[\s\S]*?showFailure\(err\);/.test(appSrc) &&
-        /if \(!turnstileOk\(\)\) \{[\s\S]*?ensureTurnstile\(\);/.test(
+        /if \(IS_TURNSTILE_CONFIGURED && !turnstileOk\(\)\) \{[\s\S]*?ensureTurnstile\(\);/.test(
           appSrc.slice(appSrc.indexOf("function retryBatch()"), appSrc.indexOf("function showSuccess("))
         ),
       "令牌是一次性的：不清零，重试发的是同一枚废令牌，用户永远读同一句失败"
@@ -4071,7 +4152,7 @@ async function main() {
     const loadMineBody = (/async function loadMine\(\) \{([\s\S]*?)\n\}/.exec(appSrc) || [, ""])[1];
     const prefillBody = (/function prefillFromMine\(row\) \{([\s\S]*?)\n\}/.exec(appSrc) || [, ""])[1];
     const gapsBody = (/function cardGaps\(card\) \{([\s\S]*?)\n\}/.exec(appSrc) || [, ""])[1];
-    const backendFailureBody = (/function backendFailure\(status, json, body\) \{([\s\S]*?)\n\}/.exec(apiSrc) || [, ""])[1];
+    const backendFailureBody = (/function backendFailure\(status, json, body, scene = "upload"\) \{([\s\S]*?)\n\}/.exec(apiSrc) || [, ""])[1];
     const successBody = (/function showSuccess\(res\) \{([\s\S]*?)\n\}/.exec(appSrc) || [, ""])[1];
     // 这些断言看的是**画到屏幕上的字**，不是注释：本轮改文案时注释里特意留了「这句原来说什么」，
     // 拿整份源码去匹配假陈述，会把「记录历史」当成「还在说假话」。
@@ -4242,12 +4323,15 @@ async function main() {
       `not_owner=${SUBMIT_ERROR_TEXT.not_owner && SUBMIT_ERROR_TEXT.not_owner.owner} owner_unknown=${SUBMIT_ERROR_TEXT.owner_unknown && SUBMIT_ERROR_TEXT.owner_unknown.owner}`
     );
     check(
-      "backendFailure 不按状态码猜归属：403 表外照 serviceSideHint 说「没归到哪一种」",
+      "backendFailure 不按状态码猜归属：403 表外照 serviceSideHint（按场景）说「没归到哪一种」",
       backendFailureBody.length > 100 &&
-        /const detail = known \? known\.text : serviceSideHint\(status, reason\);/.test(backendFailureBody) &&
+        /const detail = known \? known\.text : serviceSideHint\(status, reason, scene\);/.test(backendFailureBody) &&
         !/status === 403/.test(backendFailureBody) &&
-        /owner: known \? known\.owner : status >= 500 \? "us" : "unknown"/.test(backendFailureBody),
-      "凭 403 猜一条文案，就是把「我们查不出来」说成「你不是本人」"
+        /owner: known \? known\.owner : status >= 500 \? "us" : "unknown"/.test(backendFailureBody) &&
+        /const SCENE_NOUN = \{/.test(apiSrc) &&
+        /report: "本次举报"/.test(apiSrc) &&
+        /identity: "本次身份核实"/.test(apiSrc),
+      "凭 403 猜一条文案，就是把「我们查不出来」说成「你不是本人」；举报页也不能说「拒绝了本次上传」"
     );
     check(
       "码表每一条都声明了归属方（you / us），没有第三档、也没有漏写",
@@ -4394,7 +4478,7 @@ async function main() {
         /state\.mine\.asked = token;/.test(loadMineBody) &&
         /\(state\.session \? state\.session\.token : ""\) !== token/.test(loadMineBody) &&
         /state\.mine = \{ asked: "", rows: \[\], degraded: false, loading: false \};/.test(appSrc) &&
-        /^ {2}bindMine\(\);$/m.test(appSrc),
+        /runStep\("bindMine", \(\) => bindMine\(\)\);|^ {2}bindMine\(\);$/m.test(appSrc),
       "留着上一个人的清单，就是「看起来已经退出了其实没有」"
     );
     check(
@@ -4473,18 +4557,53 @@ async function main() {
         /function paintCoeditTab\(/.test(appSrc),
       "详情页缺分段或路由没接上，点开模块就看不到完整信息"
     );
+    const mdPath = resolve(dirname(fileURLToPath(import.meta.url)), "../public/scripts/markdown.js");
+    const markdownSrc = readFileSync(mdPath, "utf8");
+    const { renderMdBlocks } = await import("../public/scripts/markdown.js");
     check(
-      "详情页自述：Markdown 安全渲染（先转义 HTML、只放行 http/https 链接、图片只认 https）",
-      /function escHtml\(/.test(appSrc) &&
-        /function resolveMdUrl\(raw, baseUrl, isImage\)/.test(appSrc) &&
-        /if \(u\.protocol !== "https:" && u\.protocol !== "http:"\) return "";/.test(appSrc) &&
-        /if \(isImage && u\.protocol !== "https:"\) return "";/.test(appSrc) &&
-        /function sanitizeInlineHtmlTag\(/.test(appSrc) &&
+      "详情页自述：Markdown 安全渲染（先转义 HTML、只放行 http/https 链接、图片只认 https；渲染器已抽到 markdown.js）",
+      /export function escHtml\(/.test(markdownSrc) &&
+        /export function resolveMdUrl\(raw, baseUrl, isImage\)/.test(markdownSrc) &&
+        /if \(u\.protocol !== "https:" && u\.protocol !== "http:"\) return "";/.test(markdownSrc) &&
+        /if \(isImage && u\.protocol !== "https:"\) return "";/.test(markdownSrc) &&
+        /export function sanitizeInlineHtmlTag\(/.test(markdownSrc) &&
         /function renderMarkdown\(md, baseUrl, linkBaseUrl\)/.test(appSrc) &&
-        /s = escHtml\(s\)/.test(appSrc) &&
+        /renderMdBlocks\(lines, baseUrl, linkBaseUrl\)/.test(appSrc) &&
+        /export function renderMdBlocks\(lines, baseUrl, linkBaseUrl\)/.test(markdownSrc) &&
+        /s = escHtml\(s\)/.test(markdownSrc) &&
         /https:\/\/raw\.githubusercontent\.com\/\$\{ownerRepo\}\/\$\{branch\}\//.test(appSrc) &&
         /fetchModuleReadme\(m\)/.test(appSrc),
       "README 是外部内容，不先转义/校验 URL 会把脚本带进页面"
+    );
+    check(
+      "Markdown 输出级 XSS 回归（P2-22）：脚本标签 / 事件属性 / javascript: 链接一律进不了输出，http 图片被拦、https 图片保留",
+      (() => {
+        const out = renderMdBlocks(
+          [
+            "<script>alert('x')</script>",
+            "",
+            "[bad](javascript:alert(1)) [ok](https://example.com/a)",
+            "",
+            "![http](http://example.com/a.png) ![https](https://example.com/b.png)",
+            "",
+            "<img src=x onerror=alert(1)>",
+            "<a href=\"javascript:alert(1)\">raw</a>",
+            "<iframe src=\"https://evil.example\"></iframe>",
+          ],
+          "https://raw.githubusercontent.com/o/r/HEAD/",
+          "https://github.com/o/r/blob/HEAD/"
+        );
+        return (
+          !/<script/i.test(out) &&
+          !/onerror/i.test(out) &&
+          !/href="javascript:/i.test(out) &&
+          !/<iframe/i.test(out) &&
+          !/<img[^>]+src="http:\/\//i.test(out) &&
+          /<img[^>]+src="https:\/\/example\.com\/b\.png"/.test(out) &&
+          /<a href="https:\/\/example\.com\/a"/.test(out)
+        );
+      })(),
+      "转义/白名单只留在源码里不算数，要拿真实输出断言：脚本或事件属性漏出去就是 XSS"
     );
     check(
       "详情页自述优先读取仓库默认分支（HEAD），默认分支不是 main/master 时不会显示旧 README",
@@ -4494,15 +4613,15 @@ async function main() {
     );
     check(
       "详情页自述支持 GitHub 风格表格、徽章嵌套链接与白名单 HTML 标签（<kbd>/<details>/居中容器）",
-      /function splitTableRow\(/.test(appSrc) &&
-        /function joinMdSoftLines\(/.test(appSrc) &&
-        /function isTableDelimiterLine\(/.test(appSrc) &&
-        /md__table-wrap/.test(appSrc) &&
-        /unescHtml\(imgUrl\)/.test(appSrc) &&
-        /md-badge/.test(appSrc) &&
-        /md-align-center/.test(appSrc) &&
-        /md__details/.test(appSrc) &&
-        /sanitizeInlineHtmlTag\(tag, baseUrl, linkBaseUrl\)/.test(appSrc),
+      /export function splitTableRow\(/.test(markdownSrc) &&
+        /export function joinMdSoftLines\(/.test(markdownSrc) &&
+        /export function isTableDelimiterLine\(/.test(markdownSrc) &&
+        /md__table-wrap/.test(markdownSrc) &&
+        /unescHtml\(imgUrl\)/.test(markdownSrc) &&
+        /md-badge/.test(markdownSrc) &&
+        /md-align-center/.test(markdownSrc) &&
+        /md__details/.test(markdownSrc) &&
+        /sanitizeInlineHtmlTag\(tag, baseUrl, linkBaseUrl\)/.test(markdownSrc),
       "README 里的徽章、表格和 <kbd>/<details> 等标签要像 GitHub 一样渲染，同时不能执行脚本"
     );
     check(
@@ -4554,7 +4673,7 @@ async function main() {
       "等级门槛与审核提示必须和 Worker 的分级判据对齐，不能页面说直接生效、后端却拒绝"
     );
     check(
-      "社区评议投票：api 调 /edits/vote，页面展示票数、认可/反对与改票，达标后自动刷新模块商店",
+      "社区评议投票：api 调 /edits/vote，页面展示票数、认可/反对与改票，达标后自动刷新模块商店（裁决文案/规则在 coedit-model.js）",
       /export async function voteModuleEdit\(\{ token, id, vote \}\)/.test(apiSrc) &&
         /url\("\/edits\/vote"\)/.test(apiSrc) &&
         /voteModuleEdit\(\{ token: editToken\(\), id: e\.id, vote \}\)/.test(appSrc) &&
@@ -4562,8 +4681,10 @@ async function main() {
         /addVoteBtn\([^\n]*, "yes"\)/.test(appSrc) &&
         /addVoteBtn\([^\n]*, "no"\)/.test(appSrc) &&
         /res\.data\.status === "applied"\) refreshIndexAfterEdit\(\)/.test(appSrc) &&
-        /社区投票通过/.test(appSrc) &&
-        /社区投票否决/.test(appSrc) &&
+        /decidedNote/.test(appSrc) &&
+        /voteRuleSentence\(rule\)/.test(appSrc) &&
+        /社区投票通过/.test(readFileSync(resolve(dirname(fileURLToPath(import.meta.url)), "../public/scripts/coedit-model.js"), "utf8")) &&
+        /社区投票否决/.test(readFileSync(resolve(dirname(fileURLToPath(import.meta.url)), "../public/scripts/coedit-model.js"), "utf8")) &&
         /\.edit-hist__votes\s*\{/.test(cssSrc),
       "只展示票数不给投票入口等于没做成；裁决后不刷新模块商店，用户会以为没生效"
     );
@@ -4600,7 +4721,7 @@ async function main() {
         /\.detail-like\.is-on/.test(cssSrc),
       "列表去掉点赞后，详情页必须接住点赞入口，否则这个功能就消失了"
     );
-    const cpSrc = sliceBetween("function paintCoolapkFeedTab(", "function escHtml(");
+    const cpSrc = sliceBetween("function paintCoolapkFeedTab(", "function renderMarkdown(");
     check(
       "自述 tab 支持酷安原帖：读取站点静态 JSON（不经过 Worker），展示标题/作者/正文/配图，且不拼 HTML",
       /export async function fetchCoolapkFeed\(source\)/.test(apiSrc) &&
@@ -4633,6 +4754,17 @@ async function main() {
       "酷安原帖出处链接优先保留索引里的原始链接（带分享凭证才能直接打开）",
       /const canonical = safeUrl\(feedSrc\) \|\| safeUrl\(post\.sourceUrl\);/.test(appSrc),
       "丢掉 ?s= 分享凭证后，点去酷安网页会被拦去扫码"
+    );
+    check(
+      "酷安原帖出处收进标题右侧 i 浮层：点开显示「来自酷安原帖」并可跳原帖，不再单占正文上方出处区",
+      /node\("details", "cp__src"\)/.test(cpSrc) &&
+        /"来自酷安原帖"/.test(cpSrc) &&
+        /link\.href = canonical/.test(cpSrc) &&
+        !/detail-readme-hd/.test(cpSrc) &&
+        /details\.cp__src\[open\]/.test(appSrc) &&
+        /\.cp__src-pop\s*\{/.test(cssSrc) &&
+        /\.cp__src-btn\s*\{/.test(cssSrc),
+      "标题旁的来源说明必须保留带分享凭证的原帖链接，且点别处能收起浮层"
     );
     const emojiFiles = Object.values(COOLAPK_EMOJI_FILES);
     const emojiAssetDir = resolve(dirname(fileURLToPath(import.meta.url)), "../public/assets/coolapk_emojis");
@@ -4684,7 +4816,7 @@ async function main() {
         /workflow_dispatch:/.test(syncWorkflowSrc) &&
         /contents: write/.test(syncWorkflowSrc) &&
         /node tools\/sync-coolapk-feeds\.mjs/.test(syncWorkflowSrc) &&
-        /wrangler@4 pages deploy dist/.test(syncWorkflowSrc) &&
+        /wrangler@4(?:\.\d+)* pages deploy dist/.test(syncWorkflowSrc) &&
         /CLOUDFLARE_API_TOKEN/.test(syncWorkflowSrc) &&
         /CLOUDFLARE_ACCOUNT_ID/.test(syncWorkflowSrc) &&
         /steps\.sync\.outputs\.changed == 'true'/.test(syncWorkflowSrc),
@@ -4710,7 +4842,7 @@ async function main() {
         /contents: write/.test(extrasWorkflowSrc) &&
         /GITHUB_TOKEN: \$\{\{ secrets\.GITHUB_TOKEN \}\}/.test(extrasWorkflowSrc) &&
         /node tools\/sync-module-extras\.mjs/.test(extrasWorkflowSrc) &&
-        /wrangler@4 pages deploy dist/.test(extrasWorkflowSrc) &&
+        /wrangler@4(?:\.\d+)* pages deploy dist/.test(extrasWorkflowSrc) &&
         /steps\.sync\.outputs\.changed == 'true'/.test(extrasWorkflowSrc) &&
         /\.\.\/data\/readmes\//.test(appSrc) &&
         /\.\.\/data\/releases\//.test(appSrc) &&
@@ -4856,6 +4988,110 @@ async function main() {
         /\/json\/dispositions\.json/.test(dataSyncSrc) &&
         /EVIDENCE_FILE_RE = \/\^evidence\\\/\[0-9a-f\]\{64\}\\\.json\$\//.test(dataSyncSrc),
       "工作流触发器、同步脚本或部署步骤缺了一项"
+    );
+  }
+
+  /* ------------------------------------------------ 性能专项回归（2026-12-26） */
+  {
+    const perfRoot = resolve(dirname(fileURLToPath(import.meta.url)), "..");
+    const perfIndexHtml = readFileSync(resolve(perfRoot, "public/index.html"), "utf8");
+    const perfBuildSrc = readFileSync(resolve(perfRoot, "tools/build.mjs"), "utf8");
+    check(
+      "首屏按需加载：zipread / moduleprop / markdown 不再静态 import 或 modulepreload，且都有按需 import",
+      !/^import .* from "\.\/zipread\.js";/m.test(appSrc) &&
+        !/^import .* from "\.\/moduleprop\.js";/m.test(appSrc) &&
+        !/^import .* from "\.\/markdown\.js";/m.test(appSrc) &&
+        /import\("\.\/zipread\.js"\)/.test(appSrc) &&
+        /import\("\.\/moduleprop\.js"\)/.test(appSrc) &&
+        /import\("\.\/markdown\.js"\)/.test(appSrc) &&
+        !/modulepreload" href="\.\/scripts\/(zipread|moduleprop|markdown)\.js/.test(perfIndexHtml) &&
+        /modulepreload" href="\.\/scripts\/api\.js"/.test(perfIndexHtml) &&
+        /function renderMarkdown\(md, baseUrl, linkBaseUrl\)/.test(appSrc) &&
+        /art\.innerHTML = renderMdBlocks\(lines, baseUrl, linkBaseUrl\)/.test(appSrc),
+      "首屏又把按需解析模块拖回静态依赖，或 index.html 又给它们加了 modulepreload"
+    );
+    check(
+      "懒加载模块加载失败有兜底：ZIP 解析失败明说、Markdown 失败退回纯文本",
+      /解析组件加载失败，请刷新页面后重试/.test(appSrc) &&
+        /art\.textContent = lines\.join\("\\n"\)/.test(appSrc),
+      "按需 import 没有失败出口，加载失败时用户只看到空白或没反应"
+    );
+    check(
+      "初始化瘦身：筛选控件延迟到首次进入模块商店才构建，说明页不再在 init 无条件重画",
+      /let indexFilterControlsBuilt = false;/.test(appSrc) &&
+        /function ensureIndexFilterControls\(\) \{/.test(appSrc) &&
+        /ensureIndexFilterControls\(\);\n\s+paintIndexFilters\(modules\);/.test(appSrc) &&
+        !/runStep\("buildIndexFilterControls"/.test(appSrc) &&
+        !/runStep\("renderAbout"/.test(appSrc) &&
+        /if \(parseHash\(\)\.name === "about"\) renderAbout\(\);/.test(appSrc),
+      "init 又在启动时构建商店筛选控件或无条件重画说明页"
+    );
+    check(
+      "酷安配图懒加载：有 IntersectionObserver 用共享观察者，无 IO 才退回 scroll/resize 监听（保留可清理）",
+      /let coolapkFeedObserver = null;/.test(appSrc) &&
+        /new IntersectionObserver\(/.test(appSrc) &&
+        /rootMargin: "240px 0px"/.test(appSrc) &&
+        /io\.observe\(fig\)/.test(appSrc) &&
+        /observedBy\.unobserve\(fig\)/.test(appSrc) &&
+        /window\.addEventListener\("scroll", onScroll/.test(appSrc) &&
+        /coolapkFeedObserver\.disconnect\(\)/.test(appSrc),
+      "IntersectionObserver 主路径或老浏览器兜底被改坏，或清理时没断开观察器"
+    );
+    check(
+      "静态 JSON 遵循服务端缓存：readme/releases/coolapk-feeds/同源 index/dispositions/evidence 不再强制 no-cache，跨域仍 no-cache",
+      !/fetchStaticJson[\s\S]{0,400}?cache: "no-cache"/.test(appSrc) &&
+        !/fetchWithTimeout\(\s*target,\s*\{ headers: \{ Accept: "application\/json" \}, cache: "no-cache" \}/.test(apiSrc) &&
+        /function readCacheOpts\(target\) \{/.test(apiSrc) &&
+        /const evidenceInflight = new Map\(\);/.test(apiSrc) &&
+        /evidenceInflight\.get\(f\)/.test(apiSrc) &&
+        /fetchWithTimeout\(url, readCacheOpts\(url\), READ_TIMEOUT_MS\)/.test(apiSrc),
+      "又回到每次强制 no-cache，或证据并发去重被删掉"
+    );
+    check(
+      "复审修复：Pages 缺失资源返回真 404、表情通配不再 7 天缓存、同步工作流共用同一部署并发组",
+      existsSync(resolve(perfRoot, "public/404.html")) &&
+        /\/assets\/coolapk_emojis\/\*\n\s+Cache-Control: public, max-age=86400, must-revalidate/.test(
+          readFileSync(resolve(perfRoot, "public/_headers"), "utf8")
+        ) &&
+        ["sync-coolapk-feeds.yml", "sync-module-data.yml", "sync-module-extras.yml"].every((f) =>
+          /group: pages-sync-deploy/.test(readFileSync(resolve(perfRoot, ".github/workflows", f), "utf8"))
+        ) &&
+        /if \(state\.file !== file \|\| !state\.cards\.includes\(card\)\) return;/.test(appSrc) &&
+        /state\.pendingSwitch = "";/.test(appSrc),
+      "404.html 缺失、表情仍按 7 天通配缓存、同步工作流并发组不一致，或解析取消竞态修复被回退"
+    );
+    check(
+      "构建期压缩 HTML：只删注释/行首尾空白并保护 pre/textarea/script/style",
+      /function minifyHtml\(source\) \{/.test(perfBuildSrc) &&
+        perfBuildSrc.includes("<(pre|textarea|script|style)") &&
+        perfBuildSrc.includes("<!--(?!\\s*\\[if)[\\s\\S]*?-->") &&
+        /ext !== "\.html"/.test(perfBuildSrc),
+      "build.mjs 没有 HTML 压缩阶段，或删掉了保护块"
+    );
+    // 用与 build.mjs 相同的规则模拟压缩一次：确认关键内容与 script 标签不被破坏、体积确实变小。
+    const perfMinHtml = (() => {
+      const kept = [];
+      const masked = perfIndexHtml.replace(/<(pre|textarea|script|style)\b[^>]*>[\s\S]*?<\/\1\s*>/gi, (m) => {
+        kept.push(m);
+        return `\u0000${kept.length - 1}\u0000`;
+      });
+      const out = masked
+        .replace(/<!--(?!\s*\[if)[\s\S]*?-->/g, "")
+        .replace(/^[ \t]+/gm, "")
+        .replace(/[ \t]+$/gm, "")
+        .replace(/\n{2,}/g, "\n")
+        .replace(/^\n+/, "")
+        .replace(/\n+$/, "");
+      return out.replace(/\u0000(\d+)\u0000/g, (_, i) => kept[Number(i)]) + "\n";
+    })();
+    check(
+      "HTML 压缩结果完好：体积明显变小、script 标签数量不变、脚本引用原样、注释清空",
+      perfMinHtml.length < perfIndexHtml.length - 3000 &&
+        (perfMinHtml.match(/<script\b/g) || []).length === (perfIndexHtml.match(/<script\b/g) || []).length &&
+        /src="\.\/scripts\/boot-theme\.js"/.test(perfMinHtml) &&
+        /src="\.\/scripts\/app\.js"/.test(perfMinHtml) &&
+        !/<!--/.test(perfMinHtml),
+      "HTML 压缩把脚本引用或结构弄坏了，或省下的体积远小于预期"
     );
   }
 

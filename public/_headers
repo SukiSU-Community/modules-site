@@ -12,13 +12,16 @@
 # JS / CSS 的文件名不带内容哈希，继续走 ETag 协商（304 只有 ~300 B，比缓存错版本便宜得多）。
 # HTML 不走 ETag —— Pages 对 .html 直出 `max-age=0, must-revalidate`，本来就不缓存。
 
-# 全站安全响应头。CSP 里 script-src 暂带 'unsafe-inline'：index.html 还有两枚首屏
-# 内联脚本（主题预绘、身份档预绘）尚未外置；把它们移成外部脚本后即可去掉该关键字。
+# 全站安全响应头。CSP 收紧（P3-37 / P3-45）：index.html 的两枚首屏内联脚本已外置为
+# scripts/boot-theme.js、scripts/boot-auth.js，turnstile.html 的 <style> 与 style 属性也已外置为
+# styles/turnstile.css —— 全站不再有任何内联脚本/内联样式，因此 script-src 与 style-src 都不再放 'unsafe-inline'。
+# 若以后新增内联脚本，请改外置文件，不要把这个关键字加回来。
 # connect-src / img-src 放开 https: 是因为后端地址、索引地址、头像主机均可配置。
 
 /*
-  Content-Security-Policy: default-src 'self'; object-src 'none'; script-src 'self' 'unsafe-inline' https://challenges.cloudflare.com; style-src 'self' 'unsafe-inline'; img-src 'self' https: data:; font-src 'self' data:; connect-src 'self' https:; frame-src https://challenges.cloudflare.com; base-uri 'self'; form-action 'self'
+  Content-Security-Policy: default-src 'self'; object-src 'none'; script-src 'self' https://challenges.cloudflare.com; style-src 'self'; img-src 'self' https: data:; font-src 'self' data:; connect-src 'self' https:; frame-src https://challenges.cloudflare.com; worker-src 'self'; frame-ancestors 'none'; base-uri 'self'; form-action 'self'
   X-Frame-Options: DENY
+  X-Content-Type-Options: nosniff
   Referrer-Policy: no-referrer
 
 /fonts/chakrapetch-600.woff2
@@ -35,6 +38,14 @@
 
 /fonts/plexmono-600.woff2
   Cache-Control: public, max-age=31536000, immutable
+
+# 酷安内置表情 WebP：141 个文件名随站点打包、内容不随版本变化（短码表在
+# public/scripts/coolapk-emoji.js，资源路径 /assets/coolapk_emojis/<file>.webp）。
+# 不设 7 天长缓存：路径是通配的，若某个表情文件缺失，Pages 会把 404 命中通配头按长 TTL 缓存，
+# 后续补齐同一路径时用户长时间读不到；1 天后重新验证（命中 ETag 走 304）足够省请求。
+# 缺失路径同时由 public/404.html 返回真正的 404，不再回 200 的 index.html 冒充资源。
+/assets/coolapk_emojis/*
+  Cache-Control: public, max-age=86400, must-revalidate
 
 # 酷安原帖静态同步数据：GitHub Actions 每几小时可能更新一次，所以只短缓存 5 分钟并允许重新验证，
 # 既不反复拉大 JSON，又不会让浏览器长期停在旧正文上。
@@ -53,5 +64,16 @@
   Access-Control-Allow-Origin: *
 
 /data/evidence/*
+  Cache-Control: public, max-age=300, must-revalidate
+  Access-Control-Allow-Origin: *
+
+# README / Releases 静态同步数据（tools/sync-module-extras.mjs）：GitHub Actions 每 6 小时
+# 兜底刷新一次。管理器 App 的 ModuleRepoApi 也会直接读取这两类静态快照，因此同样放开跨域；
+# 5 分钟短缓存 + 重新验证，避免 Actions 重新生成后边缘节点/浏览器还拿旧副本。
+/data/readmes/*
+  Cache-Control: public, max-age=300, must-revalidate
+  Access-Control-Allow-Origin: *
+
+/data/releases/*
   Cache-Control: public, max-age=300, must-revalidate
   Access-Control-Allow-Origin: *

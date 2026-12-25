@@ -1,5 +1,7 @@
 # 构建产物：node tools/build.mjs 由 public/ 复制生成
 dist/
+# 构建中的临时目录（build.mjs 成功后整体换名成 dist/，失败会自己清掉；这里兜底防误提交）
+dist.tmp-*/
 
 # wrangler 的本地状态（部署缓存/账号缓存），跟构建产物一样不该进仓库
 .wrangler/

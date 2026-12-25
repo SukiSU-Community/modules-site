@@ -5,6 +5,7 @@ import {
   IS_TURNSTILE_CONFIGURED,
   IS_UID_VERIFY_ON,
 } from "./config.js";
+import { normalizeEditsView } from "./coedit-model.js";
 
 export class BackendError extends Error {
   constructor(kind, message, detail, extra) {
@@ -21,6 +22,13 @@ export class BackendError extends Error {
 
 /** 整包 sha256 的形状：64 位小写十六进制。批量声明里逐枚强制（§16 第 1 句）。 */
 export const SHA256_HEX_RE = /^[0-9a-f]{64}$/;
+
+/**
+ * 版本代号：非负整数、最长 12 位、无前导零（"0001" 不收）—— 与 Worker 的 VERSION_CODE_RE 逐字一致。
+ * 以前前端六处各写各的 `/^\d+$/`（"0001"、"99999999999999999999" 都能过前端这一格），
+ * 到后端才被 400 拒掉；现在全站只认这一条正则。
+ */
+export const VERSION_CODE_RE = /^(0|[1-9][0-9]{0,11})$/;
 
 // /check 的四种 status，以及对应的界面提示。
 // 这个端点任何情况都返回 HTTP 200，客户端只读 status，不看状态码。
@@ -433,6 +441,23 @@ export const SUBMIT_ERROR_TEXT = {
     owner: "us",
     text: "服务端已完成判定，但无法将举报写入记录（内部存储写入失败）。这不视为已受理：判定未落记录即未生效。请重试；若反复出现，请将服务端原始提示反馈给站点。",
   },
+  // ↓ 以下四条来自具体请求的通用失败（多个端点共用同一枚码）：归到某一侧后文案才说得清「谁去改」。
+  invalid_content_type: {
+    owner: "us",
+    text: "服务端收到的请求头不是 application/json。前端所有请求都会带这个请求头；出现此提示说明转发层改写了请求头，属于本站问题——无需修改你的文件或签名，请把这一句原样发给站点。",
+  },
+  invalid_body: {
+    owner: "us",
+    text: "服务端无法读取本次请求的内容（请求体不是合法 JSON，或字段形状不符合约定）。若是偶发的网络截断，重试一次即可；若反复出现，说明前后端字段口径不一致，属于本站问题，无需修改你的材料，请把这一句原样发给站点。",
+  },
+  report_config_missing: {
+    owner: "us",
+    text: "服务端尚未配置举报记账与限流所需的存储，这条举报没有被受理。这是本站的配置问题，你不需要修改任何内容；请把这一句原样发给站点。",
+  },
+  report_rate_limited: {
+    owner: "you",
+    text: "举报太频繁：同一 IP 每小时可提交的举报条数，或同一酷安 UID 每小时可提交的条数已达上限（与上传的 5 次/小时是两根独立的桶，互不占用）。请把要指控的多枚证据合并成一条举报，或稍后再来。",
+  },
 };
 
 /**
@@ -444,26 +469,41 @@ export const SUBMIT_ERROR_TEXT = {
  * 两个码说的是完全不同的两件事，凭状态码猜一个等于把「我们查不出来」说成「你不是本人」。
  * 表外的 403 就照 serviceSideHint 说「拒了但没归到哪一种」，那是实话。
  */
-function backendFailure(status, json, body) {
+function backendFailure(status, json, body, scene = "upload") {
   const code = json && typeof json.code === "string" ? json.code : "";
   const known = SUBMIT_ERROR_TEXT[code];
   const reason = (json && readReason(json)) || stripHtml(body) || "";
-  const detail = known ? known.text : serviceSideHint(status, reason);
+  const detail = known ? known.text : serviceSideHint(status, reason, scene);
   return new BackendError(
     "rejected",
-      `${detail}${reason ? `。服务端原话：「${reason}」` : `（HTTP ${status}，服务端未提供原因）`}`,
+    `${detail}${reason ? `。服务端原话：「${reason}」` : `（HTTP ${status}，服务端未提供原因）`}`,
     body,
     { code, owner: known ? known.owner : status >= 500 ? "us" : "unknown" }
   );
 }
 
-/** 没有 code 时**不许替用户猜原因**：按 HTTP 段说是哪一侧的问题，剩下的交回服务端原话。 */
-function serviceSideHint(status, reason) {
+/**
+ * 没有 code 时**不许替用户猜原因**：按 HTTP 段说是哪一侧的问题，剩下的交回服务端原话。
+ * 文案按场景（upload 投稿 / report 举报 / identity 身份 / 其它）分开写：
+ * 以前无论哪个接口都写成「拒绝了本次上传」，于是举报页上的 403 会告诉用户「服务端拒绝了本次上传」。
+ */
+const SCENE_NOUN = {
+  upload: "本次上传",
+  report: "本次举报",
+  identity: "本次身份核实",
+  comment: "本次评论",
+  edit: "本次资料修改",
+  vote: "本次投票",
+};
+function serviceSideHint(status, reason, scene = "upload") {
+  const noun = SCENE_NOUN[scene] || "本次请求";
   if (status >= 500) {
-  return "后端自身错误（5xx）。这是本站问题：你的安装包与签名均无需修改，请稍后重试；若持续出现，请将本提示反馈给站点。";
+    return scene === "upload"
+      ? "后端自身错误（5xx）。这是本站问题：你的安装包与签名均无需修改，请稍后重试；若持续出现，请将本提示反馈给站点。"
+      : `后端自身错误（5xx）。这是本站问题：${noun}的材料无需修改，请稍后重试；若持续出现，请将本提示反馈给站点。`;
   }
-  if (reason) return "服务端拒绝了本次上传，但该错误未能归入具体类别。";
-  return "服务端拒绝了本次上传。";
+  if (reason) return `服务端拒绝了${noun}，但该错误未能归入具体类别。`;
+  return `服务端拒绝了${noun}。`;
 }
 
 /**
@@ -528,7 +568,7 @@ export async function reportModule(body) {
       url("/report"),
       {
         method: "POST",
-        headers: { "content-type": "application/json" },
+        headers: { "content-type": "application/json", Accept: "application/json" },
         body: JSON.stringify(body),
       },
       READ_TIMEOUT_MS
@@ -543,7 +583,7 @@ export async function reportModule(body) {
   } catch {
     json = null;
   }
-  if (!res.ok) throw backendFailure(res.status, json, text);
+  if (!res.ok) throw backendFailure(res.status, json, text, "report");
   return json;
 }
 
@@ -564,7 +604,7 @@ export async function reportModule(body) {
  * 逐枚落状态用 `single` 那条路兜底（上面那个端点今天就在跑），所以后端还没上批量这一条时
  * 这里退回逐枚 GET，功能不降级、只是多打几个请求。
  *
- * 返回值从 `statuses: Map<id, status字符串>` 改成 `statuses: Map<id, {status, updateEligible, updateReason}>`：
+ * 返回值从 `statuses: Map<id, status字符串>` 改成 `statuses: Map<key, {status, updateEligible, updateReason}>`（key = `id\0versionCode`，无版本代号时为 id）：
  * 归属那一格与 status 属于**同一次判定**，分两个 Map 返回就迟早有一处只读了一个。
  * 调用点只有 app.js 的 runBatchCheck 一处，改形状比给字符串挂属性安全。
  */
@@ -603,7 +643,9 @@ export async function checkModulesBatch(modules) {
     const rows = json && Array.isArray(json.results) ? json.results : null;
   if (!rows) return { statuses: new Map(), why: "批量查重的响应中没有 results 数组", via: "single" };
     const statuses = new Map();
-    for (const row of rows) {
+    const asked = payload.modules;
+    for (let i = 0; i < rows.length; i++) {
+      const row = rows[i];
       if (!row || typeof row.id !== "string") continue;
       if (!(typeof row.status === "string" && CHECK_STATUS[row.status])) continue;
       // 归属三态与 GET 那条同一个读法：只有后端明确给 true/false 才写进来，
@@ -611,7 +653,18 @@ export async function checkModulesBatch(modules) {
       let updateEligible = null;
       if (row.update_eligible === true || row.update_eligible === false) updateEligible = row.update_eligible;
       const updateReason = typeof row.reason === "string" ? row.reason : "";
-      statuses.set(row.id, { status: row.status, updateEligible, updateReason });
+      // 结论必须按 (id, versionCode) 配对，不能只按 id：同一套里可能有两张同 id 不同版本代号的卡，
+      // 只按 id 建 Map 后一张会把前一张的结论盖掉（两张都显示成后一张的结果）。
+      // 后端按请求顺序逐条回，且新后端会回 version_code；老后端没回时按同位置回填。
+      const askedOne = asked[i] && asked[i].id === row.id ? asked[i] : null;
+      const vc =
+        row.version_code !== undefined && row.version_code !== null
+          ? String(row.version_code)
+          : askedOne
+            ? String(askedOne.versionCode)
+            : "";
+      const key = vc !== "" ? `${row.id}\u0000${vc}` : row.id;
+      statuses.set(key, { status: row.status, updateEligible, updateReason });
     }
     return { statuses, why: "", via: "batch" };
   } catch {
@@ -1040,7 +1093,9 @@ export async function fetchCoolapkFeed(source) {
   try {
     res = await fetchWithTimeout(
       target,
-      { headers: { Accept: "application/json" }, cache: "no-cache" },
+      // 不强制 no-cache：/data/coolapk-feeds/* 由 _headers 给 max-age=300，
+      // 5 分钟内重新打开同一模块详情可直接用浏览器缓存。
+      { headers: { Accept: "application/json" } },
       READ_TIMEOUT_MS
     );
   } catch {
@@ -1193,10 +1248,11 @@ export async function lookupCoolapkUser(uid) {
     return { status: "unavailable" };
   }
   if (!res.ok) {
-    // 非 2xx（最常见是 404：后端压根还没实现这个端点）意味着「没有核实能力」，
-    // 不是「这次没核实成」。两者在界面上必须分开：前者要写「未经核实」，
-    // 后者才写「暂时无法核实」。混在一起会让人以为再等等就好。
-    return { status: "self_reported", uid };
+    // 只有 404（端点未实现 / 用户不存在）才是「没有核实能力 ⇒ 退回自报」；
+    // 5xx / 429 / 403 等是「这一次没核实成」，必须归到 unavailable（暂时无法核实）。
+    // 以前所有非 2xx 一律归 self_reported，一次后端抖动就能让已经核实过的人显示成「未经核实」。
+    if (res.status === 404) return { status: "self_reported", uid };
+    return { status: "unavailable" };
   }
   let json;
   try {
@@ -1311,7 +1367,7 @@ export async function checkSession(token) {
     ok: true,
     uid: json.uid === undefined || json.uid === null ? "" : String(json.uid),
     nickname: typeof json.nickname === "string" ? json.nickname : "",
-    avatar: typeof json.avatar === "string" ? json.avatar : "",
+    avatar: httpUrl(json.avatar),
     level: json.level === undefined || json.level === null ? null : json.level,
     expiresAt: Number(json.expiresAt) || 0,
   };
@@ -1411,7 +1467,7 @@ export async function issueIdentitySession(body) {
   } catch {
     json = null;
   }
-  if (!res.ok) throw backendFailure(res.status, json, text);
+  if (!res.ok) throw backendFailure(res.status, json, text, "identity");
   const session = json && json.session && typeof json.session.token === "string" ? json.session : null;
   if (!json || json.ok !== true || !session || !SESSION_TOKEN_RE.test(session.token)) {
     throw new BackendError(
@@ -1428,7 +1484,7 @@ export async function issueIdentitySession(body) {
     identity: {
       uid,
       nickname: typeof id.nickname === "string" ? id.nickname : "",
-      avatar: typeof id.avatar === "string" ? id.avatar : "",
+      avatar: httpUrl(id.avatar),
       level: id.level === undefined ? null : id.level,
     },
   };
@@ -1489,11 +1545,15 @@ export async function fetchMine(token) {
       version: row.version === undefined || row.version === null ? "" : String(row.version),
       versionCode: row.versionCode === undefined || row.versionCode === null ? "" : String(row.versionCode),
       sha256: typeof row.sha256 === "string" ? row.sha256 : "",
-      // 记录页想要的两样（PR 链接 / 最近一次提交时间）后端今天还没回：**回来了才带上**，
-      // 没回就留空由页面「有就显示」—— 绝不在这里编一个时间或拼一条 PR 地址，
-      // 那种看起来像真数据的假字段，比空着难查得多。
+      // 三样后端都可能没回（旧部署）：回来了才带上，没回就留空由页面「有就显示」——
+      // 绝不在这里编一个时间或拼一条 PR 地址。
       pr: typeof row.pr === "string" ? row.pr : "",
+      // 后端一直把最近提交时间放在 `time`（毫秒数字，与索引 versions[].time 同单位）；
+      // 老前端只认 submittedAt 字符串，于是「最近提交」永远不显示。现在两个都认：time 优先。
+      time: Number.isFinite(Number(row.time)) && Number(row.time) > 0 ? Math.floor(Number(row.time)) : 0,
       submittedAt: typeof row.submittedAt === "string" ? row.submittedAt : "",
+      // 源码仓库：以前 /mine 没回、前端却去读 row.repoUrl，预填那一格永远是空的。
+      repoUrl: typeof row.repoUrl === "string" ? row.repoUrl : "",
       // 投稿过的版本：只认字符串/数字组成的数组，其余一律当没给。
       versions: Array.isArray(row.versions)
         ? row.versions.filter((v) => typeof v === "string" || typeof v === "number").map((v) => String(v))
@@ -1566,6 +1626,27 @@ export async function fetchServiceLimits() {
         perUidPerHour: pickIn(rl, "perUidPerHour"),
       }
     : null;
+  /* 评论口径同样由 GET / 自报（commentLimits）：前端只在后端没自报时沿用默认占位值，
+     拿到后立刻写进 COMMENT_LIMITS，页面按最新数字渲染与校验（不再各处硬编码 500 / 60 / 50）。 */
+  const cl = json && typeof json.commentLimits === "object" ? json.commentLimits : null;
+  if (cl) {
+    const mc = pickIn(cl, "maxChars");
+    const mn = pickIn(cl, "minChars");
+    const isec = pickIn(cl, "moduleIntervalSec");
+    const daily = pickIn(cl, "dailyLimit");
+    if (mc !== null) COMMENT_LIMITS.maxChars = mc;
+    if (mn !== null) COMMENT_LIMITS.minChars = mn;
+    if (isec !== null) COMMENT_LIMITS.moduleIntervalSec = isec;
+    if (daily !== null) COMMENT_LIMITS.dailyLimit = daily;
+    out.comment = {
+      maxChars: COMMENT_LIMITS.maxChars,
+      minChars: COMMENT_LIMITS.minChars,
+      moduleIntervalSec: COMMENT_LIMITS.moduleIntervalSec,
+      dailyLimit: COMMENT_LIMITS.dailyLimit,
+    };
+  } else {
+    out.comment = null;
+  }
   out.fields = {
     maxBytes: out.maxBytes !== null,
     maxTotalBytes: out.maxTotalBytes !== null,
@@ -1598,27 +1679,58 @@ function httpUrl(value) {
  */
 const FRESH = { method: "GET", cache: "no-cache" };
 
-/** 拉公开索引（MMRL 格式）并归一化。 */export async function fetchIndex() {
+/**
+ * 同源静态数据用浏览器默认缓存策略：由服务端 `Cache-Control` 决定新鲜度
+ * （_headers 对 index / dispositions 给 60s、对 readme / releases / evidence 给 300s），
+ * 有效期内再次打开页面不会重复发请求；跨域地址（对方可能给 7 天长缓存）仍用 FRESH。
+ */
+const CACHEABLE = { method: "GET" };
+function readCacheOpts(target) {
+  try {
+    if (typeof location !== "undefined" && new URL(target, location.href).origin === location.origin) {
+      return CACHEABLE;
+    }
+  } catch {
+    /* 不是合法 URL 就按旧策略走 */
+  }
+  return FRESH;
+}
+
+/** 拉公开索引（MMRL 格式）并归一化。 */
+export async function fetchIndex() {
   if (!CONFIG.INDEX_URL.trim()) {
     throw new BackendError("not-configured", "公开索引地址还没配置：请在 config.js 填入 INDEX_URL。");
   }
-  let res;
-  try {
-    res = await fetchWithTimeout(CONFIG.INDEX_URL, FRESH, READ_TIMEOUT_MS);
-  } catch {
-    throw new BackendError(
-      "network",
-      "无法读取公开索引。可能是地址写错、该主机不允许浏览器跨域读取，或网络不通。"
-    );
+  // 主链路是静态快照（不占 Worker 额度）；只有它取不到时才退回同源 Worker 镜像 /api/index.json，
+  // 且只在失败这一下多花 1 次 Worker 请求 —— 静态链路出故障时页面不至于整页空白。
+  const targets = [CONFIG.INDEX_URL.trim()];
+  if (IS_API_CONFIGURED) targets.push(url("/index.json"));
+  let lastErr = null;
+  for (const target of targets) {
+    let res;
+    try {
+      res = await fetchWithTimeout(target, readCacheOpts(target), READ_TIMEOUT_MS);
+    } catch {
+      lastErr = new BackendError(
+        "network",
+        "无法读取公开索引。可能是地址写错、该主机不允许浏览器跨域读取，或网络不通。"
+      );
+      continue;
+    }
+    if (!res.ok) {
+      lastErr = new BackendError("bad-response", `索引返回 HTTP ${res.status}。`);
+      continue;
+    }
+    let json;
+    try {
+      json = await res.json();
+    } catch {
+      lastErr = new BackendError("bad-response", "索引不是合法 JSON，没法解析。");
+      continue;
+    }
+    return normalizeIndex(json);
   }
-  if (!res.ok) throw new BackendError("bad-response", `索引返回 HTTP ${res.status}。`);
-  let json;
-  try {
-    json = await res.json();
-  } catch {
-    throw new BackendError("bad-response", "索引不是合法 JSON，没法解析。");
-  }
-  return normalizeIndex(json);
+  throw lastErr || new BackendError("network", "无法读取公开索引。");
 }
 
 /**
@@ -2026,12 +2138,16 @@ export function evidenceUrlFor(file) {
 }
 
 const evidenceCache = new Map();
+// 同一份证据被两处同时点开时只发一次请求（并发去重）。
+const evidenceInflight = new Map();
 // 证据缓存上限：一份几十 KB，遍历大量处置卡片后不能只增不减。超限时淘汰最早插入的一条。
 const EVIDENCE_CACHE_MAX = 50;
+// 失败结果（网络抖 / 5xx）只缓存 30 秒：以前一次失败会在这个标签页里记一辈子，点「重试」也没用。
+const EVIDENCE_FAIL_TTL_MS = 30 * 1000;
 
 function evidenceCacheSet(key, value) {
   evidenceCache.delete(key); // 命中后重写以刷新位置（Map 按插入序遍历）
-  evidenceCache.set(key, value);
+  evidenceCache.set(key, { value, at: Date.now() });
   if (evidenceCache.size > EVIDENCE_CACHE_MAX) {
     evidenceCache.delete(evidenceCache.keys().next().value);
   }
@@ -2047,26 +2163,36 @@ export async function fetchEvidence(file) {
   if (!LEDGER_EVIDENCE_FILE_RE.test(f)) {
     return { ok: false, reason: "公示里这一格的文件名不是 `evidence/<64 位十六进制>.json` 的形状，本页不去取它。" };
   }
-  if (evidenceCache.has(f)) return evidenceCache.get(f);
-  const url = evidenceUrlFor(f);
-  if (!url) {
-    const r = { ok: false, reason: "处置公示的地址还没确定，证据文件也就没有可推的目录。" };
-    evidenceCacheSet(f, r);
-    return r;
-  }
-  let out;
-  try {
-    const res = await fetchWithTimeout(url, FRESH, READ_TIMEOUT_MS);
-    if (!res.ok) {
-      out = { ok: false, reason: `取不到 ${f}（HTTP ${res.status}）。可能是那条处置的证据还没合进默认分支，或镜像端点还没有这一条路。`, url };
-    } else {
-      out = { ok: true, data: await res.json(), url };
+  const hit = evidenceCache.get(f);
+  if (hit && (hit.value.ok === true || Date.now() - hit.at < EVIDENCE_FAIL_TTL_MS)) return hit.value;
+  const pending = evidenceInflight.get(f);
+  if (pending) return pending;
+  const task = (async () => {
+    const url = evidenceUrlFor(f);
+    if (!url) {
+      const r = { ok: false, reason: "处置公示的地址还没确定，证据文件也就没有可推的目录。" };
+      evidenceCacheSet(f, r);
+      return r;
     }
-  } catch {
-    out = { ok: false, reason: `取 ${f} 时请求没成功（网络或跨域）。`, url };
-  }
-  evidenceCacheSet(f, out);
-  return out;
+    let out;
+    try {
+      // 同源 /data/evidence/* 由 _headers 给 max-age=300，交给浏览器缓存；跨域仍走 no-cache。
+      const res = await fetchWithTimeout(url, readCacheOpts(url), READ_TIMEOUT_MS);
+      if (!res.ok) {
+        out = { ok: false, reason: `取不到 ${f}（HTTP ${res.status}）。可能是那条处置的证据还没合进默认分支，或镜像端点还没有这一条路。`, url };
+      } else {
+        out = { ok: true, data: await res.json(), url };
+      }
+    } catch {
+      out = { ok: false, reason: `取 ${f} 时请求没成功（网络或跨域）。`, url };
+    }
+    evidenceCacheSet(f, out);
+    return out;
+  })().finally(() => {
+    evidenceInflight.delete(f);
+  });
+  evidenceInflight.set(f, task);
+  return task;
 }
 
 export async function fetchDispositions() {
@@ -2077,34 +2203,51 @@ export async function fetchDispositions() {
       "处置公示地址还没确定：请在 config.js 填入 INDEX_URL（公示按同目录推导）或 DISPOSITIONS_URL。"
     );
   }
-  let res;
-  try {
-    res = await fetchWithTimeout(target, FRESH, READ_TIMEOUT_MS);
-  } catch {
-    throw new BackendError(
-      "network",
-      "无法读取处置公示。可能是地址写错、该主机不允许浏览器跨域读取，或网络不通。"
-    );
+  // 同 fetchIndex：静态快照优先，取不到时才退回同源 Worker 镜像 /api/dispositions.json（只失败时多 1 次请求）。
+  const targets = [target];
+  if (IS_API_CONFIGURED) targets.push(url("/dispositions.json"));
+  let lastErr = null;
+  for (const t of targets) {
+    let res;
+    try {
+      res = await fetchWithTimeout(t, readCacheOpts(t), READ_TIMEOUT_MS);
+    } catch {
+      lastErr = new BackendError(
+        "network",
+        "无法读取处置公示。可能是地址写错、该主机不允许浏览器跨域读取，或网络不通。"
+      );
+      continue;
+    }
+    if (!res.ok) {
+      lastErr = new BackendError("bad-response", `处置公示返回 HTTP ${res.status}。`);
+      continue;
+    }
+    let json;
+    try {
+      json = await res.json();
+    } catch {
+      lastErr = new BackendError("bad-response", "处置公示不是合法 JSON，没法解析。");
+      continue;
+    }
+    return normalizeDispositions(json);
   }
-  if (!res.ok) throw new BackendError("bad-response", `处置公示返回 HTTP ${res.status}。`);
-  let json;
-  try {
-    json = await res.json();
-  } catch {
-    throw new BackendError("bad-response", "处置公示不是合法 JSON，没法解析。");
-  }
-  return normalizeDispositions(json);
+  throw lastErr || new BackendError("network", "无法读取处置公示。");
 }
 
 /* ------------------------------------------------------ 模块评论与点赞 */
 
 /**
- * 一条评论的字数上限。
- *
- * 界面的实时计数与发送前校验都读这一份；真正的裁决仍在服务端（它回 400/403 就照它说的显示）。
- * 前端不拦这一下，用户就会打完一长段才知道白打了。
+ * 评论口径（默认值只是「后端还没自报」时的占位，不是唯一口径）：
+ * fetchServiceLimits 拿到 GET / 的 commentLimits 后原地覆盖下面这四个数，
+ * 页面的计数、占位文案、校验与 429 兜底句都从这一个对象现读 —— 后端改口径这里自动跟上。
+ * 真正的裁决仍在服务端（它回 429/403 就照它说的显示）。
  */
-export const COMMENT_MAX = 500;
+export const COMMENT_LIMITS = {
+  minChars: 1,
+  maxChars: 500,
+  moduleIntervalSec: 60,
+  dailyLimit: 50,
+};
 
 // 互动请求的闸。与 SESSION_TIMEOUT_MS 分开：那两条是启动时的后台自检，可以等 8 秒；
 // 这一条背后是用户按了「发布」之后在等结果，等太久不如早点回一句「稍后再试」。
@@ -2156,6 +2299,10 @@ export function normalizeComment(raw) {
     // 保留这个布尔，界面才知道该画「该评论已删除」而不是一个空盒子。
     deleted: raw.deleted === true,
     createdAt: commentStampMs(raw.created_at),
+    // 楼中楼：回复对象是谁、挂在谁下面（后端有就带，没有就是空串/空）。
+    parentId: raw.parent_id === undefined || raw.parent_id === null ? "" : String(raw.parent_id),
+    replyToUid: raw.reply_to_uid === undefined || raw.reply_to_uid === null ? "" : String(raw.reply_to_uid),
+    replyToNickname: typeof raw.reply_to_nickname === "string" ? raw.reply_to_nickname : "",
     replies: Array.isArray(raw.replies) ? raw.replies.filter(Boolean).map(normalizeComment).filter(Boolean) : [],
   };
 }
@@ -2238,9 +2385,9 @@ export async function fetchComments(moduleId, options = {}) {
   if (!res.ok) {
     return {
       ok: false,
-      code: res.status >= 500 ? "server" : "bad",
+      code: res.status === 429 ? "rate" : res.status >= 500 ? "server" : "bad",
       status: res.status,
-      message: engageMessage(json, text, "评论没读出来，稍后再试。"),
+      message: engageMessage(json, text, res.status === 429 ? "评论读得太频繁了，稍等一会儿再试。" : "评论没读出来，稍后再试。"),
     };
   }
   if (!json || json.ok !== true) {
@@ -2264,8 +2411,10 @@ export async function postComment(moduleId, content, token) {
   const body = String(content || "").trim();
   if (!id) return { ok: false, code: "bad", message: "缺少模块 ID，发不了评论。" };
   if (!body) return { ok: false, code: "bad", message: "评论内容不能为空。" };
-  if (body.length > COMMENT_MAX) {
-    return { ok: false, code: "bad", message: `评论最多 ${COMMENT_MAX} 字，现在 ${body.length} 字。` };
+  // 按码点计长度（emoji 算 1 个字），与后端 [...str].length 同口径。
+  const bodyLen = Array.from(body).length;
+  if (bodyLen > COMMENT_LIMITS.maxChars) {
+    return { ok: false, code: "bad", message: `评论最多 ${COMMENT_LIMITS.maxChars} 字，现在 ${bodyLen} 字。` };
   }
   const t = String(token || "").trim();
   if (!SESSION_TOKEN_RE.test(t)) return { ok: false, code: "auth", message: "验证酷安身份后可评论。" };
@@ -2308,7 +2457,8 @@ export async function postComment(moduleId, content, token) {
     return { ok: false, code: "sensitive", message: engageMessage(json, text, "评论里有不适合发布的内容，换个说法再试。") };
   }
   if (res.status === 429) {
-    return { ok: false, code: "rate", message: engageMessage(json, text, "发得太频繁了：同一模块 60 秒一条，每天最多 50 条。") };
+    const fallback = `发得太频繁了：同一模块 ${COMMENT_LIMITS.moduleIntervalSec} 秒一条，每天最多 ${COMMENT_LIMITS.dailyLimit} 条。`;
+    return { ok: false, code: (json && typeof json.code === "string" && json.code) || "rate", message: engageMessage(json, text, fallback) };
   }
   if (res.status === 404) {
     // 两种 404 长得一样：端点没上线，或模块在服务端索引里不存在。前者是「功能没有」，
@@ -2359,6 +2509,8 @@ export async function fetchMyLikes(token) {
     return { ok: false, code: "network" };
   }
   if (res.status === 401) return { ok: false, code: "auth" };
+  // 403 是「令牌有效但没权限」（例如被限流/封禁），既不是服务器故障也不等于令牌失效：单独一档。
+  if (res.status === 403) return { ok: false, code: "denied", status: 403 };
   if (res.status === 404 || res.status === 405) return { ok: false, code: "off", status: res.status };
   if (!res.ok) return { ok: false, code: "server", status: res.status };
   const { json } = await readEngageBody(res);
@@ -2487,7 +2639,9 @@ export async function fetchModuleEdits(moduleId, token) {
   if (!res.ok || !json || json.ok !== true) {
     return { ok: false, code: (json && json.code) || "server", status: res.status, message: engageMessage(json, text, "资料记录读取失败，请稍后重试。") };
   }
-  return { ok: true, data: json };
+  const data = normalizeEditsView(json);
+  if (!data) return { ok: false, code: "bad", status: res.status, message: "资料记录格式无法识别，请稍后重试。" };
+  return { ok: true, data };
 }
 
 /** `POST /edits`：提交一组单字段变更（changes: { field: { from, to } }）与修改理由。 */
@@ -2495,6 +2649,24 @@ export async function submitModuleEdit({ token, moduleId, changes, reason }) {
   const t = String(token || "").trim();
   if (!SESSION_TOKEN_RE.test(t)) return { ok: false, code: "auth", message: "需要先核实酷安身份。" };
   if (!IS_API_CONFIGURED) return { ok: false, code: "off", message: "后端地址尚未配置。" };
+  // 入参归一与形状校验（前端先挡一道明显不对的请求，裁决仍在服务端）：
+  // module_id / reason / 各字段 from,to 一律 trim；changes 必须是普通对象，键只能落在七个可编辑字段里，
+  // 每个值必须是 { from: string, to: string }。以前原样 JSON.stringify 出去，空字段名 / 非字符串要到后端才 400。
+  const modId = String(moduleId || "").trim();
+  if (!modId) return { ok: false, code: "bad", message: "缺少模块 ID。" };
+  const why = String(reason == null ? "" : reason).trim();
+  if (why.length < 2) return { ok: false, code: "bad", message: "请填写修改理由（至少 2 个字）。" };
+  if (!changes || typeof changes !== "object" || Array.isArray(changes)) return { ok: false, code: "bad", message: "提交的修改内容格式不对。" };
+  const clean = {};
+  const EDITABLE = ["description", "author", "authorCoolapkUrl", "authorGithubUrl", "name", "source", "repoUrl"];
+  for (const [key, val] of Object.entries(changes)) {
+    if (!EDITABLE.includes(key)) return { ok: false, code: "bad", message: `不支持修改的字段：${key}` };
+    if (!val || typeof val !== "object" || Array.isArray(val) || typeof val.from !== "string" || typeof val.to !== "string") {
+      return { ok: false, code: "bad", message: `字段 ${key} 的修改格式不对（应为 { from, to } 字符串）。` };
+    }
+    clean[key] = { from: val.from.trim(), to: val.to.trim() };
+  }
+  if (!Object.keys(clean).length) return { ok: false, code: "bad", message: "还没有任何修改内容。" };
   let res;
   try {
     res = await fetchWithTimeout(
@@ -2502,7 +2674,7 @@ export async function submitModuleEdit({ token, moduleId, changes, reason }) {
       {
         method: "POST",
         headers: { "content-type": "application/json", Accept: "application/json", Authorization: `Bearer ${t}` },
-        body: JSON.stringify({ module_id: moduleId, changes, reason }),
+        body: JSON.stringify({ module_id: modId, changes: clean, reason: why }),
       },
       READ_TIMEOUT_MS
     );
@@ -2551,11 +2723,16 @@ export async function decideModuleEdit({ token, id, action }) {
   return { ok: true, data: json };
 }
 
-/** `POST /edits/vote`：对一条待审修改投「认可 / 反对」（可改票，一人一票）。 */
+/** `POST /edits/vote`：对一条待评议修改投「认可 / 反对」（可改票、可发 `clear` 撤票，一人一票）。 */
 export async function voteModuleEdit({ token, id, vote }) {
   const t = String(token || "").trim();
   if (!SESSION_TOKEN_RE.test(t)) return { ok: false, code: "auth", message: "需要先核实酷安身份。" };
   if (!IS_API_CONFIGURED) return { ok: false, code: "off", message: "后端地址尚未配置。" };
+  // 入参归一 + 枚举校验：id trim 后非空；vote 只认 yes / no / clear 三种（其它拼写直接挡在本地）。
+  const editId = String(id || "").trim();
+  if (!editId) return { ok: false, code: "bad", message: "缺少要投票的修改编号。" };
+  const v = String(vote == null ? "" : vote).trim();
+  if (v !== "yes" && v !== "no" && v !== "clear") return { ok: false, code: "bad", message: "投票选项只能是认可（yes）、反对（no）或取消（clear）。" };
   let res;
   try {
     res = await fetchWithTimeout(
@@ -2563,7 +2740,7 @@ export async function voteModuleEdit({ token, id, vote }) {
       {
         method: "POST",
         headers: { "content-type": "application/json", Accept: "application/json", Authorization: `Bearer ${t}` },
-        body: JSON.stringify({ id, vote }),
+        body: JSON.stringify({ id: editId, vote: v }),
       },
       READ_TIMEOUT_MS
     );

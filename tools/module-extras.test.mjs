@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { mkdtemp, readFile, rm } from "node:fs/promises";
+import { mkdtemp, mkdir, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
@@ -187,6 +187,65 @@ test("syncModuleExtras 一次读取 HEAD README 与 Releases 并写入静态 JSO
     });
     assert.equal(second.readmeUnchanged, 1);
     assert.equal(second.releasesUnchanged, 1);
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test("README/Releases 上游明确 404 删除旧快照；临时网络失败保留旧快照", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "module-extras-404-"));
+  const readmeOut = join(dir, "readmes");
+  const releasesOut = join(dir, "releases");
+  const indexUrl = "https://example.test/modules.json";
+  const index = {
+    modules: [
+      { id: "gone1", repoUrl: "https://github.com/gone/repo", versions: [{ repoTag: "v1.0.0" }] },
+      { id: "flaky1", repoUrl: "https://github.com/flaky/repo", versions: [{ repoTag: "v1.0.0" }] },
+    ],
+  };
+  const fetchImpl = async (url) => {
+    const u = String(url);
+    if (u === indexUrl) return new Response(JSON.stringify(index), { status: 200 });
+    if (u.includes("gone/repo")) {
+      if (u.includes("/releases?per_page=")) return new Response("repo gone", { status: 404 });
+      return new Response("not found", { status: 404 });
+    }
+    if (u.includes("flaky/repo")) {
+      if (u.includes("/releases?per_page=")) return new Response("boom", { status: 500 });
+      return new Response("boom", { status: 500 });
+    }
+    return new Response("not found", { status: 404 });
+  };
+
+  try {
+    await mkdir(readmeOut, { recursive: true });
+    await mkdir(releasesOut, { recursive: true });
+    // 预置上一轮成功留下的旧快照
+    await writeFile(join(readmeOut, "gone1.json"), '{"ok":true,"id":"gone1","text":"旧自述"}\n', "utf8");
+    await writeFile(join(releasesOut, "gone1.json"), '{"ok":true,"id":"gone1","releases":[]}\n', "utf8");
+    await writeFile(join(readmeOut, "flaky1.json"), '{"ok":true,"id":"flaky1","text":"旧自述"}\n', "utf8");
+    await writeFile(join(releasesOut, "flaky1.json"), '{"ok":true,"id":"flaky1","releases":[]}\n', "utf8");
+
+    const summary = await syncModuleExtras({
+      indexUrl,
+      readmeOut,
+      releasesOut,
+      delayMs: 0,
+      fetchImpl,
+      log: () => {},
+    });
+
+    // 上游明确 404：删掉旧静态快照，详情页自然回退 GitHub raw 兜底
+    assert.equal(summary.readmeNotFound, 1);
+    assert.equal(summary.releasesNotFound, 1);
+    await assert.rejects(stat(join(readmeOut, "gone1.json")));
+    await assert.rejects(stat(join(releasesOut, "gone1.json")));
+
+    // 临时失败（500）：保留旧快照，不拿网络波动清掉已有内容
+    assert.equal(summary.readmeFailed, 1);
+    assert.equal(summary.releasesFailed, 1);
+    assert.match(await readFile(join(readmeOut, "flaky1.json"), "utf8"), /旧自述/);
+    assert.match(await readFile(join(releasesOut, "flaky1.json"), "utf8"), /releases/);
   } finally {
     await rm(dir, { recursive: true, force: true });
   }

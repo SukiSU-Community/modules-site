@@ -33,7 +33,7 @@ permissions:
   contents: write
 
 concurrency:
-  group: sync-module-data
+  group: pages-sync-deploy
   cancel-in-progress: false
 
 jobs:
@@ -51,6 +51,7 @@ jobs:
         uses: actions/setup-node@v4
         with:
           node-version: "24"
+          cache: npm
 
       - name: 同步索引、公示与证据为静态 JSON
         id: sync
@@ -128,7 +129,21 @@ jobs:
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
         run: |
           set -euo pipefail
-          npx --yes wrangler@4 pages deploy dist \
+          npx --yes wrangler@4.177.0 pages deploy dist \
             --project-name="$PAGES_PROJECT" \
             --branch="$PAGES_BRANCH" \
             --commit-dirty=true
+
+      - name: 记录失败摘要
+        if: failure()
+        shell: bash
+        run: |
+          set -euo pipefail
+          echo "::error::同步工作流有步骤失败，请查看上方日志定位原因"
+          {
+            echo "### 同步失败摘要"
+            echo "- 工作流：${GITHUB_WORKFLOW}"
+            echo "- 触发事件：${GITHUB_EVENT_NAME}"
+            echo "- 分支：${GITHUB_REF_NAME}"
+            echo "- 运行详情：${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}"
+          } >> "$GITHUB_STEP_SUMMARY"

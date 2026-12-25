@@ -15,9 +15,10 @@
 //
 // 可选参数：--index <url> --readme-out <dir> --releases-out <dir> --delay <ms> --only <id>
 
-import { mkdir, readdir, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdir, readdir, readFile, rm } from "node:fs/promises";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { writeJsonAtomic } from "./lib/atomic-write.mjs";
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), "..");
 const DEFAULT_INDEX_URL =
@@ -217,7 +218,13 @@ export async function fetchReleasesForRepo(ownerRepo, token, fetchImpl) {
   if (!res.ok && token && (res.status === 403 || res.status === 404)) {
     res = await call(baseHeaders);
   }
-  if (!res.ok) throw new Error(`releases HTTP ${res.status}`);
+  if (!res.ok) {
+    const err = new Error(`releases HTTP ${res.status}`);
+    err.status = res.status;
+    // 404/410 视为上游明确不存在（仓库被删/改名/无 Release 路由）；403/429/5xx 算临时失败。
+    err.notFound = res.status === 404 || res.status === 410;
+    throw err;
+  }
   const list = await res.json();
   if (!Array.isArray(list)) throw new Error("releases 响应不是数组");
   return list.map(slimRelease).filter(Boolean);
@@ -230,7 +237,7 @@ async function writeIfChanged(file, payload, summary, log, label) {
     summary.releasesUnchanged += label === "releases" ? 1 : 0;
     return;
   }
-  await writeFile(file, `${JSON.stringify(payload, null, 2)}\n`, "utf8");
+  await writeJsonAtomic(file, `${JSON.stringify(payload, null, 2)}\n`);
   if (label === "readme") summary.readmeUpdated += 1;
   else summary.releasesUpdated += 1;
   log(`[write] ${label} ${payload.id || payload.repo || ""}`);
@@ -282,9 +289,11 @@ export async function syncModuleExtras({
     readmeUpdated: 0,
     readmeUnchanged: 0,
     readmeFailed: 0,
+    readmeNotFound: 0,
     releasesUpdated: 0,
     releasesUnchanged: 0,
     releasesFailed: 0,
+    releasesNotFound: 0,
     pruned: 0,
   };
 
@@ -302,17 +311,20 @@ export async function syncModuleExtras({
     const releaseTags = releaseTagsOfModule(m);
     const ownerRepo = repoSlugOf(m.repoUrl);
     const hasReleases = Boolean(ownerRepo && releaseTags.size > 0);
+    // 先把有来源的模块计入「应保留」集合：临时失败时旧快照不能被末尾的孤儿清理删掉。
+    // 只有上游明确 404 时才从集合里拿掉并显式删文件。
     if (hasReadmeSource) expectedReadmes.add(id);
     if (hasReleases) expectedReleases.add(id);
 
     if (hasReadmeSource) {
       if (!first && delayMs > 0) await sleep(delayMs);
       first = false;
+      const readmeFile = join(readmeOut, `${id}.json`);
       try {
         const hit = await fetchModuleReadmeForSync(m, fetchImpl);
         if (hit && hit.ok) {
           await writeIfChanged(
-            join(readmeOut, `${id}.json`),
+            readmeFile,
             {
               ok: true,
               id,
@@ -327,8 +339,16 @@ export async function syncModuleExtras({
             log,
             "readme"
           );
+        } else if (hit && hit.notFound) {
+          // 上游明确 404（README 被删/改名/移动，或显式 readmeUrl 过期）：
+          // 删掉旧静态快照，让详情页自然回退到 GitHub raw 兜底，不再长期展示过期自述。
+          await rm(readmeFile, { force: true });
+          expectedReadmes.delete(id);
+          summary.readmeNotFound += 1;
+          log(`[drop] readme ${id} 上游 404，已删除旧快照`);
         }
       } catch (err) {
+        // 临时网络失败 / 5xx / 429：保留上一次成功的旧快照，不拿波动清掉已有内容。
         summary.readmeFailed += 1;
         log(`[keep] readme ${id} ${err instanceof Error ? err.message : String(err)}`);
       }
@@ -342,13 +362,18 @@ export async function syncModuleExtras({
           const releases = await fetchReleasesForRepo(ownerRepo, token, fetchImpl);
           releasesByRepo.set(ownerRepo, { ok: true, releases });
         } catch (err) {
-          releasesByRepo.set(ownerRepo, { ok: false, error: err instanceof Error ? err.message : String(err) });
+          releasesByRepo.set(ownerRepo, {
+            ok: false,
+            notFound: Boolean(err && err.notFound),
+            error: err instanceof Error ? err.message : String(err),
+          });
         }
       }
       const rel = releasesByRepo.get(ownerRepo);
+      const releasesFile = join(releasesOut, `${id}.json`);
       if (rel && rel.ok) {
         await writeIfChanged(
-          join(releasesOut, `${id}.json`),
+          releasesFile,
           {
             ok: true,
             schema: RELEASES_SCHEMA_VERSION,
@@ -361,6 +386,12 @@ export async function syncModuleExtras({
           log,
           "releases"
         );
+      } else if (rel && rel.notFound) {
+        // 上游明确 404/410：仓库已不存在，旧 Release 快照一并删除。
+        await rm(releasesFile, { force: true });
+        expectedReleases.delete(id);
+        summary.releasesNotFound += 1;
+        log(`[drop] releases ${id} 上游 404，已删除旧快照`);
       } else if (rel) {
         summary.releasesFailed += 1;
         log(`[keep] releases ${id} ${rel.error || "GitHub API 请求失败"}`);
@@ -375,8 +406,8 @@ export async function syncModuleExtras({
 
   log(
     `README / Release 同步完成：${summary.modules} 个模块，` +
-      `README 更新 ${summary.readmeUpdated} / 未变 ${summary.readmeUnchanged} / 失败 ${summary.readmeFailed}，` +
-      `Releases 更新 ${summary.releasesUpdated} / 未变 ${summary.releasesUnchanged} / 失败 ${summary.releasesFailed}，` +
+      `README 更新 ${summary.readmeUpdated} / 未变 ${summary.readmeUnchanged} / 失败 ${summary.readmeFailed} / 上游 404 ${summary.readmeNotFound}，` +
+      `Releases 更新 ${summary.releasesUpdated} / 未变 ${summary.releasesUnchanged} / 失败 ${summary.releasesFailed} / 上游 404 ${summary.releasesNotFound}，` +
       `清理 ${summary.pruned}`
   );
   return summary;

@@ -219,3 +219,35 @@ test("syncModuleData 遇到上游失败或非法证据名时保留现有静态�
 
   await rm(dir, { recursive: true, force: true });
 });
+
+test("默认新鲜度重试最多 2 次：单轮最多 3 次 Worker /index.json 请求", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "module-data-retry-"));
+  const outDir = join(dir, "data");
+  const alwaysStale = mockFetch({
+    modules: { lastUpdate: 300, modules: [] },
+    index: { lastUpdate: 200, modules: [{ id: "stale" }] },
+    dispositions: { dispositions: [] },
+  });
+  const indexCalls = [];
+  const fetchImpl = async (url, init) => {
+    if (String(url).includes("/index.json")) indexCalls.push(String(url));
+    return alwaysStale.fetchImpl(url, init);
+  };
+  await assert.rejects(
+    () =>
+      syncModuleData({
+        workerBase: "https://worker.test",
+        rawBase: "https://raw.test",
+        outDir,
+        fetchImpl,
+        retryDelayMs: 0,
+        sleepImpl: async () => {},
+        log: () => {},
+      }),
+    /Worker 镜像索引仍落后于索引仓库/
+  );
+  // 首轮 1 次 + 默认 2 次重试 = 最多 3 次 Worker /index.json 请求
+  assert.equal(indexCalls.length, 3);
+
+  await rm(dir, { recursive: true, force: true });
+});
