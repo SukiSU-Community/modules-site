@@ -54,6 +54,9 @@ import {
   decideModuleEdit,
   voteModuleEdit,
   fetchCoolapkFeed,
+  planResetUpdateRepo,
+  planInheritRepoFromUpdate,
+  clearRepoAutoMark,
 } from "./api.js";
 import { coolapkEmojiAsset } from "./coolapk-emoji.js";
 
@@ -1282,19 +1285,28 @@ function updateRepoForCard(card, m) {
  * 撤掉之后交给 inheritOrigin / inheritRepoFromUpdate 按新包重新决定。
  */
 function resetUpdateRepo(card, rawUpdateJson) {
-  if (!card || !card.repoFromUpdate) return false;
+  if (!card) return false;
   const active = card === activeCard();
   const values = active ? cardValues(card) : card.values;
-  const prior = card.repoFromUpdate;
-  if (values.repoUrl !== prior || !card.auto.repoUrl) {
-    card.repoFromUpdate = "";
-    return false;
-  }
+  const prior = card.repoFromUpdate || "";
   const next = repoUrlFromUpdateJson(rawUpdateJson);
   const m = indexModuleFor(values.id);
   const indexRepo = m ? normalizeRepoUrl(m.repoUrl) : "";
-  // 与索引登记的仓库一致才留着；索引后来登记了别的仓库，就撤掉让继承按索引来
-  if (next && next === prior && (!indexRepo || indexRepo === prior)) return false;
+  const plan = planResetUpdateRepo({
+    prior,
+    autoRepoUrl: Boolean(card.auto && card.auto.repoUrl),
+    valuesRepoUrl: values.repoUrl,
+    next,
+    indexRepo,
+  });
+  // none / keep：自动值仍成立，一格都不动；clear-mark：用户改过或不是自动值，只撤来源标记
+  if (plan === "none" || plan === "keep") return false;
+  if (plan === "clear-mark") {
+    // 与手改路径（repoUrl input 监听）共用 clearRepoAutoMark，repoFromUpdate 与 auto.repoUrl 一起清
+    clearRepoAutoMark(card);
+    return false;
+  }
+  // reset：自动值已失效，连格内值一起撤掉，交给 inheritOrigin / inheritRepoFromUpdate 重新决定
   card.repoFromUpdate = "";
   delete card.auto.repoUrl;
   delete card.values.repoUrl;
@@ -1321,17 +1333,18 @@ function inheritRepoFromUpdate(card, rawUpdateJson) {
   const active = card === activeCard();
   const values = active ? cardValues(card) : card.values;
   const m = indexModuleFor(values.id);
-  if (m && normalizeRepoUrl(m.repoUrl)) return "";
+  const hasIndexRepo = Boolean(m && normalizeRepoUrl(m.repoUrl));
   const derived = repoUrlFromUpdateJson(rawUpdateJson);
-  if (!derived) return "";
   const prior = card.repoFromUpdate || "";
-  const holdsPrior = Boolean(prior) && values.repoUrl === prior;
-  if (values.repoUrl && !holdsPrior) return "";
-  if (values.repoUrl === derived) {
-    card.repoFromUpdate = derived;
-    return derived;
-  }
+  const plan = planInheritRepoFromUpdate({
+    hasIndexRepo,
+    derived,
+    prior,
+    valuesRepoUrl: values.repoUrl,
+  });
+  if (plan === "keep") return "";
   card.repoFromUpdate = derived;
+  if (values.repoUrl === derived) return derived;
   card.values.repoUrl = derived;
   card.auto.repoUrl = true;
   if (active) {
@@ -2194,6 +2207,19 @@ function bindCheck() {
     // 很多人会直接粘 www.coolapk.com/feed/…，补上协议再存，省一次报错
     const fixed = normalizeCoolapkUrl(fieldEls.source.value);
     if (fixed && fixed !== fieldEls.source.value.trim()) fieldEls.source.value = fixed;
+  });
+  fieldEls.repoUrl.addEventListener("input", () => {
+    // 用户手改仓库格即取消「按更新地址自动填入」的资格：清掉自动来源标记，后续换包 / 索引
+    // 刷新不再把这格当成可被自动值接管的占位（与 App updateRepoUrl 同口径）。
+    // 程序预填（applyProp / inheritOrigin / inheritRepoFromUpdate）直接写 value 与 data-auto，
+    // 不触发 input，不会误清；只在用户按键 / 粘贴的编辑路径上生效。
+    const card = activeCard();
+    if (card) clearRepoAutoMark(card);
+    const el = fieldEls.repoUrl;
+    if (el && el.dataset.auto === "1") {
+      delete el.dataset.auto;
+      el.closest(".field").classList.remove("is-pre");
+    }
   });
   for (const el of Object.values(fieldEls)) {
     if (!el) continue;

@@ -776,8 +776,10 @@ export function normalizeRepoUrl(raw) {
   }
   if (u.protocol !== "https:") return "";
   if (u.hostname.toLowerCase() !== "github.com") return "";
-  // query / hash 不是仓库地址的一部分；带了就说明粘错了（比如 /tree/main）
-  if (u.search || u.hash) return "";
+  // query / hash 不是仓库地址的一部分；带了就说明粘错了（比如 /tree/main）。
+  // userinfo 与显式非标端口同样不属于仓库地址，与 App 端 normalize 同一口径拒绝
+  // （显式写默认端口 443 不算非标，放行）。
+  if (u.search || u.hash || u.username || u.password || (u.port && u.port !== "443")) return "";
   const parts = u.pathname.split("/").filter(Boolean);
   if (parts.length !== 2) return "";
   const owner = parts[0];
@@ -811,7 +813,16 @@ const UPDATE_RAW_HOSTS = new Set([
   "rawcdn.githack.com",
   "raw.kkgithub.com",
 ]);
-const UPDATE_GITHUB_HOSTS = new Set(["github.com", "www.github.com", "github.kkgithub.com"]);
+const UPDATE_GITHUB_HOSTS = new Set([
+  "github.com",
+  "www.github.com",
+  "github.kkgithub.com",
+  // 直接镜像：把 github.com 整体换了域名，路径形状与主站一致
+  "kkgithub.com",
+  "hub.fastgit.xyz",
+  "github.com.cnpmjs.org",
+  "bgithub.xyz",
+]);
 const UPDATE_GH_SUBPATHS = new Set([
   "raw", "releases", "blob", "tree", "archive", "tags", "commits", "actions", "refs",
 ]);
@@ -837,6 +848,8 @@ function decodeUrlSafe(s) {
 }
 
 /** 加速镜像会把原地址整段塞进路径或查询参数里：取外层协议之后的第一个 http(s):// 起头的那段。 */
+// 这类「前缀代理」（如 gh.llkk.cc、ghproxy.net）自身路径不带 owner/repo，外层主机名
+// 不在上面任何一张直连主机集合里，统一靠下面的内嵌地址兜底认出后面的 GitHub 原地址。
 function embeddedUpdateUrl(u) {
   const href = decodeUrlSafe(u.href);
   const re = /https?:\/\//gi;
@@ -855,6 +868,10 @@ function repoFromUpdateUrl(raw, depth) {
     return "";
   }
   if (u.protocol !== "https:") return "";
+  // 与 normalizeRepoUrl 同一口径：userinfo 与非标端口不属于仓库地址，拒绝推断
+  // （显式写默认端口 443 不算非标，放行）。
+  if (u.username || u.password) return "";
+  if (u.port && u.port !== "443") return "";
   const host = u.hostname.toLowerCase();
   const parts = u.pathname.split("/").filter(Boolean);
   let owner = "";
@@ -916,6 +933,44 @@ function repoFromUpdateUrl(raw, depth) {
 
 export function repoUrlFromUpdateJson(raw) {
   return repoFromUpdateUrl(raw, 0);
+}
+
+/**
+ * 换包后撤不撤「按更新地址推出来」的仓库格：纯判据，不碰 DOM 与卡状态。
+ * 入参：
+ *  - prior: 上一枚包推断出的仓库（card.repoFromUpdate）；空表示没有自动值
+ *  - autoRepoUrl: 这格是否带自动标记（card.auto.repoUrl）
+ *  - valuesRepoUrl: 当前格值
+ *  - next: 新包更新地址推断出的仓库
+ *  - indexRepo: 索引登记的仓库（已归一）
+ * 返回 "none" 不动 / "clear-mark" 只清自动标记、保留格内值 / "keep" 自动值仍成立 /
+ * "reset" 连格内值一起撤掉。
+ */
+export function planResetUpdateRepo({ prior, autoRepoUrl, valuesRepoUrl, next, indexRepo }) {
+  if (!prior) return "none";
+  if (valuesRepoUrl !== prior || !autoRepoUrl) return "clear-mark";
+  if (next && next === prior && (!indexRepo || indexRepo === prior)) return "keep";
+  return "reset";
+}
+
+/**
+ * 按更新地址往空格里预填仓库的纯判据：索引登记仓库优先；用户已手填的不动。
+ * 入参 hasIndexRepo=索引是否绑了仓库；derived=新包推断值；prior=上次推断值；valuesRepoUrl=当前格值。
+ * 返回 "keep" 不填 / "fill" 填 derived。
+ */
+export function planInheritRepoFromUpdate({ hasIndexRepo, derived, prior, valuesRepoUrl }) {
+  if (hasIndexRepo) return "keep";
+  if (!derived) return "keep";
+  const holdsPrior = Boolean(prior) && valuesRepoUrl === prior;
+  if (valuesRepoUrl && !holdsPrior) return "keep";
+  return "fill";
+}
+
+/** 清掉一张卡上仓库格的自动标记（纯数据操作，不碰输入框 DOM）。 */
+export function clearRepoAutoMark(card) {
+  if (!card) return;
+  if (card.auto) delete card.auto.repoUrl;
+  card.repoFromUpdate = "";
 }
 
 export const USER_STATUS = {

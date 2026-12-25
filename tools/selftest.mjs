@@ -859,6 +859,9 @@ async function main() {
     normalizeCoolapkUrl,
     normalizeRepoUrl,
     repoUrlFromUpdateJson,
+    planResetUpdateRepo,
+    planInheritRepoFromUpdate,
+    clearRepoAutoMark,
     lookupCoolapkUser,
     USER_STATUS,
     fetchServiceLimits,
@@ -896,6 +899,12 @@ async function main() {
     "仓库：query / hash 拒绝",
     normalizeRepoUrl("https://github.com/a/b?tab=readme") === "" && normalizeRepoUrl("https://github.com/a/b#readme") === ""
   );
+  check(
+    "仓库：userinfo / 非标端口拒绝",
+    normalizeRepoUrl("https://user:pass@github.com/a/b") === "" &&
+      normalizeRepoUrl("https://github.com:8080/a/b") === ""
+  );
+  check("仓库：显式默认端口 443 放行", normalizeRepoUrl("https://github.com:443/a/b") === "https://github.com/a/b");
   check("仓库：假域名拒绝", normalizeRepoUrl("https://github.com.evil.tld/a/b") === "");
   check("仓库：www 子域不认（主机必须正好 github.com）", normalizeRepoUrl("https://www.github.com/a/b") === "");
   check("仓库：空输入返回空", normalizeRepoUrl("   ") === "");
@@ -925,6 +934,28 @@ async function main() {
   check("更新地址：截图形式 hma-uidfake releases 认", repoUrlFromUpdateJson("https://github.com/KodateMitsuru/hma-uidfake/releases/latest/download/update.json") === "https://github.com/KodateMitsuru/hma-uidfake");
   check("更新地址：github.com blob 带 query 认", repoUrlFromUpdateJson("https://github.com/osm0sis/PlayIntegrityFork/blob/main/update.json?raw=true") === pifRepo);
   check("更新地址：保留 owner/repo 大小写", repoUrlFromUpdateJson("https://raw.githubusercontent.com/Foo/Bar/main/x.json") === "https://github.com/Foo/Bar");
+  // 仓库子路径白名单：tree / commits / actions / refs 都对应仓库本身
+  check("更新地址：tree 子路径认", repoUrlFromUpdateJson("https://github.com/osm0sis/PlayIntegrityFork/tree/main/update.json") === pifRepo);
+  check("更新地址：commits 子路径认", repoUrlFromUpdateJson("https://github.com/osm0sis/PlayIntegrityFork/commits/main") === pifRepo);
+  check("更新地址：actions 子路径认", repoUrlFromUpdateJson("https://github.com/osm0sis/PlayIntegrityFork/actions/runs") === pifRepo);
+  check("更新地址：refs 子路径认", repoUrlFromUpdateJson("https://github.com/osm0sis/PlayIntegrityFork/refs/heads/main") === pifRepo);
+  check("更新地址：api.github.com/contents 认", repoUrlFromUpdateJson("https://api.github.com/repos/osm0sis/PlayIntegrityFork/contents/update.json") === pifRepo);
+  check("更新地址：statically @ref 形式认", repoUrlFromUpdateJson("https://cdn.statically.io/gh/osm0sis/PlayIntegrityFork@main/update.json") === pifRepo);
+  check("更新地址：raw 路径仓库名带 .git 后缀认", repoUrlFromUpdateJson("https://raw.githubusercontent.com/osm0sis/PlayIntegrityFork.git/main/update.json") === pifRepo);
+  check("更新地址：releases 地址仓库名带 .git 后缀认", repoUrlFromUpdateJson("https://github.com/osm0sis/PlayIntegrityFork.git/releases/latest/download/update.json") === pifRepo);
+  check("更新地址：github.kkgithub.com 镜像认", repoUrlFromUpdateJson("https://github.kkgithub.com/osm0sis/PlayIntegrityFork/releases/latest/download/update.json") === pifRepo);
+  // 直接镜像：主站裸域与其余冷门直连镜像，路径形状与 github.com 一致
+  check("更新地址：裸 kkgithub.com 认", repoUrlFromUpdateJson("https://kkgithub.com/osm0sis/PlayIntegrityFork/releases/latest/download/update.json") === pifRepo);
+  check("更新地址：hub.fastgit.xyz 认", repoUrlFromUpdateJson("https://hub.fastgit.xyz/osm0sis/PlayIntegrityFork/releases/latest/download/update.json") === pifRepo);
+  check("更新地址：github.com.cnpmjs.org 认", repoUrlFromUpdateJson("https://github.com.cnpmjs.org/osm0sis/PlayIntegrityFork/releases/latest/download/update.json") === pifRepo);
+  check("更新地址：bgithub.xyz 认", repoUrlFromUpdateJson("https://bgithub.xyz/osm0sis/PlayIntegrityFork/releases/latest/download/update.json") === pifRepo);
+  // jsDelivr 其余子域白名单：*.jsdelivr.net 都认
+  check("更新地址：gcore.jsdelivr.net 子域认", repoUrlFromUpdateJson("https://gcore.jsdelivr.net/gh/osm0sis/PlayIntegrityFork@main/update.json") === pifRepo);
+  check("更新地址：testing.jsdelivr.net 子域认", repoUrlFromUpdateJson("https://testing.jsdelivr.net/gh/osm0sis/PlayIntegrityFork@main/update.json") === pifRepo);
+  // 双层镜像内嵌：外层 → 内层 → GitHub 原地址，递归深度内仍能认出
+  check("更新地址：双层镜像内嵌认", repoUrlFromUpdateJson("https://ghproxy.net/https://gh-proxy.com/https://raw.githubusercontent.com/osm0sis/PlayIntegrityFork/main/update.json") === pifRepo);
+  // 前缀代理（gh.llkk.cc）自身路径不带 owner/repo，靠内嵌的 GitHub 原地址认出
+  check("更新地址：gh.llkk.cc 前缀代理内嵌认", repoUrlFromUpdateJson("https://gh.llkk.cc/https://github.com/osm0sis/PlayIntegrityFork/releases/latest/download/update.json") === pifRepo);
   check("更新地址：非 GitHub 域名不推（furkank.net）", repoUrlFromUpdateJson("https://furkank.net/hma_oss_update_checker.json") === "");
   check("更新地址：lsposed.zip 不推", repoUrlFromUpdateJson("https://lsposed.zip/update.json") === "");
   check("更新地址：Gitee 不算 GitHub 仓库", repoUrlFromUpdateJson("https://gitee.com/a/b/raw/master/update.json") === "");
@@ -932,7 +963,44 @@ async function main() {
   check("更新地址：假域名拒绝", repoUrlFromUpdateJson("https://raw.githubusercontent.com.evil.tld/a/b/main/x.json") === "");
   check("更新地址：github.com 站点路径不误当仓库", repoUrlFromUpdateJson("https://github.com/settings/billing") === "");
   check("更新地址：raw 缺 ref/file 段拒绝", repoUrlFromUpdateJson("https://raw.githubusercontent.com/a/b/") === "");
+  // userinfo / 非标端口与 normalize 同一口径：推断分支同样拒绝
+  check("更新地址：github.com 带 userinfo 拒绝", repoUrlFromUpdateJson("https://USER:PASS@github.com/osm0sis/PlayIntegrityFork/releases/latest/download/update.json") === "");
+  check("更新地址：raw 带 userinfo 拒绝", repoUrlFromUpdateJson("https://user@raw.githubusercontent.com/a/b/main/x.json") === "");
+  check("更新地址：raw 带非标端口拒绝", repoUrlFromUpdateJson("https://raw.githubusercontent.com:8080/a/b/main/x.json") === "");
+  check("更新地址：github.com 带非标端口拒绝", repoUrlFromUpdateJson("https://github.com:8443/a/b/releases/latest/download/update.json") === "");
+  check("更新地址：raw 显式默认端口 443 放行", repoUrlFromUpdateJson("https://raw.githubusercontent.com:443/osm0sis/PlayIntegrityFork/main/update.json") === pifRepo);
+  // 新镜像的冒名假域名：精确主机名匹配，endsWith 式宽松匹配会被放过
+  check("更新地址：kkgithub 冒名域名拒绝", repoUrlFromUpdateJson("https://kkgithub.com.evil.tld/a/b/main/x.json") === "");
+  check("更新地址：bgithub 冒名域名拒绝", repoUrlFromUpdateJson("https://bgithub.xyz.evil.tld/a/b/main/x.json") === "");
+  check("更新地址：fastgit 冒名域名拒绝", repoUrlFromUpdateJson("https://hub.fastgit.xyz.evil.tld/a/b/main/x.json") === "");
+  // 前缀代理自身路径不带 owner/repo：直接拼两段路径推不出仓库
+  check("更新地址：gh.llkk.cc 直连路径拒绝", repoUrlFromUpdateJson("https://gh.llkk.cc/owner/repo") === "");
   check("更新地址：空输入返回空", repoUrlFromUpdateJson("   ") === "");
+
+  // 换包撤销 / 按更新地址预填的状态判据：纯函数，直接喂入参断言各分支（不碰 DOM）。
+  const R = "https://github.com/a/b";
+  const R2 = "https://github.com/c/d";
+  check("撤销判据：没有自动值 → none", planResetUpdateRepo({ prior: "", autoRepoUrl: false, valuesRepoUrl: "", next: R, indexRepo: "" }) === "none");
+  check("撤销判据：格内值已偏离自动值 → clear-mark", planResetUpdateRepo({ prior: R, autoRepoUrl: true, valuesRepoUrl: R2, next: R, indexRepo: "" }) === "clear-mark");
+  check("撤销判据：不是自动标记 → clear-mark", planResetUpdateRepo({ prior: R, autoRepoUrl: false, valuesRepoUrl: R, next: R, indexRepo: "" }) === "clear-mark");
+  check("撤销判据：新推断值仍是旧值且索引没绑仓库 → keep", planResetUpdateRepo({ prior: R, autoRepoUrl: true, valuesRepoUrl: R, next: R, indexRepo: "" }) === "keep");
+  check("撤销判据：索引登记同一仓库 → keep", planResetUpdateRepo({ prior: R, autoRepoUrl: true, valuesRepoUrl: R, next: R, indexRepo: R }) === "keep");
+  check("撤销判据：索引登记了别的仓库 → reset", planResetUpdateRepo({ prior: R, autoRepoUrl: true, valuesRepoUrl: R, next: R, indexRepo: R2 }) === "reset");
+  check("撤销判据：新推断值变了 → reset", planResetUpdateRepo({ prior: R, autoRepoUrl: true, valuesRepoUrl: R, next: R2, indexRepo: "" }) === "reset");
+  check("撤销判据：新包推不出仓库 → reset", planResetUpdateRepo({ prior: R, autoRepoUrl: true, valuesRepoUrl: R, next: "", indexRepo: "" }) === "reset");
+  check("预填判据：索引已绑仓库 → keep", planInheritRepoFromUpdate({ hasIndexRepo: true, derived: R, prior: "", valuesRepoUrl: "" }) === "keep");
+  check("预填判据：推不出仓库 → keep", planInheritRepoFromUpdate({ hasIndexRepo: false, derived: "", prior: "", valuesRepoUrl: "" }) === "keep");
+  check("预填判据：用户已手填且不是自动值 → keep", planInheritRepoFromUpdate({ hasIndexRepo: false, derived: R, prior: "", valuesRepoUrl: R2 }) === "keep");
+  check("预填判据：空格子 → fill", planInheritRepoFromUpdate({ hasIndexRepo: false, derived: R, prior: "", valuesRepoUrl: "" }) === "fill");
+  check("预填判据：仍是旧自动值 → fill（跟着新推断值走）", planInheritRepoFromUpdate({ hasIndexRepo: false, derived: R, prior: R, valuesRepoUrl: R }) === "fill");
+  check("预填判据：已等于新推断值 → fill", planInheritRepoFromUpdate({ hasIndexRepo: false, derived: R, prior: R, valuesRepoUrl: R }) === "fill");
+  // 清自动标记：只删仓库格的标记，不动其他格的 auto 与格内值
+  const markCard = { auto: { repoUrl: true, source: true }, repoFromUpdate: R, values: { repoUrl: R } };
+  clearRepoAutoMark(markCard);
+  check(
+    "清自动标记：repoFromUpdate 清空、auto.repoUrl 删除、其余 auto 保留",
+    markCard.repoFromUpdate === "" && !("repoUrl" in markCard.auto) && markCard.auto.source === true && markCard.values.repoUrl === R
+  );
 
   // 「后端未接线时走 off」这条**测不出行为**了：IS_UID_VERIFY_ON 是 config.js 加载时算好的
   // 派生值，而 API_BASE 现在填的是真地址 —— 测试进程里改 CONFIG 不会让它重算，硬调一次就是
@@ -2338,14 +2406,24 @@ async function main() {
   );
   check(
     "上传预填：module.prop 的更新地址能看出 GitHub 仓库时自动填入源码仓库（索引与用户输入优先，换包不残留）",
-    updateRepoBody.includes('if (m && normalizeRepoUrl(m.repoUrl)) return "";') &&
-      updateRepoBody.includes('if (values.repoUrl && !holdsPrior) return "";') &&
+    updateRepoBody.includes("planInheritRepoFromUpdate({") &&
+      updateRepoBody.includes("hasIndexRepo") &&
+      resetUpdateRepoBody.includes("planResetUpdateRepo({") &&
       resetUpdateRepoBody.includes("delete card.values.repoUrl") &&
       appSrc.includes("resetUpdateRepo(card, prop.updateJson);") &&
       appSrc.includes("const updateRepo = inheritRepoFromUpdate(card, prop.updateJson);") &&
       appSrc.includes("已从更新地址推断源码仓库：") &&
       appSrc.includes("已根据模块的更新地址自动填入源码仓库"),
     updateRepoBody.slice(0, 80)
+  );
+  const repoInputAt = appSrc.indexOf('fieldEls.repoUrl.addEventListener("input"');
+  const repoInputListener = repoInputAt === -1 ? "" : appSrc.slice(repoInputAt, appSrc.indexOf("});", repoInputAt));
+  check(
+    "仓库格手改即清除自动标记（data-auto / card.auto.repoUrl / card.repoFromUpdate），程序预填不触发",
+    repoInputListener.includes("clearRepoAutoMark(card)") &&
+      repoInputListener.includes("delete el.dataset.auto") &&
+      repoInputListener.includes("activeCard()"),
+    repoInputListener.slice(0, 80)
   );
   const paintBundle = appSrc.slice(
     appSrc.indexOf("function paintFieldErrors("),
