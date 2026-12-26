@@ -25,7 +25,8 @@ const DEFAULT_INDEX_URL =
   "https://raw.githubusercontent.com/SukiSU-Community/modules-repo/main/json/modules.json";
 const DEFAULT_README_DIR = join(ROOT, "public", "data", "readmes");
 const DEFAULT_RELEASES_DIR = join(ROOT, "public", "data", "releases");
-const REPO_LIST_LIMIT = 30;
+const RELEASE_PAGE_SIZE = 100;
+const MAX_RELEASE_PAGES = 5;
 
 function parseArgs(argv) {
   let indexUrl = process.env.MODULES_INDEX_URL || DEFAULT_INDEX_URL;
@@ -205,29 +206,68 @@ export async function fetchModuleReadmeForSync(m, fetchImpl) {
 }
 
 export async function fetchReleasesForRepo(ownerRepo, token, fetchImpl) {
-  const url = `https://api.github.com/repos/${ownerRepo}/releases?per_page=${REPO_LIST_LIMIT}`;
   const baseHeaders = {
     accept: "application/vnd.github+json",
     "user-agent": "modules-site-extras-sync",
     "x-github-api-version": "2022-11-28",
   };
-  const call = (headers) =>
-    fetchImpl(url, { headers, signal: AbortSignal.timeout(30000) });
-  let res = await call(token ? { ...baseHeaders, authorization: `Bearer ${token}` } : baseHeaders);
-  // GITHUB_TOKEN 是当前仓库的安装令牌；个别情况下拿它读别的公开仓库会 404/403，退回匿名再试一次。
-  if (!res.ok && token && (res.status === 403 || res.status === 404)) {
-    res = await call(baseHeaders);
+  const out = [];
+  const seen = new Set();
+  for (let page = 1; page <= MAX_RELEASE_PAGES; page += 1) {
+    const url = `https://api.github.com/repos/${ownerRepo}/releases?per_page=${RELEASE_PAGE_SIZE}&page=${page}`;
+    const call = (headers) =>
+      fetchImpl(url, { headers, signal: AbortSignal.timeout(30000) });
+    let res = await call(token ? { ...baseHeaders, authorization: `Bearer ${token}` } : baseHeaders);
+    // GITHUB_TOKEN 是当前仓库的安装令牌；个别情况下拿它读别的公开仓库会 404/403，退回匿名再试一次。
+    if (!res.ok && token && (res.status === 403 || res.status === 404)) {
+      res = await call(baseHeaders);
+    }
+    if (!res.ok) {
+      const err = new Error(`releases HTTP ${res.status}`);
+      err.status = res.status;
+      // 404/410 视为上游明确不存在（仓库被删/改名/无 Release 路由）；403/429/5xx 算临时失败。
+      err.notFound = res.status === 404 || res.status === 410;
+      throw err;
+    }
+    const list = await res.json();
+    if (!Array.isArray(list)) throw new Error("releases 响应不是数组");
+    for (const raw of list) {
+      const rel = slimRelease(raw);
+      if (!rel || seen.has(rel.tag_name)) continue;
+      seen.add(rel.tag_name);
+      out.push(rel);
+    }
+    // 不满一页说明已经拿全；避免把仍在 GitHub 上、只是翻到后面的旧 Release 误判成已清理。
+    if (list.length < RELEASE_PAGE_SIZE) break;
   }
-  if (!res.ok) {
-    const err = new Error(`releases HTTP ${res.status}`);
-    err.status = res.status;
-    // 404/410 视为上游明确不存在（仓库被删/改名/无 Release 路由）；403/429/5xx 算临时失败。
-    err.notFound = res.status === 404 || res.status === 410;
-    throw err;
+  return out;
+}
+
+/**
+ * 把本轮抓到的 Releases 与上一份静态快照合并：
+ * - 本轮仍存在的 Release 用最新内容覆盖（重新出现的旧 Release 也会去掉 archived 标记）；
+ * - 上一份里有、本轮已查不到的（作者清理了旧 Release）保留原快照并标 archived: true，
+ *   这样更新日志不会随上游删除一起丢失，前端也能据此不放 404 链接。
+ */
+export function mergeReleaseHistory(fresh, previous) {
+  const merged = [];
+  const seen = new Set();
+  const keyOf = (rel) => String((rel && rel.tag_name) || "").trim().toLowerCase();
+  for (const rel of Array.isArray(fresh) ? fresh : []) {
+    const key = keyOf(rel);
+    if (!key || seen.has(key)) continue;
+    seen.add(key);
+    const { archived: _archived, ...clean } = rel;
+    merged.push(clean);
   }
-  const list = await res.json();
-  if (!Array.isArray(list)) throw new Error("releases 响应不是数组");
-  return list.map(slimRelease).filter(Boolean);
+  for (const rel of Array.isArray(previous) ? previous : []) {
+    const key = keyOf(rel);
+    if (!key || seen.has(key)) continue;
+    seen.add(key);
+    // Release 被删后 GitHub 上的资产下载地址也会 404，归档快照只保留更新日志等元信息，不再挂旧资产。
+    merged.push({ ...rel, archived: true, assets: [] });
+  }
+  return merged;
 }
 
 async function writeIfChanged(file, payload, summary, log, label) {
@@ -372,6 +412,11 @@ export async function syncModuleExtras({
       const rel = releasesByRepo.get(ownerRepo);
       const releasesFile = join(releasesOut, `${id}.json`);
       if (rel && rel.ok) {
+        const previous = await readJsonMaybe(releasesFile);
+        const mergedReleases = mergeReleaseHistory(
+          rel.releases,
+          previous && Array.isArray(previous.releases) ? previous.releases : []
+        );
         await writeIfChanged(
           releasesFile,
           {
@@ -379,7 +424,7 @@ export async function syncModuleExtras({
             schema: RELEASES_SCHEMA_VERSION,
             id,
             repo: ownerRepo,
-            releases: rel.releases,
+            releases: mergedReleases,
             syncedAt,
           },
           summary,

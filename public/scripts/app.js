@@ -3957,7 +3957,7 @@ function mineRow(row) {
   head.append(node("span", "mine__id", row.id));
   // 模块名是记录页最想先看到的那一格：没有它，一行「abcdef12」认不出是哪一枚。
   if (row.name) head.append(node("span", "mine__name", row.name));
-  if (row.prerelease === true) head.append(node("span", "chip chip--pre", "Pre-release"));
+  if (row.prerelease === true) head.append(node("span", "chip chip--pre", "预发布"));
   li.append(head);
   const bits = [];
   bits.push(
@@ -6421,8 +6421,8 @@ function modRow(m, q) {
   hd.append(ttl);
   const chips = node("div", "mod__chips");
   if (latest && latest.prerelease === true) {
-    const pre = node("span", "chip chip--pre", "Pre-release");
-    pre.title = "最新版来自仓库的 Pre-release（预发布版本），可能不如正式版稳定";
+    const pre = node("span", "chip chip--pre", "预发布");
+    pre.title = "最新版来自仓库的预发布版本（Pre-release），可能不如正式版稳定";
     chips.append(pre);
   }
   if (m.verified) chips.append(node("span", "chip chip--ok", "已核实"));
@@ -6581,7 +6581,7 @@ function moduleHasGithubReleases(m) {
   return list.some((v) => Boolean(releaseTagOfVersion(v)));
 }
 
-/** 读静态 Releases（一次同步覆盖该仓库最近 30 个 Release），浏览器不直接请求 GitHub API。 */
+/** 读静态 Releases（最新 Release + 历史归档快照），浏览器不直接请求 GitHub API。 */
 async function fetchModuleReleases(m) {
   const id = String((m && m.id) || "").trim();
   if (!id) return null;
@@ -7421,10 +7421,10 @@ function releaseLooseKey(tag) {
   return releaseTagKey(tag).replace(/^v/, "");
 }
 
-/** GitHub 的「最新正式版」：优先正式版，只有仓库全是 Pre-release 时才退回预发布。 */
+/** GitHub 的「最新正式版」：优先正式版，只有仓库全是预发布时才退回预发布；已归档快照不参与选最新。 */
 function pickLatestRelease(releases) {
   const usable = (Array.isArray(releases) ? releases : []).filter(
-    (r) => r && !r.draft && typeof r.tag_name === "string" && r.tag_name.trim()
+    (r) => r && !r.draft && r.archived !== true && typeof r.tag_name === "string" && r.tag_name.trim()
   );
   if (!usable.length) return null;
   const stable = usable.filter((r) => r.prerelease !== true);
@@ -7470,12 +7470,13 @@ function releaseWebUrl(rel, m) {
 }
 
 /**
- * 版本标题的 GitHub Release 链接：只认静态同步到的真实 Release。
- * 作者清理掉旧 Release 后，不再按 repoTag 拼一个 404 地址；此时标题显示为普通文字，
- * 卡片改由「原 GitHub Release 已清理，ZIP 由本站归档」说明兜底。
+ * 版本标题的 GitHub Release 链接：只认仍在 GitHub 上存在的真实 Release。
+ * 作者清理掉旧 Release 后，静态数据会把旧快照标成 archived，不再拼一个 404 地址；
+ * 此时标题显示为普通文字，卡片改由右下角「已归档」绑带和说明兜底。
  */
 function versionReleaseUrl(rel, m) {
-  return rel ? releaseWebUrl(rel, m) : "";
+  if (!rel || rel.archived === true) return "";
+  return releaseWebUrl(rel, m);
 }
 
 /** 版本 tab：按 versionCode 降序列出每版，有 GitHub Release 时补上标签、更新日志与 Release 链接。 */
@@ -7499,7 +7500,12 @@ function paintVersionsTab(panel, m) {
   const infos = list.map((v) => {
     const rel = releases ? releaseForVersion(v, releaseMaps) : null;
     const isPre = rel ? rel.prerelease === true : v && v.prerelease === true;
-    return { v, rel, isPre };
+    // 两种情况都算「已归档」：静态同步保留的旧 Release 快照（archived: true），
+    // 或旧数据里完全没有 Release 记录、但上游确实已清理的版本。
+    const releaseCleaned =
+      !rel && Boolean(releases) && Boolean(releaseTagOfVersion(v)) && Boolean(normalizeRepoUrl(m.repoUrl));
+    const isArchived = Boolean(rel && rel.archived === true) || releaseCleaned;
+    return { v, rel, isPre, isArchived };
   });
 
   // 最新版：优先认 GitHub Release 的正式版；还没拿到 Release 数据时按索引的 m.latest（正式版优先）。
@@ -7509,30 +7515,30 @@ function paintVersionsTab(panel, m) {
       infos.find((info) => info.rel && releaseTagKey(info.rel.tag_name) === releaseTagKey(latestRelease.tag_name)) || null;
   }
   if (!latestInfo) {
+    const selectable = infos.filter((info) => !info.isArchived);
     latestInfo =
-      infos.find((info) => info.v === m.latest && !info.isPre) ||
-      infos.find((info) => !info.isPre) ||
-      infos.find((info) => info.v === m.latest) ||
-      infos[0] ||
+      selectable.find((info) => info.v === m.latest && !info.isPre) ||
+      selectable.find((info) => !info.isPre) ||
+      selectable.find((info) => info.v === m.latest) ||
+      selectable[0] ||
       null;
   }
 
   const wrap = node("div", "detail-vers");
   for (const info of infos) {
-    const { v, rel, isPre } = info;
+    const { v, rel, isPre, isArchived } = info;
     const isLatest = info === latestInfo;
     const card = node("article", "ver");
     if (isLatest) card.classList.add("ver--latest");
     if (isPre) card.classList.add("ver--pre");
+    if (isArchived) card.classList.add("ver--archived");
     const link = safeUrl(v.zipUrl);
     const hd = node("div", "ver__hd");
     const hdMain = node("div", "ver__hd-main");
     const nm = node("h3", "ver__nm");
     const nmText = `v${String(v.version || "?").replace(/^v/i, "")}`;
     const ghUrl = versionReleaseUrl(rel, m);
-    // 版本登记了 GitHub Release 标签、但静态 Release 列表里已经没有它：上游清理了旧 Release。
-    const releaseCleaned = !rel && Boolean(releases) && Boolean(releaseTagOfVersion(v)) && Boolean(normalizeRepoUrl(m.repoUrl));
-    if (releaseCleaned) nm.classList.add("ver__nm--archived");
+    if (isArchived) nm.classList.add("ver__nm--archived");
     if (ghUrl) {
       const a = node("a", "ver__nm-link", nmText);
       a.href = ghUrl;
@@ -7546,8 +7552,8 @@ function paintVersionsTab(panel, m) {
     hdMain.append(nm);
     if (isLatest) hdMain.append(node("span", "chip chip--ok", "最新版"));
     if (isPre) {
-      const pre = node("span", "chip chip--pre", "Pre-release");
-      pre.title = "GitHub Pre-release（预发布版本），可能不如正式版稳定";
+      const pre = node("span", "chip chip--pre", "预发布");
+      pre.title = "预发布版本，可能不如正式版稳定";
       hdMain.append(pre);
     }
     hd.append(hdMain);
@@ -7570,7 +7576,7 @@ function paintVersionsTab(panel, m) {
     if (rel) {
       const relBox = node("div", "ver__rel");
       const bodyText = String(rel.body || "").trim();
-      const ghUrl = releaseWebUrl(rel, m);
+      const isArchivedRel = rel.archived === true;
       // 更新日志里的相对图片按 raw.githubusercontent.com/<owner>/<repo>/HEAD/ 解析（以前与链接共用
       // github.com/<owner>/<repo>/，<img> 指过去拿到的是 HTML 页，图裂）；相对链接仍走仓库网页 blob/HEAD。
       const ownerRepo = detailRepoOwnerRepo(m);
@@ -7578,7 +7584,7 @@ function paintVersionsTab(panel, m) {
       const linkBase = ownerRepo ? `https://github.com/${ownerRepo}/blob/HEAD/` : "";
       if (bodyText) {
         const det = node("details", "ver__notes");
-        det.open = isLatest;
+        det.open = isLatest && !isArchivedRel;
         det.append(node("summary", "ver__notes-sum", "更新日志"));
         const notesBody = node("div", "ver__notes-body");
         notesBody.append(renderMarkdown(bodyText, imgBase, linkBase));
@@ -7595,7 +7601,9 @@ function paintVersionsTab(panel, m) {
         relBox.append(det);
       } else {
         const row = node("div", "ver__rel-empty");
-        row.append(node("span", "ver__rel-empty-t", "这个 Release 没有填写更新日志"));
+        row.append(
+          node("span", "ver__rel-empty-t", isArchivedRel ? "这个 Release 当时没有填写更新日志" : "这个 Release 没有填写更新日志")
+        );
         if (ghUrl) {
           const a = node("a", "ver__rel-link", "在 GitHub 查看 →");
           a.href = ghUrl;
@@ -7605,10 +7613,17 @@ function paintVersionsTab(panel, m) {
         }
         relBox.append(row);
       }
+      if (isArchivedRel) {
+        const note = node("div", "ver__rel-archived");
+        let text = "原 GitHub Release 已清理";
+        if (bodyText) text += "，更新日志为清理前保存";
+        text += link ? "；ZIP 由本站归档，仍可下载" : "";
+        note.append(node("span", null, text));
+        relBox.append(note);
+      }
       card.append(relBox);
-    } else if (releaseCleaned) {
+    } else if (isArchived) {
       const row = node("div", "ver__rel-archived");
-      row.append(node("span", "ver__arch-tag", "已归档"));
       row.append(
         node(
           "span",
@@ -7626,6 +7641,7 @@ function paintVersionsTab(panel, m) {
       row.append(node("code", null, hex));
       card.append(row);
     }
+    if (isArchived) card.append(node("span", "ver__ribbon", "已归档"));
     wrap.append(card);
   }
   panel.append(wrap);
@@ -7726,8 +7742,8 @@ function paintModuleDetailShell(m, tab) {
   const ac = autoCheckChip(m);
   if (ac) chips.append(ac);
   if (m.latest && m.latest.prerelease === true) {
-    const pre = node("span", "chip chip--pre", "Pre-release");
-    pre.title = "最新版来自仓库的 Pre-release（预发布版本），可能不如正式版稳定";
+    const pre = node("span", "chip chip--pre", "预发布");
+    pre.title = "最新版来自仓库的预发布版本（Pre-release），可能不如正式版稳定";
     chips.append(pre);
   }
   if (chips.childNodes.length) titleRow.append(chips);

@@ -48,6 +48,16 @@
       ]
     },
     {
+      "tag_name": "ci-7984",
+      "name": "CI Pre-Release — v2.2.3 (7984)",
+      "body": "Rolling automated CI pre-release of LSPosed. Historical CI builds are archived on [@LSPosedArchives](https://t.me/LSPosedArchives).\n\n| Field | Value |\n| --- | --- |\n| **Version** | `v2.2.3` |\n| **Build Number** | `7984` |\n| **Published (UTC)** | 2026-12-21 08:42 UTC |\n\n## Packages & SHA-256 Checksums\n\n| File | Size | SHA-256 |\n| --- | --- | --- |\n| `LSPosed-v2.2.3-7984-release.zip` | 5.88 MiB | `4954aeda23dcdb8cec5e8bf73fa15f15b4e28a3e0fcf6b16e88447507ebc798d` |\n| `LSPosed-v2.2.3-7984-release-log.zip` | 6.12 MiB | `cd77cfd377d55ba85b8ca652ceeef3d203dc09c67e18bbb0355ebd30a5ff417c` |",
+      "prerelease": true,
+      "published_at": "2026-12-21T08:42:20Z",
+      "created_at": "2026-12-18T15:09:57Z",
+      "html_url": "https://github.com/LSPosed/LSPosed/releases/tag/ci-7984",
+      "archived": true
+    },
+    {
       "tag_name": "v2.2.2",
       "name": "2.2.2",
       "body": "**新增**\n- 支持在 Android 10 及以上版本通过注入处理 `dex2oat` 包装器\n\n**改进**\n- 加快钩子批量注册速度\n- 重写 ELF 符号解析器，符号查找速度约为原来的 1.62 倍\n\n**修复**\n- 修复 Android 17 QPR3 上的若干兼容性问题\n- 修复管理器在部分三星 One UI 设备上启动时可能崩溃的问题\n- 修复部分 vivo 设备无法记录日志的问题\n- 修复框架在软重启后可能无法正常工作的问题\n\n---\n\n**Added**\n- Added support for managing the `dex2oat` wrapper through injection on Android 10 and later\n\n**Improved**\n- Sped up batch hook registration\n- Rewrote the ELF symbol parser, making symbol lookups about 1.62× as fast as before\n\n**Fixed**\n- Fixed several compatibility issues on Android 17 QPR3\n- Fixed a crash that could occur when opening the manager on some Samsung devices running One UI\n- Fixed an issue that prevented LSPosed from recording logs on some vivo devices\n- Fixed an issue that could prevent the framework from working after a soft reboot",

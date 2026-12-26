@@ -63,6 +63,13 @@
   --grain-o: 0.04;
   --hazard-b: #141820;
 
+  /* 已归档旧版本：暖旧纸色卡片与右下角 45° 绑带 */
+  --arch-bg: #211d17;
+  --arch-well: #17140f;
+  --arch-line: #4a4234;
+  --arch-ribbon: #665741;
+  --arch-ribbon-ink: #f6eedf;
+
   /* —— 字 —— */
   --display: "Chakra Petch", "Trebuchet MS", sans-serif;
   --mono: "IBM Plex Mono", ui-monospace, "Cascadia Mono", Consolas, monospace;
@@ -130,6 +137,12 @@
   --ring: rgba(138, 83, 0, 0.38);
   --grain-o: 0.028;
   --hazard-b: #1a1712;
+
+  --arch-bg: #f2eadb;
+  --arch-well: #fbf7ee;
+  --arch-line: #c9bca4;
+  --arch-ribbon: #85735a;
+  --arch-ribbon-ink: #fffdf8;
 }
 
 *,
@@ -7164,6 +7177,8 @@ a.edit-hist__btn {
   gap: 10px;
 }
 .ver {
+  position: relative;
+  overflow: hidden;
   border: 1px solid var(--line);
   border-radius: var(--r);
   background: var(--panel);
@@ -7174,6 +7189,32 @@ a.edit-hist__btn {
 }
 .ver--pre {
   border-color: var(--amber-line);
+}
+/* 上游已清理的旧版本：换一档卡片底色，右下角再绑一条 45°「已归档」绑带，一眼可区分。 */
+.ver--archived {
+  background: var(--arch-bg);
+  border-color: var(--arch-line);
+  padding-bottom: 48px;
+}
+.ver--archived .ver__notes-body {
+  background: var(--arch-well);
+}
+.ver__ribbon {
+  position: absolute;
+  right: -24px;
+  bottom: 12px;
+  width: 94px;
+  padding: 3px 0;
+  transform: rotate(-45deg);
+  background: var(--arch-ribbon);
+  color: var(--arch-ribbon-ink);
+  border-top: 1px solid rgba(255, 255, 255, 0.24);
+  border-bottom: 1px solid rgba(0, 0, 0, 0.24);
+  font: 700 11px/1.35 var(--sans);
+  letter-spacing: 0.14em;
+  text-align: center;
+  pointer-events: none;
+  user-select: none;
 }
 .ver__hd {
   display: flex;
@@ -7353,14 +7394,8 @@ a.edit-hist__btn {
   font-size: 12px;
   line-height: 1.6;
 }
-.ver__arch-tag {
-  flex: none;
-  padding: 1px 7px;
-  border: 1px solid var(--line);
-  border-radius: 999px;
-  background: var(--well);
-  color: var(--ink-2);
-  font: 600 11px/1.5 var(--sans);
+.ver--archived .ver__sha {
+  padding-right: 24px;
 }
 .ver__sha {
   display: flex;

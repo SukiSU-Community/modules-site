@@ -8,6 +8,7 @@ import {
   releaseTagsOfModule,
   safeFileId,
   slimRelease,
+  mergeReleaseHistory,
   syncModuleExtras,
 } from "./sync-module-extras.mjs";
 
@@ -72,6 +73,99 @@ test("slimRelease 保留预发布标记、更新日志与可安装 zip 资产，
     },
   ]);
   assert.equal(slimRelease({ tag_name: "x", draft: true }), null);
+});
+
+test("mergeReleaseHistory 保留上游已清理的旧 Release 快照并标 archived，重新出现时恢复正常", () => {
+  const previous = [
+    { tag_name: "v1.0.0", body: "稳定版", prerelease: false },
+    { tag_name: "ci-2", body: "旧预发布日志", prerelease: true, assets: [{ name: "dead.zip" }] },
+  ];
+  const fresh = [{ tag_name: "v1.0.0", body: "稳定版（更新）", prerelease: false }];
+  const merged = mergeReleaseHistory(fresh, previous);
+  assert.deepEqual(
+    merged.map((r) => [r.tag_name, r.body, r.archived === true]),
+    [
+      ["v1.0.0", "稳定版（更新）", false],
+      ["ci-2", "旧预发布日志", true],
+    ]
+  );
+  assert.deepEqual(merged[1].assets, [], "已清理 Release 的旧 GitHub 资产地址会 404，归档时清空");
+  // 上游重新恢复同一个 tag 时，用新数据覆盖并去掉 archived 标记
+  const revived = mergeReleaseHistory(
+    [
+      { tag_name: "v1.0.0", body: "稳定版（更新）", prerelease: false },
+      { tag_name: "ci-2", body: "恢复后的新日志", prerelease: true },
+    ],
+    merged
+  );
+  assert.deepEqual(
+    revived.map((r) => [r.tag_name, r.body, r.archived === true]),
+    [
+      ["v1.0.0", "稳定版（更新）", false],
+      ["ci-2", "恢复后的新日志", false],
+    ]
+  );
+});
+
+test("syncModuleExtras 同步时把上游消失的 Release 留成 archived 快照，重复运行不重写", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "module-extras-history-"));
+  const readmeOut = join(dir, "readmes");
+  const releasesOut = join(dir, "releases");
+  const indexUrl = "https://example.test/modules.json";
+  let upstream = [
+    {
+      tag_name: "v1.0.0",
+      name: "1.0.0",
+      body: "稳定版日志",
+      prerelease: false,
+      draft: false,
+      published_at: "2026-12-18T13:53:17Z",
+      html_url: "https://github.com/demo/repo/releases/tag/v1.0.0",
+    },
+    {
+      tag_name: "ci-2",
+      name: "CI Pre-Release",
+      body: "被清理的旧预发布日志",
+      prerelease: true,
+      draft: false,
+      published_at: "2026-12-21T08:42:20Z",
+      html_url: "https://github.com/demo/repo/releases/tag/ci-2",
+    },
+  ];
+  const fetchImpl = async (url) => {
+    const u = String(url);
+    if (u === indexUrl) {
+      return new Response(
+        JSON.stringify({
+          modules: [{ id: "demo", repoUrl: "https://github.com/demo/repo", versions: [{ repoTag: "v1.0.0" }, { repoTag: "ci-2" }] }],
+        }),
+        { status: 200 }
+      );
+    }
+    if (u.includes("/releases?per_page=")) return new Response(JSON.stringify(upstream), { status: 200 });
+    return new Response("not found", { status: 404 });
+  };
+  try {
+    await syncModuleExtras({ indexUrl, readmeOut, releasesOut, delayMs: 0, fetchImpl, log: () => {} });
+    upstream = upstream.filter((r) => r.tag_name !== "ci-2");
+    const second = await syncModuleExtras({ indexUrl, readmeOut, releasesOut, delayMs: 0, fetchImpl, log: () => {} });
+    assert.equal(second.releasesUpdated, 1);
+    let saved = JSON.parse(await readFile(join(releasesOut, "demo.json"), "utf8"));
+    const archived = saved.releases.find((r) => r.tag_name === "ci-2");
+    assert.equal(archived.archived, true);
+    assert.equal(archived.body, "被清理的旧预发布日志");
+    assert.equal(saved.releases.find((r) => r.tag_name === "v1.0.0").archived, undefined);
+
+    const third = await syncModuleExtras({ indexUrl, readmeOut, releasesOut, delayMs: 0, fetchImpl, log: () => {} });
+    assert.equal(third.releasesUnchanged, 1);
+
+    upstream = [{ tag_name: "v1.0.0", name: "1.0.0", body: "稳定版日志", prerelease: false, draft: false }];
+    await syncModuleExtras({ indexUrl, readmeOut, releasesOut, delayMs: 0, fetchImpl, log: () => {} });
+    saved = JSON.parse(await readFile(join(releasesOut, "demo.json"), "utf8"));
+    assert.equal(saved.releases.find((r) => r.tag_name === "ci-2").archived, true);
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
 });
 
 test("syncModuleExtras 一次读取 HEAD README 与 Releases 并写入静态 JSON，重复运行不重写", async () => {

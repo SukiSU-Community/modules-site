@@ -4628,25 +4628,35 @@ async function main() {
       "版本 tab 按 GitHub Release 判定最新版与 Pre-release，并展示更新日志",
       /function pickLatestRelease\(/.test(appSrc) &&
         /const latestRelease = pickLatestRelease\(releases\)/.test(appSrc) &&
-        /chip--pre", "Pre-release"/.test(appSrc) &&
+        /chip--pre", "预发布"/.test(appSrc) &&
         /ver__notes/.test(appSrc) &&
         /fetchModuleReleases\(m\)/.test(appSrc) &&
         !/const isLatest = i === 0;/.test(appSrc),
       "最新版必须是正式版（仓库有 Pre-release 时不能被更高的 versionCode 抢走），每条 Release 都要能带出更新日志"
     );
     check(
-      "版本 tab：只有真实存在的 Release 标题才可点；上游清理的旧版本改为归档说明，不做 404 死链",
+      "版本 tab：已清理旧版本保留更新日志快照、换归档底色并挂右下角 45°「已归档」绑带，不做 404 死链",
       /function versionReleaseUrl\(rel, m\)/.test(appSrc) &&
-        /return rel \? releaseWebUrl\(rel, m\) : "";/.test(appSrc) &&
+        /if \(!rel \|\| rel\.archived === true\) return "";/.test(appSrc) &&
         /const ghUrl = versionReleaseUrl\(rel, m\);/.test(appSrc) &&
         /a\.href = ghUrl;/.test(appSrc) &&
-        /releaseCleaned = !rel/.test(appSrc) &&
+        /releaseCleaned\s*=\s*!rel/.test(appSrc) &&
+        /const isArchived = Boolean\(rel && rel\.archived === true\) \|\| releaseCleaned;/.test(appSrc) &&
         /ver__rel-archived/.test(appSrc) &&
+        /更新日志为清理前保存/.test(appSrc) &&
         /原 GitHub Release 已清理，ZIP 由本站归档，仍可下载/.test(appSrc) &&
+        /ver__ribbon/.test(appSrc) &&
+        /ver--archived/.test(appSrc) &&
+        /else if \(isArchived\)/.test(appSrc) &&
+        /background: var\(--arch-bg\)/.test(cssSrc) &&
+        /background: var\(--arch-ribbon\)/.test(cssSrc) &&
         /ver__nm-link/.test(appSrc) &&
         /\.ver__nm-link\s*\{/.test(cssSrc) &&
+        /\.ver--archived\s*\{/.test(cssSrc) &&
+        /\.ver__ribbon\s*\{/.test(cssSrc) &&
+        /rotate\(-45deg\)/.test(cssSrc) &&
         /\.ver__rel-archived\s*\{/.test(cssSrc),
-      "清理过的 Release 在 GitHub 上是 404；标题应退回普通文字，同时明确告知归档 ZIP 仍可下载"
+      "清理过的 Release 在 GitHub 上是 404；标题应退回普通文字，历史更新日志继续可看，卡片用归档底色和绑带明确标识"
     );
     check(
       "详情页复用评论与共建：评论面板全局按 data-mid 现查，共建表单可挂进详情页",
@@ -4847,7 +4857,9 @@ async function main() {
         /join\(ROOT, "public", "data", "releases"\)/.test(extrasScriptSrc) &&
         /function fetchModuleReadmeForSync\(/.test(extrasScriptSrc) &&
         /function fetchReleasesForRepo\(/.test(extrasScriptSrc) &&
-        /releases\?per_page=\$\{REPO_LIST_LIMIT\}/.test(extrasScriptSrc) &&
+        /releases\?per_page=\$\{RELEASE_PAGE_SIZE\}/.test(extrasScriptSrc) &&
+        /function mergeReleaseHistory\(/.test(extrasScriptSrc) &&
+        /archived: true/.test(extrasScriptSrc) &&
         /for \(const branch of \["HEAD", "main", "master"\]\)/.test(extrasScriptSrc) &&
         extrasWorkflowSrc.length > 0 &&
         /cron:/.test(extrasWorkflowSrc) &&
@@ -4861,7 +4873,7 @@ async function main() {
         /\.\.\/data\/readmes\//.test(appSrc) &&
         /\.\.\/data\/releases\//.test(appSrc) &&
         !/api\.github\.com\/repos\/\$\{[^}]*\}\/releases/.test(appSrc.slice(appSrc.indexOf("async function fetchModuleReleases"), appSrc.indexOf("async function fetchModuleReleases") + 800)),
-      "README/Releases 不能再由浏览器实时打 GitHub；每仓库一次 Releases 请求并缓存为静态 JSON，访问者只读 Cloudflare Pages 静态资源，不占 Worker 额度"
+      "README/Releases 不能再由浏览器实时打 GitHub；Releases 抓全并合并保留历史快照，访问者只读 Cloudflare Pages 静态资源，不占 Worker 额度"
     );
   }
 
