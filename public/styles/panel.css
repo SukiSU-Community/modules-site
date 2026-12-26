@@ -7194,7 +7194,6 @@ a.edit-hist__btn {
 .ver--archived {
   background: var(--arch-bg);
   border-color: var(--arch-line);
-  padding-bottom: 48px;
 }
 .ver--archived .ver__notes-body {
   background: var(--arch-well);
@@ -7259,11 +7258,37 @@ a.edit-hist__btn {
   /* 与详情页头部「下载最新 ZIP」同高（34px）：版本行里的下载按钮不要比主下载更粗。 */
   min-height: 34px;
 }
+/* 归档版本的下载按钮统一用「已归档」绑带的底色，默认状态与绑带同色。 */
+.ver--archived .ver__dl {
+  background: var(--arch-ribbon);
+  border-color: var(--arch-ribbon);
+  color: var(--arch-ribbon-ink);
+  box-shadow: 0 4px 12px -10px rgba(0, 0, 0, 0.5);
+}
+.ver--archived .ver__dl:hover,
+.ver--archived .ver__dl:focus-visible {
+  background: color-mix(in srgb, var(--arch-ribbon) 86%, var(--arch-ribbon-ink));
+  border-color: color-mix(in srgb, var(--arch-ribbon) 86%, var(--arch-ribbon-ink));
+  color: var(--arch-ribbon-ink);
+  box-shadow: 0 8px 18px -12px rgba(0, 0, 0, 0.55);
+}
 .ver__meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  column-gap: 6px;
+  row-gap: 2px;
   margin-top: 4px;
   color: var(--ink-3);
   font: 400 11.5px/1.7 var(--mono);
   overflow-wrap: anywhere;
+}
+.ver__meta-sub {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  column-gap: 6px;
+  min-width: 0;
 }
 .ver__rel {
   margin-top: 9px;
@@ -7393,10 +7418,6 @@ a.edit-hist__btn {
   color: var(--ink-3);
   font-size: 12px;
   line-height: 1.6;
-}
-.ver--archived .ver__sha,
-.ver--archived .ver__rel-archived {
-  padding-right: 28px;
 }
 .ver__sha {
   display: flex;
@@ -7621,6 +7642,22 @@ a.edit-hist__btn {
     flex-basis: 100%;
     margin-left: 0;
     justify-content: flex-start;
+  }
+  /* 版本卡元信息：窄屏把「Release xx · xx MB」整体挪到第二行，且 Release 放在容量前面。 */
+  .ver__meta-dot--split {
+    display: none;
+  }
+  .ver__meta-sub {
+    flex: 0 0 100%;
+  }
+  .ver__meta-rel {
+    order: 1;
+  }
+  .ver__meta-sub .ver__meta-dot {
+    order: 2;
+  }
+  .ver__meta-size {
+    order: 3;
   }
 }
 @media (max-width: 620px) {

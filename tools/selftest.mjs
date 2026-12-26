@@ -4659,6 +4659,27 @@ async function main() {
       "清理过的 Release 在 GitHub 上是 404；标题应退回普通文字，历史更新日志继续可看，卡片用归档底色和绑带明确标识"
     );
     check(
+      "归档版本下载按钮与绑带同底色，绑带直接覆盖卡片不额外留白",
+      /\.ver--archived\s+\.ver__dl\s*\{[^}]*background:\s*var\(--arch-ribbon\)/.test(cssSrc) &&
+        /\.ver--archived\s+\.ver__dl:hover/.test(cssSrc) &&
+        !/\.ver--archived\s*\{[^}]*padding-bottom/.test(cssSrc) &&
+        !/\.ver--archived \.ver__sha/.test(cssSrc) &&
+        !/padding-right:\s*28px/.test(cssSrc),
+      "用户要求已归档下载按钮沿用绑带底色，且绑带直接压在卡片上，不做内容避让"
+    );
+    check(
+      "版本卡元信息窄屏分两行：容量与 Release 整体另起一行，且 Release 排在容量前面",
+      /ver__meta-main/.test(appSrc) &&
+        /ver__meta-sub/.test(appSrc) &&
+        /ver__meta-size/.test(appSrc) &&
+        /ver__meta-rel/.test(appSrc) &&
+        /ver__meta-dot--split/.test(appSrc) &&
+        /\.ver__meta-sub\s*\{[^}]*flex:\s*0 0 100%/.test(cssSrc) &&
+        /\.ver__meta-rel\s*\{\s*order:\s*1;/.test(cssSrc) &&
+        /\.ver__meta-size\s*\{\s*order:\s*3;/.test(cssSrc),
+      "窄屏下元信息换行不能把 MB 和 Release 拆到两行，Release 标签也要挪到容量左边"
+    );
+    check(
       "详情页复用评论与共建：评论面板全局按 data-mid 现查，共建表单可挂进详情页",
       /const el = document\.querySelector\(`\.cmt\[data-mid="\$\{CSS\.escape\(String\(id\)\)\}"\]`\);/.test(appSrc) &&
         /function detailEditActive\(\)/.test(appSrc) &&

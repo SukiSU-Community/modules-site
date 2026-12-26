@@ -7563,15 +7563,29 @@ function paintVersionsTab(panel, m) {
     }
     card.append(hd);
 
-    const metas = [];
-    if (v.versionCode !== undefined && v.versionCode !== null && v.versionCode !== "") metas.push(`versionCode ${v.versionCode}`);
+    const metaMain = [];
+    if (v.versionCode !== undefined && v.versionCode !== null && v.versionCode !== "") metaMain.push(`versionCode ${v.versionCode}`);
     const relStamp = rel ? Date.parse(rel.published_at || rel.created_at || "") : NaN;
     const stamp = Number(v.publishedAt || v.time) || (Number.isFinite(relStamp) ? relStamp : 0);
-    if (Number.isFinite(stamp) && stamp > 0) metas.push(`发布于 ${fmtDate(stamp)}`);
+    if (Number.isFinite(stamp) && stamp > 0) metaMain.push(`发布于 ${fmtDate(stamp)}`);
     const size = Number(v.size);
-    if (v.size !== "" && Number.isFinite(size) && size > 0) metas.push(fmtBytes(size));
-    if (v.repoTag) metas.push(`Release ${v.repoTag}`);
-    if (metas.length) card.append(node("div", "ver__meta", metas.join(" · ")));
+    const sizeText = v.size !== "" && Number.isFinite(size) && size > 0 ? fmtBytes(size) : "";
+    const repoTagText = v.repoTag ? `Release ${v.repoTag}` : "";
+    if (metaMain.length || sizeText || repoTagText) {
+      const meta = node("div", "ver__meta");
+      if (metaMain.length) meta.append(node("span", "ver__meta-main", metaMain.join(" · ")));
+      if (metaMain.length && (sizeText || repoTagText)) {
+        meta.append(node("span", "ver__meta-dot ver__meta-dot--split", "·"));
+      }
+      if (sizeText || repoTagText) {
+        const sub = node("span", "ver__meta-sub");
+        if (sizeText) sub.append(node("span", "ver__meta-size", sizeText));
+        if (sizeText && repoTagText) sub.append(node("span", "ver__meta-dot", "·"));
+        if (repoTagText) sub.append(node("span", "ver__meta-rel", repoTagText));
+        meta.append(sub);
+      }
+      card.append(meta);
+    }
 
     if (rel) {
       const relBox = node("div", "ver__rel");
