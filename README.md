@@ -517,7 +517,8 @@ modules-repo `main` 分支的 `json/` 目录（GitHub raw，失败自动依次�
 
 触发方式：每 15 分钟定时刷新（cron `9,24,39,54 * * * *`；动态字段会变）、`coolapk-index-updated`
 事件（索引/公示/投影更新后立即同步）、手动 `workflow_dispatch`。任何一项拉取或校验失败都会保留
-旧静态文件不覆盖线上；数据有变化时在同一个工作流里提交、构建并部署 Pages（所需 Secrets 与酷安原帖
+旧静态文件不覆盖线上；若 pub 投影恰逢 `pub-export` 合并导致 manifest 与文件跨提交不一致，
+会重拉整份 manifest 再比（最多 4 次，仍不一致才判失败）。数据有变化时在同一个工作流里提交、构建并部署 Pages（所需 Secrets 与酷安原帖
 同步相同）。本地刷新运行 `npm run sync:module-data`，可用 `--raw-base` / `--pub-mirrors` /
 `--out-dir` 或对应环境变量（`MODULE_DATA_RAW_BASE` / `MODULE_DATA_PUB_MIRRORS` /
 `MODULE_DATA_OUT_DIR`）覆盖默认地址与输出目录；`--out-dir` 可指向仓库外临时目录做冒烟，不污染工作区。
