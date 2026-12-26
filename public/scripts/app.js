@@ -7469,6 +7469,21 @@ function releaseWebUrl(rel, m) {
   return `${repo.replace(/\/$/, "")}/releases/tag/${encodeURIComponent(tag)}`;
 }
 
+/**
+ * 版本标题的 GitHub Release 链接：优先用静态同步到的 Release 的 html_url；
+ * 若该 Release 已被作者删除（如 LSPosed ci-7984），仍按版本登记的 repoTag 拼出它当初的 Release 地址；
+ * 填了仓库但版本没登记 repoTag 的，退到仓库 Releases 列表，保证「有仓库就有可点的版本标题」。
+ */
+function versionReleaseUrl(v, rel, m) {
+  const fromRelease = releaseWebUrl(rel, m);
+  if (fromRelease) return fromRelease;
+  const repo = normalizeRepoUrl(m && m.repoUrl);
+  if (!repo) return "";
+  const base = repo.replace(/\/$/, "");
+  const tag = releaseTagOfVersion(v);
+  return tag ? `${base}/releases/tag/${encodeURIComponent(tag)}` : `${base}/releases`;
+}
+
 /** 版本 tab：按 versionCode 降序列出每版，有 GitHub Release 时补上标签、更新日志与 Release 链接。 */
 function paintVersionsTab(panel, m) {
   panel.textContent = "";
@@ -7518,7 +7533,20 @@ function paintVersionsTab(panel, m) {
     const link = safeUrl(v.zipUrl);
     const hd = node("div", "ver__hd");
     const hdMain = node("div", "ver__hd-main");
-    hdMain.append(node("h3", "ver__nm", `v${String(v.version || "?").replace(/^v/i, "")}`));
+    const nm = node("h3", "ver__nm");
+    const nmText = `v${String(v.version || "?").replace(/^v/i, "")}`;
+    const ghUrl = versionReleaseUrl(v, rel, m);
+    if (ghUrl) {
+      const a = node("a", "ver__nm-link", nmText);
+      a.href = ghUrl;
+      a.target = "_blank";
+      a.rel = "noopener noreferrer";
+      a.title = "在 GitHub 查看这个版本的 Release";
+      nm.append(a);
+    } else {
+      nm.append(nmText);
+    }
+    hdMain.append(nm);
     if (isLatest) hdMain.append(node("span", "chip chip--ok", "最新版"));
     if (isPre) {
       const pre = node("span", "chip chip--pre", "Pre-release");
