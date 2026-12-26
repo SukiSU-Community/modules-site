@@ -214,6 +214,20 @@
               <input type="file" id="file" name="zip" accept=".zip,application/zip" multiple />
             </label>
 
+            <!-- 仓库导入（计划 §7）：不下载 ZIP，填公开 GitHub 仓库地址，由 GitHub Actions 从 Release
+                 取包、解析并归档；这里只负责发起、选候选、看状态，随后复用同一张队列墙与提交主链路。
+                 注意：本块的 #repo-hint 是「获取引导」状态行；03 面板源码仓库字段下方的帮助行
+                 另用 #repo-field-hint（历史 id 曾叫 repo-hint，因同页 id 冲突改名，勿再合并）。 -->
+            <div class="repo-import" id="repo-import">
+              <div class="repo-import__row">
+                <input id="repo-url" type="url" inputmode="url" placeholder="https://github.com/owner/repo 或 owner/repo" autocomplete="off" spellcheck="false" />
+                <button type="button" class="btn btn--ghost btn--sm" id="repo-fetch">从仓库获取</button>
+              </div>
+              <p class="repo-import__hint" id="repo-hint">填公开 GitHub 仓库地址：自动下载该仓库 Release 里的模块 ZIP 并读取 module.prop，不需要本地下载。仓库导入需先完成身份核实（90 天会话令牌），且必须单独提交，不能与本地 ZIP 混批。</p>
+              <div class="repo-import__cands" id="repo-candidates" hidden></div>
+              <p class="repo-import__status" id="repo-status" hidden aria-live="polite"></p>
+            </div>
+
             <!-- 队列墙：一次上传动作 = 一整套模块，铺成一面 zip 图标墙，一枚一块（模块 id / 名称 / versionCode / 查重状态）。
                  点一块就把表单装成它那一份（切走前先写回它自己那块）。
                  查重判为「已被上传过」的那一枚在这一块就摘出去：不进 manifest、不进签名那一串、不提交，
@@ -368,7 +382,7 @@
                 公开的 GitHub 仓库地址，例如 <b>https://github.com/owner/repo</b>；只填仓库根地址，不要带 /tree、/releases 等路径。
               </p>
               <p class="field__err" data-err="repoUrl">请填 https://github.com/&lt;owner&gt;/&lt;repo&gt; 这种形式</p>
-              <p class="field__help" id="repo-hint" hidden></p>
+              <p class="field__help" id="repo-field-hint" hidden></p>
             </div>
             <p class="field__err" id="src-err">来源和源码仓库至少填写一项</p>
           </section>

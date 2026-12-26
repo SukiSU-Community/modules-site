@@ -1128,6 +1128,98 @@ textarea:focus {
   cursor: pointer;
 }
 
+/* 仓库导入块（计划 §7.5）：夹在拖放区与队列之间，视觉与 .drop/.queue 同一套面板语言。
+   第一行输入框 + 按钮同行；窄屏（≤560px）纵向堆叠，按钮整行可点。 */
+.repo-import {
+  display: grid;
+  gap: 10px;
+  margin-top: 12px;
+  padding: 14px;
+  border: 1px solid var(--line);
+  border-radius: var(--r);
+  background: var(--panel-2);
+}
+.repo-import__row {
+  display: flex;
+  gap: 10px;
+  align-items: center;
+}
+.repo-import__row input {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+.repo-import__row .btn {
+  flex: 0 0 auto;
+  white-space: nowrap;
+}
+.repo-import__hint {
+  margin: 0;
+  font: 400 11.5px/1.75 var(--mono);
+  color: var(--ink-3);
+  overflow-wrap: anywhere;
+}
+/* 候选安装包列表：纵向按钮，每个一行，长资产名省略号 + title 全量 */
+.repo-import__cands {
+  display: grid;
+  gap: 8px;
+  padding-top: 10px;
+  border-top: 1px dashed var(--line);
+}
+.repo-import__cands-title {
+  margin: 0;
+  font: 600 12px/1.6 var(--sans);
+  color: var(--ink-2);
+}
+.repo-import__cand {
+  justify-content: flex-start;
+  width: 100%;
+  text-align: left;
+  font-family: var(--mono);
+  font-size: 12px;
+  line-height: 1.5;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+/* 状态行：busy 琥珀（处理中）、ok 薄荷（已入队/成功）、error 红；底色用同色 wash，
+   文字在两套主题里都取对应前景变量（浅色主题下 --mint/--red 已加深）。 */
+.repo-import__status {
+  margin: 0;
+  padding: 9px 11px;
+  border: 1px solid var(--line);
+  border-radius: var(--r);
+  background: var(--void-2);
+  color: var(--ink-2);
+  font: 400 12px/1.7 var(--sans);
+  overflow-wrap: anywhere;
+}
+.repo-import__status.is-busy {
+  border-color: var(--amber-line);
+  background: var(--amber-wash);
+  color: var(--ink);
+}
+.repo-import__status.is-ok {
+  border-color: var(--mint-line);
+  background: var(--mint-wash);
+  color: var(--mint);
+}
+.repo-import__status.is-error {
+  border-color: var(--red-line);
+  background: var(--red-wash);
+  color: var(--red-ink);
+}
+@media (max-width: 560px) {
+  .repo-import {
+    padding: 12px;
+  }
+  .repo-import__row {
+    flex-direction: column;
+    align-items: stretch;
+  }
+  .repo-import__row .btn {
+    width: 100%;
+  }
+}
+
 /* 队列条：一次上传动作里的多枚模块。每行一枚（模块 id / 名称 / versionCode / 状态），
    点一行就把表单装成它那一份。空队列时整条 hidden，上传页与单枚时代一模一样。 */
 .queue {
@@ -1437,6 +1529,22 @@ textarea:focus {
 .status__body {
   flex: 1;
   min-width: 0;
+}
+/* Task G A2：UID 状态行在「无会话引导核实身份」时会追加一行操作按钮。
+   允许状态卡换行，操作行占满整行落到文案下方；窄屏按钮自行折行。 */
+.status {
+  flex-wrap: wrap;
+}
+.uid-actions {
+  flex: 1 1 100%;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  align-items: center;
+  margin-top: 2px;
+}
+.uid-actions .btn {
+  white-space: nowrap;
 }
 .uid__avatar {
   width: 36px;
@@ -4209,6 +4317,30 @@ mark {
   overflow: hidden;
   text-overflow: ellipsis;
   width: 100%;
+}
+
+/* 仓库导入卡：ID 下方一枚小角标 + owner/repo 行，与本地 ZIP 卡一眼区分来源。
+   角标复用琥珀系（仓库来源 = 待后台归档，不是报错）；repo 名单行省略。 */
+.zipcard__repo-badge {
+  display: inline-block;
+  align-self: center;
+  padding: 1px 8px;
+  border: 1px solid var(--amber-line);
+  border-radius: 999px;
+  background: var(--amber-wash);
+  color: var(--amber);
+  font: 700 10px/1.6 var(--sans);
+  letter-spacing: 0.08em;
+}
+.zipcard__repo-name {
+  display: block;
+  width: 100%;
+  font: 500 10.5px/1.5 var(--mono);
+  color: var(--ink-3);
+  text-align: center;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 /* 状态标签：外观直接复用 .chip。它跟在版本行下面走正常流（贴角会压住图标，

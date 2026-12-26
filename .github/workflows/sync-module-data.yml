@@ -6,9 +6,9 @@
 #   3. workflow_dispatch：Actions 页面手动触发。
 #
 # 为什么这样做：Cloudflare Pages 静态资源请求免费且不限量，不消耗 Worker 请求额度。
-# 索引与公示改由本站静态托管后，网页每次打开、每台管理器每次轮询订阅地址都不再经过
-# Pages 网关（Pages Functions）+ Worker；本工作流每轮只向 Worker 镜像取 1 次“合并好的索引”，
-# 公示与证据直接读索引仓库 raw 文件，不碰 Worker。
+# 索引、公示、证据与 Task G 的 pub 公共投影（ownership / mine / progress / reports /
+# comments / edits）改由本工作流从 modules-repo main 分支 json/pub/ 的 manifest 增量同步，
+# 网页读取全部走本站静态文件；公示与证据同样直接读索引仓库 raw 文件，不碰 Worker。
 #
 # 为什么不靠 push 自动触发部署：本工作流用 GITHUB_TOKEN 提交静态 JSON，而 GitHub 不会让
 # GITHUB_TOKEN 产生的 push 再去触发别的 workflow；所以数据变化后必须在同一个 workflow 里直接部署。
@@ -17,7 +17,6 @@
 #   secret CLOUDFLARE_API_TOKEN  含 Cloudflare Pages:Edit 权限的 API Token（CF → My Profile → API Tokens）
 #   secret CLOUDFLARE_ACCOUNT_ID Cloudflare 账号 ID（npx wrangler whoami 可查）
 #   var    PAGES_PROJECT         可选，默认 cool-module
-#   var    MODULE_DATA_WORKER_BASE 可选，默认 https://sukisu-module-api.pages.dev
 
 name: sync-module-data
 
@@ -53,20 +52,18 @@ jobs:
           node-version: "24"
           cache: npm
 
-      - name: 同步索引、公示与证据为静态 JSON
+      - name: 同步索引、公示、证据与 pub 投影为静态 JSON
         id: sync
         shell: bash
-        env:
-          MODULE_DATA_WORKER_BASE: ${{ vars.MODULE_DATA_WORKER_BASE || 'https://sukisu-module-api.pages.dev' }}
         run: |
           set -euo pipefail
           node tools/sync-module-data.mjs
-          if git diff --quiet -- public/data/index.json public/data/dispositions.json public/data/evidence && [ -z "$(git status --porcelain -- public/data/index.json public/data/dispositions.json public/data/evidence)" ]; then
+          if git diff --quiet -- public/data/index.json public/data/dispositions.json public/data/evidence public/data/pub && [ -z "$(git status --porcelain -- public/data/index.json public/data/dispositions.json public/data/evidence public/data/pub)" ]; then
             echo "changed=false" >> "$GITHUB_OUTPUT"
-            echo "索引 / 公示静态数据没有变化，不提交也不部署"
+            echo "索引 / 公示 / pub 投影静态数据没有变化，不提交也不部署"
           else
             echo "changed=true" >> "$GITHUB_OUTPUT"
-            echo "检测到索引 / 公示静态数据有变化，将提交并部署"
+            echo "检测到索引 / 公示 / pub 投影静态数据有变化，将提交并部署"
           fi
 
       - name: 提交有变化的静态数据
@@ -76,8 +73,8 @@ jobs:
           set -euo pipefail
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add public/data/index.json public/data/dispositions.json public/data/evidence
-          git commit -m "chore: 同步索引、公示与证据静态数据"
+          git add public/data/index.json public/data/dispositions.json public/data/evidence public/data/pub
+          git commit -m "chore: 同步索引、公示、证据与 pub 投影静态数据"
           # 索引更新会同时触发酷安 / README 等其它同步工作流，push 可能和别人撞车：
           # 失败就 rebase 到最新 main 再试，确保这次变更不丢；最后还是失败才标红。
           for i in 1 2 3; do

@@ -72,23 +72,263 @@ const READ_TIMEOUT_MS = 10000;
 // 上传整套包的超时：大包 + 后端多次 GitHub API 往返，留 180 秒；到点 abort，不让界面永久转圈。
 const SUBMIT_TIMEOUT_MS = 180000;
 
+/* ==========================================================================
+ * Task G（计划 §14）：公共投影静态快照 data/pub/* 与 /check 本地推导
+ *
+ * 原则「读走静态、写才走 Worker」：归属台账、我的模块、进度、举报队列、评论、共建、
+ * 合并索引等公共只读数据，由 Worker 导出器（contrib/worker/src/pub-export.ts，Task F）
+ * 汇总到 modules-repo 的 json/pub/，tools/sync-module-data.mjs 按 manifest 增量同步到
+ * 本站 public/data/pub/，Pages 当普通静态资源托管（不耗 Worker / Functions 额度）。
+ *
+ * 本块只负责：
+ *   ① fetchPub 读静态 JSON（404 / 非 JSON / 网络失败一律 null，由调用方回落 Worker）；
+ *   ② parseIndexVersionMap / classifyCheckStatus —— 与 Worker parseIndex/classifyStatus
+ *      逐字同规则的纯函数（selftest 用同一组样本做一致性对照）；
+ *   ③ ownership 快照（单文件或 8MiB 分片指针）加载与 update_eligible 宽松推导。
+ *
+ * 快照只做前端展示与早期拦截；提交闸门、会话校验、归属冲突等权威判定仍实时查 Worker。
+ * ========================================================================== */
+
+const PUB_TIMEOUT_MS = 10000;
+// 同一页面会话内对「索引原始 JSON / ownership 快照」的内存去重窗口：
+// 静态文件本身还有 _headers 的 60~300s 浏览器缓存，这里再挡住同一次操作里的重复读取。
+const PUB_SNAPSHOT_TTL_MS = 60000;
+// 快照拉取失败后的短退避：避免一次静态故障在批量查重里对同一文件连打十几次。
+const PUB_FAILURE_TTL_MS = 15000;
+
+/** data/pub/ 下静态文件的同源地址；node 自测无 location 时退回相对路径字符串。 */
+function pubUrl(rel) {
+  const clean = String(rel || "").replace(/^\/+/, "");
+  const base = "data/pub/";
+  try {
+    if (typeof location !== "undefined" && location.href) return new URL(base + clean, location.href).href;
+  } catch {
+    /* 解析不了就用相对路径 */
+  }
+  return base + clean;
+}
+
+/**
+ * 读一个公共投影静态文件（相对 data/pub/ 的路径，如 "comments/demo.json"）。
+ * 成功返回解析后的对象；任何失败（网络 / 超时 / 404 / 非 2xx / 坏 JSON）都返回 null，
+ * 不抛错 —— 调用方据此静默回落原 Worker 端点。
+ * 缓存策略走 readCacheOpts：同源静态文件按 _headers 的 max-age 走浏览器缓存，
+ * 跨域（本地调试指向线上）用 no-cache 重新验证。
+ */
+export async function fetchPub(path) {
+  const rel = String(path || "").replace(/^\/+/, "");
+  if (!rel) return null;
+  const target = pubUrl(rel);
+  let res;
+  try {
+    res = await fetchWithTimeout(
+      target,
+      { method: "GET", headers: { Accept: "application/json" }, ...readCacheOpts(target) },
+      PUB_TIMEOUT_MS
+    );
+  } catch {
+    return null;
+  }
+  if (!res.ok) return null;
+  try {
+    return await res.json();
+  } catch {
+    return null;
+  }
+}
+
+/** 把导出器分片指针里的 path（完整仓路径 json/pub/ownership/owners-a.json）归一成 data/pub 相对路径。 */
+function pubRelFromRef(refPath) {
+  let p = String(refPath || "").replace(/\\/g, "/").replace(/^\/+/, "");
+  if (p.startsWith("json/pub/")) p = p.slice("json/pub/".length);
+  if (!p || p.includes("\0") || p.split("/").some((seg) => seg === "" || seg === "." || seg === "..")) return "";
+  return p;
+}
+
+// 索引原始 JSON 缓存（保留模块层 versionCode，口径与 Worker parseIndex 一致）。
+let indexRawCache = { at: 0, raw: null, failedAt: 0, inflight: null };
+
+async function loadIndexRaw() {
+  const now = Date.now();
+  if (indexRawCache.raw && now - indexRawCache.at < PUB_SNAPSHOT_TTL_MS) return indexRawCache.raw;
+  if (indexRawCache.failedAt && now - indexRawCache.failedAt < PUB_FAILURE_TTL_MS) return null;
+  if (indexRawCache.inflight) return indexRawCache.inflight;
+  indexRawCache.inflight = (async () => {
+    const target = CONFIG.INDEX_URL.trim();
+    let raw = null;
+    if (target) {
+      let res;
+      try {
+        res = await fetchWithTimeout(target, readCacheOpts(target), READ_TIMEOUT_MS);
+        if (res.ok) {
+          const json = await res.json();
+          if (json && Array.isArray(json.modules)) raw = json;
+        }
+      } catch {
+        raw = null;
+      }
+    }
+    indexRawCache = raw
+      ? { at: Date.now(), raw, failedAt: 0, inflight: null }
+      : { at: 0, raw: null, failedAt: Date.now(), inflight: null };
+    return raw;
+  })();
+  return indexRawCache.inflight;
+}
+
+/** 索引 JSON → id → 最大 versionCode。逐字对齐 Worker parseIndex（含模块顶层 versionCode）。 */
+export function parseIndexVersionMap(json) {
+  const ids = new Map();
+  const modules = json && Array.isArray(json.modules) ? json.modules : [];
+  for (const m of modules) {
+    const id = m && typeof m.id === "string" ? m.id : null;
+    if (!id) continue;
+    let best = ids.has(id) ? ids.get(id) : -Infinity;
+    const versions = Array.isArray(m.versions) ? m.versions : [];
+    for (const v of versions) {
+      const vc = Number(v && v.versionCode);
+      if (Number.isFinite(vc)) best = Math.max(best, vc);
+    }
+    // 有些索引把 versionCode 直接放在模块层
+    const topVc = Number(m && m.versionCode);
+    if (Number.isFinite(topVc)) best = Math.max(best, topVc);
+    if (Number.isFinite(best)) ids.set(id, best);
+  }
+  return ids;
+}
+
+/**
+ * 四档状态推导，逐字对齐 Worker classifyStatus：
+ * 索引缺失 / id 空 / versionCode 非法 → unknown；索引无此 id → new；
+ * 提交版本号大于已收录最大版本号 → version_update，否则 recorded。
+ */
+export function classifyCheckStatus(id, versionCode, ids) {
+  if (!ids || !id) return "unknown";
+  const vc = Number(versionCode);
+  if (versionCode === null || versionCode === undefined || !Number.isFinite(vc)) return "unknown";
+  const recorded = ids.get(id);
+  if (recorded === undefined) return "new";
+  return vc > recorded ? "version_update" : "recorded";
+}
+
+// ownership 快照缓存：单文件模式直接用；分片模式先读指针再并行拉分片合并。
+let ownershipCache = { at: 0, doc: null, failedAt: 0, inflight: null };
+
+async function loadOwnershipSnapshot() {
+  const now = Date.now();
+  if (ownershipCache.doc && now - ownershipCache.at < PUB_SNAPSHOT_TTL_MS) return ownershipCache.doc;
+  if (ownershipCache.failedAt && now - ownershipCache.failedAt < PUB_FAILURE_TTL_MS) return null;
+  if (ownershipCache.inflight) return ownershipCache.inflight;
+  ownershipCache.inflight = (async () => {
+    const pointer = await fetchPub("ownership.json");
+    let doc = null;
+    if (pointer && pointer.v === 1) {
+      if (pointer.sharded === true && Array.isArray(pointer.shards)) {
+        const owners = {};
+        const mine = {};
+        const subs = {};
+        let ok = true;
+        await Promise.all(
+          pointer.shards.map(async (ref) => {
+            const rel = pubRelFromRef(ref && ref.path);
+            if (!rel) return;
+            const shard = await fetchPub(rel);
+            if (!shard || shard.v !== 1 || !shard.kind) {
+              ok = false;
+              return;
+            }
+            const bucket = shard.kind === "owners" ? owners : shard.kind === "mine" ? mine : shard.kind === "subs" ? subs : null;
+            if (!bucket) return;
+            const body = shard[shard.kind];
+            if (body && typeof body === "object") Object.assign(bucket, body);
+          })
+        );
+        if (ok) doc = { owners, mine, subs };
+      } else if (pointer.owners && typeof pointer.owners === "object") {
+        doc = {
+          owners: pointer.owners,
+          mine: pointer.mine && typeof pointer.mine === "object" ? pointer.mine : {},
+          subs: pointer.subs && typeof pointer.subs === "object" ? pointer.subs : {},
+        };
+      }
+    }
+    ownershipCache = doc
+      ? { at: Date.now(), doc, failedAt: 0, inflight: null }
+      : { at: 0, doc: null, failedAt: Date.now(), inflight: null };
+    return doc;
+  })();
+  return ownershipCache.inflight;
+}
+
+/**
+ * 归属判定，对齐 Worker lookupOwner 成功后的公式：
+ *   eligible = ownerUid === uid || !updateJson
+ * 静态快照没有 Worker 的 git 历史对账能力：快照有效但 owners 里查不到该 id 时，
+ * 按「没有 updateJson 独占声明」的宽松方向判 eligible=true（与对账成功但无 updateJson
+ * 同方向，避免误拦合法更新）；权威提交闸门仍在 Worker /submit。
+ * 返回 { eligible, reason }；ownership 整体不可用时由调用方决定回落。
+ */
+function deriveUpdateEligibility(ownership, id, uid) {
+  const has = ownership.owners && Object.prototype.hasOwnProperty.call(ownership.owners, id);
+  const rec = has ? ownership.owners[id] : null;
+  if (!rec) return { eligible: true, reason: "" };
+  const ownerUid = String(rec.uid || "");
+  const updateJson = typeof rec.updateJson === "string" ? rec.updateJson.trim() : "";
+  const eligible = ownerUid === uid || !updateJson;
+  return {
+    eligible,
+    reason: eligible ? "" : "该模块自带更新源（module.prop 的 updateJson），更新版本只接受原作者发布",
+  };
+}
+
+/**
+ * 单枚本地查重。索引快照不可用时返回 null（调用方整问回落 Worker）；
+ * 索引可用但需要归属判定、ownership 快照不可用时同样返回 null（保持 Worker 对账口径）。
+ * 成功返回与 checkModule 同形的对象，额外带 via:"local"。
+ */
+async function localCheckOne(id, versionCode, uid) {
+  const ids = await loadIndexRaw().then((raw) => (raw ? parseIndexVersionMap(raw) : null));
+  if (!ids) return null;
+  const status = classifyCheckStatus(id, versionCode, ids);
+  let updateEligible = null;
+  let updateReason = "";
+  const who = String(uid || "").trim();
+  if (status === "version_update" && isCoolapkUid(who)) {
+    const ownership = await loadOwnershipSnapshot();
+    if (!ownership) return null;
+    const verdict = deriveUpdateEligibility(ownership, id, who);
+    updateEligible = verdict.eligible;
+    updateReason = verdict.reason;
+  }
+  return { status, updateEligible, updateReason, via: "local" };
+}
+
+/** 测试专用：清空静态快照内存缓存（selftest 多组 mock 用例之间隔离）。 */
+export function __resetPubCachesForTest() {
+  indexRawCache = { at: 0, raw: null, failedAt: 0, inflight: null };
+  ownershipCache = { at: 0, doc: null, failedAt: 0, inflight: null };
+}
+
 /**
  * 单枚查重：`GET /check?id=&versionCode=&uid=` —— §17.6 明写「一字不改」，因为 App 在读它，
  * 而这个端点任何情况都回 HTTP 200、客户端只读 status。批量那一头见下面的 checkModulesBatch。
  *
- * `uid` 是**可选**第三参：不传时请求逐字与从前一样（App 那条老路径就靠这一点）。
- * 传了它，后端才会在 `status === "version_update"` 时多回一格归属判断（`update_eligible`），
- * 因为「这一版该不该由你发」只有带上上传者 UID 才答得出。
- *
- * 返回 `{ status, updateEligible, updateReason }`，不再是裸字符串：
- * 归属那一格必须与 status 一起回到调用方，否则 app.js 只能再打一次请求（而那是同一次判定）。
- * 调用点只有 app.js 一处，改形状比「给字符串挂属性」安全 —— 后者在严格模式下直接抛
- * TypeError（模块顶层就是严格模式），而 typeof/比较都保不住的写法不算零破坏。
+ * Task G 起优先用同源静态索引 + ownership 快照在本地推导（与 Worker 同规则）；
+ * 快照缺失/损坏时才回落下面的 Worker 原端点，返回形状保持不变：
+ * `{ status, updateEligible, updateReason }`。
  */
 export async function checkModule(id, versionCode, uid) {
-  if (!IS_API_CONFIGURED) {
-  throw new BackendError("not-configured", "后端地址尚未配置，暂时无法查重。");
+  const local = await localCheckOne(id, versionCode, uid);
+  if (local) {
+    return { status: local.status, updateEligible: local.updateEligible, updateReason: local.updateReason };
   }
+  if (!IS_API_CONFIGURED) {
+    throw new BackendError("not-configured", "后端地址尚未配置，暂时无法查重。");
+  }
+  return checkModuleRemote(id, versionCode, uid);
+}
+
+async function checkModuleRemote(id, versionCode, uid) {
   const qs = new URLSearchParams({ id, versionCode: String(versionCode) });
   const who = String(uid || "").trim();
   if (who) qs.set("uid", who);
@@ -461,6 +701,78 @@ export const SUBMIT_ERROR_TEXT = {
 };
 
 /**
+ * 仓库导入（/repo-import/*，计划 §4.2 / §4.3 / §6.2）专用错误码文案。
+ * 与 SUBMIT_ERROR_TEXT 分开两张表：前者是 multipart 投稿主链路的码（selftest 对它做
+ * 严格的「前后端同集」反向校验），后者是仓库导入这条新链路的码，由 Task B 后端落地；
+ * 后端尚未合入时 selftest 对本表只做「后端一旦出现 /repo-import 就必须全覆盖」的门禁。
+ * backendFailure 会先查 SUBMIT_ERROR_TEXT，再回退到本表，因此 showFailure 无需分叉。
+ * 通用码（bad_repo_url / rate_limited / invalid_body / invalid_content_type 等）仍在主表。
+ */
+export const REPO_IMPORT_ERROR_TEXT = {
+  session_required: {
+    owner: "you",
+    text: "仓库导入需要已核实身份的 90 天免签名会话令牌：请先在「身份核实」里完成酷安核实，再回来获取仓库。令牌只保存在本浏览器，不会随仓库地址外发。",
+  },
+  too_many_tickets: {
+    owner: "you",
+    text: "仓库导入太频繁：同一酷安账号 30 分钟内最多保留 5 张进行中的票据。请先完成或等待当前导入（后台归档通常只需一两分钟），再发起新的获取。",
+  },
+  repo_import_disabled: {
+    owner: "us",
+    text: "服务端暂时没有开启仓库导入（缺少归档所需的密钥或 Actions 配置）。这是本站配置问题，你无需修改仓库地址或任何材料，请稍后再试，或反馈给站点维护者。",
+  },
+  dispatch_failed: {
+    owner: "us",
+    text: "后台任务调度失败：服务端没能启动 GitHub Actions 解析任务（GitHub 限流或网络抖动都可能导致）。请稍后重试；若反复出现，请把本提示发给站点维护者。",
+  },
+  ticket_mismatch: {
+    owner: "you",
+    text: "提交内容与后台解析出的包内信息不一致（模块 ID 或 versionCode 被改动），或票据已失效。仓库导入的模块信息以 Release 内 module.prop 为准，请重新「从仓库获取」后再提交，不要手动改只读字段。",
+  },
+  ticket_unreadable: {
+    owner: "us",
+    text: "暂时读不到后台生成的票据状态文件（GitHub raw 或加速镜像都不可达，或状态文件还没写出来）。已发起的解析不会重复占用额度，请稍后重试或等待片刻；也可以直接访问仓库的 import-<票据> 分支查看。",
+  },
+  asset_changed: {
+    owner: "you",
+    text: "归档时发现 Release 资产的校验值与解析时不一致：该资产在你选择之后被重新上传或替换了。本次导入已中止且不会创建 PR，请重新获取该仓库的最新候选后再提交。",
+  },
+  plan_expired: {
+    owner: "you",
+    text: "这张导入票据已过期或已被处理（票据有效期约 30 分钟，归档计划也可能已结算）。请重新「从仓库获取」并选择候选包。",
+  },
+  /* —— Worker Task B 落地后（contrib/worker/src/repo-import.ts）实际会回的票据/候选码 —— */
+  ticket_not_found: {
+    owner: "you",
+    text: "服务端找不到这张导入票据：它可能已过期（约 30 分钟）、已被清理，或页面停留太久。请重新「从仓库获取」。",
+  },
+  ticket_forbidden: {
+    owner: "you",
+    text: "这张票据不属于当前登录的酷安 UID（发起获取时的身份与现在不一致）。请用同一酷安账号的会话令牌重新获取。",
+  },
+  ticket_submitted: {
+    owner: "you",
+    text: "这张票据已经提交过或已完结，不能重复提交或再改选候选。如需重新导入，请移除该卡片后重新「从仓库获取」。",
+  },
+  ticket_not_ready: {
+    owner: "you",
+    text: "后台解析还没完成（状态尚未到 ready）。请稍等片刻后重新点击提交；若长时间无进展，请重新获取候选。",
+  },
+  ticket_status_invalid: {
+    owner: "us",
+    text: "后台写出的状态文件内容不完整或格式不正确（缺少模块 ID、版本代号或校验值等）。这是后台任务的问题，请稍后重新获取；若反复出现请反馈站点维护者。",
+  },
+  bad_asset: {
+    owner: "you",
+    text: "所选 Release 资产不合法：必须是带 releaseId / assetId 的 .zip 资产。请在候选列表里重新选择一个模块 ZIP。",
+  },
+  bad_request: {
+    owner: "us",
+    text: "服务端收到的仓库导入请求格式不正确（通常是后台 Actions 回调参数问题）。如在页面上看到此提示，请把票据号与本页信息反馈给站点维护者。",
+  },
+};
+
+/**
  * 把服务端的失败分成三格：你的包 / 我们的服务 / 说不清。
  * 归类只认后端回的 code（机器可读），中文文案原样跟着显示，**不在这里改写它**。
  *
@@ -471,7 +783,8 @@ export const SUBMIT_ERROR_TEXT = {
  */
 function backendFailure(status, json, body, scene = "upload") {
   const code = json && typeof json.code === "string" ? json.code : "";
-  const known = SUBMIT_ERROR_TEXT[code];
+  // 主表（multipart 投稿/举报/身份等）优先；仓库导入专用码回退到 REPO_IMPORT_ERROR_TEXT。
+  const known = SUBMIT_ERROR_TEXT[code] || REPO_IMPORT_ERROR_TEXT[code];
   const reason = (json && readReason(json)) || stripHtml(body) || "";
   const detail = known ? known.text : serviceSideHint(status, reason, scene);
   return new BackendError(
@@ -494,6 +807,7 @@ const SCENE_NOUN = {
   comment: "本次评论",
   edit: "本次资料修改",
   vote: "本次投票",
+  repoImport: "本次仓库导入",
 };
 function serviceSideHint(status, reason, scene = "upload") {
   const noun = SCENE_NOUN[scene] || "本次请求";
@@ -517,18 +831,13 @@ function serviceSideHint(status, reason, scene = "upload") {
  * 一个假的 0 与一个真的空在页面上长得一模一样，于是它把「下架停住了」伪装成「没人被举报」。
  * 数字的来源只有那一定时器（`by` 不是它就整格作废），这条链上没有第二个能写它的人。
  */
-export async function fetchReportQueue() {
-  if (!IS_API_CONFIGURED) return null;
-  let json = null;
-  try {
-    const res = await fetchWithTimeout(url("/reports"), { method: "GET", headers: { Accept: "application/json" } }, READ_TIMEOUT_MS);
-    if (!res.ok) return null;
-    json = await res.json();
-  } catch {
-    return null;
-  }
+/**
+ * 举报队列读数解析（静态 reports.json 与 Worker GET /reports 共用同一套严格校验）。
+ * 任何一格不合法都返回 null：这一页宁可少说一句，也不把「我们不知道」说成一个数。
+ */
+export function parseReportQueue(json) {
   if (!json || json.available !== true) return null;
-  // 来源与版本也在这儿认一遍：后端 `reportQueueStats` 已经挡过一次，但这一格要写进一个
+  // 来源与版本也在这儿认一遍：后端 reportQueueStats 已经挡过一次，但这一格要写进一个
   // 对公众的页面 —— 万一后端那层校验哪天漂了，页面不该跟着把一个来路不明的数显示成结论。
   if (json.schema !== "sukisu-report-queue-v1" || json.by !== "ledger-cron") return null;
   const n = (v) => (Number.isInteger(Number(v)) && Number(v) >= 0 ? Number(v) : null);
@@ -544,6 +853,31 @@ export async function fetchReportQueue() {
     pr: typeof json.pr === "string" ? json.pr : "",
     truncated: json.truncated === true,
   };
+}
+
+/**
+ * 举报队列计数（Task G）：优先读 Actions 同步的公共投影 data/pub/reports.json
+ * （Worker 导出器每 10~15 分钟写一次，静态资源不耗 Worker 额度）；
+ * 静态文件缺失 / 校验不过时回落 Worker GET /reports（原端点保留兜底）。
+ * 任何失败都返回 null（页面按「暂时读不到」处理），不抛错。
+ */
+export async function fetchReportQueue() {
+  const staticParsed = parseReportQueue(await fetchPub("reports.json"));
+  if (staticParsed) return staticParsed;
+  return fetchReportQueueRemote();
+}
+
+async function fetchReportQueueRemote() {
+  if (!IS_API_CONFIGURED) return null;
+  let json = null;
+  try {
+    const res = await fetchWithTimeout(url("/reports"), { method: "GET", headers: { Accept: "application/json" } }, READ_TIMEOUT_MS);
+    if (!res.ok) return null;
+    json = await res.json();
+  } catch {
+    return null;
+  }
+  return parseReportQueue(json);
 }
 
 /**
@@ -625,6 +959,38 @@ export async function checkModulesBatch(modules) {
       }),
   };
   if (!payload.modules.length) return { statuses: new Map(), why: "", via: "single" };
+
+  // Task G ①：本地推导优先。索引快照可用时，status 完全由静态索引计算（与 Worker 同规则）；
+  // 只有 version_update 且带合法 uid 的枚才需要 ownership 快照判归属。
+  // 只要有一枚需要归属、而 ownership 快照整体不可用，就整批回落 Worker POST /check，
+  // 保持 Worker 的 git 对账与「无法确认归属」口径，不在前端猜。
+  const indexRaw = await loadIndexRaw();
+  if (indexRaw) {
+    const ids = parseIndexVersionMap(indexRaw);
+    const rows = payload.modules.map((m) => {
+      const status = classifyCheckStatus(m.id, m.versionCode, ids);
+      return { m, status, needOwner: status === "version_update" && isCoolapkUid(String(m.uid || "").trim()) };
+    });
+    const ownership = rows.some((r) => r.needOwner) ? await loadOwnershipSnapshot() : null;
+    if (!rows.some((r) => r.needOwner) || ownership) {
+      const statuses = new Map();
+      for (const row of rows) {
+        let updateEligible = null;
+        let updateReason = "";
+        if (row.needOwner && ownership) {
+          const verdict = deriveUpdateEligibility(ownership, row.m.id, String(row.m.uid || "").trim());
+          updateEligible = verdict.eligible;
+          updateReason = verdict.reason;
+        }
+        const vc = row.m.versionCode === undefined || row.m.versionCode === null ? "" : String(row.m.versionCode);
+        const key = vc !== "" ? `${row.m.id}\u0000${vc}` : row.m.id;
+        statuses.set(key, { status: row.status, updateEligible, updateReason });
+      }
+      return { statuses, why: "", via: "local" };
+    }
+  }
+
+  // Task G ②：静态索引缺失 / 损坏，或归属快照不可用 → 回落 Worker POST /check（原逻辑不变）。
   try {
     const res = await fetchWithTimeout(
       url("/check"),
@@ -1490,6 +1856,440 @@ export async function issueIdentitySession(body) {
   };
 }
 
+/* ===========================================================================
+ * 仓库导入（计划 §7.3 / 契约 §4）
+ *
+ * 浏览器只做三类事：
+ *   1. POST /repo-import/prepare|choose|submit（JSON，走本站 /api 转发，统一 BackendError）；
+ *   2. 轮询 GitHub raw 上的票据状态文件 status.json（镜像前缀 + ?t= 防缓存，404 视为尚未写出）；
+ *   3. 把 ready 的 module 形状交给 app.js 复用既有表单回填 / 查重 / 结果展示链路。
+ * ZIP 字节始终不经过浏览器：Actions 从 Release 取包、校验、归档到 modules-repo。
+ * =========================================================================== */
+
+const REPO_IMPORT_TICKET_RE = /^[0-9a-f]{32}$/;
+const REPO_IMPORT_PREPARE_TIMEOUT_MS = 8000;
+const REPO_IMPORT_CHOOSE_TIMEOUT_MS = 8000;
+const REPO_IMPORT_SUBMIT_TIMEOUT_MS = 20000;
+const REPO_STATUS_FETCH_TIMEOUT_MS = 8000;
+const REPO_STATUS_STATES = new Set([
+  "queued",
+  "choose",
+  "resolving",
+  "ready",
+  "error",
+  "archiving",
+  "done",
+  "failed",
+]);
+
+/**
+ * 仓库输入归一：允许 `owner/repo` 简写（补成 https://github.com/owner/repo），
+ * 其余（完整 URL、带 /tree 路径、非 github 域名等）一律交给 normalizeRepoUrl 严格判定。
+ * 不合法返回空串，由调用方给中文提示，不在这里抛错（输入框里的半截内容不该炸掉事件处理）。
+ */
+export function normalizeRepoInput(raw) {
+  const s = String(raw || "").trim();
+  if (!s) return "";
+  if (/^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+\/?$/.test(s)) {
+    return normalizeRepoUrl(`https://github.com/${s.replace(/\/+$/, "")}`);
+  }
+  return normalizeRepoUrl(s);
+}
+
+function repoTicketOf(ticket) {
+  const t = String(ticket || "").trim().toLowerCase();
+  return REPO_IMPORT_TICKET_RE.test(t) ? t : "";
+}
+
+function repoAsStr(v) {
+  return v === undefined || v === null ? "" : String(v);
+}
+
+function repoAsInt(v) {
+  const n = Number(v);
+  return Number.isFinite(n) && n > 0 ? Math.floor(n) : 0;
+}
+
+function normalizeRepoCandidate(c) {
+  if (!c || typeof c !== "object") return null;
+  const releaseId = repoAsInt(c.releaseId);
+  const assetId = repoAsInt(c.assetId);
+  // 两个 id 是 choose 请求的必填键，缺一个的候选按钮点了也必然被后端拒，直接丢弃。
+  if (!releaseId || !assetId) return null;
+  return {
+    releaseId,
+    assetId,
+    tag: repoAsStr(c.tag),
+    assetName: repoAsStr(c.assetName),
+    size: repoAsInt(c.size),
+    prerelease: c.prerelease === true,
+    publishedAt: repoAsStr(c.publishedAt),
+    digest: repoAsStr(c.digest),
+  };
+}
+
+/**
+ * 归一 status.json（契约 §4.6）。形状不对（非对象 / 未知 state / 缺关键字段）返回 null，
+ * 调用方按「这一拍还没有可信状态」处理，绝不拿半截状态去渲染候选或卡片。
+ */
+export function normalizeRepoStatus(json) {
+  if (!json || typeof json !== "object") return null;
+  const state = repoAsStr(json.state);
+  if (!state || !REPO_STATUS_STATES.has(state)) return null;
+  const module =
+    json.module && typeof json.module === "object"
+      ? {
+          id: repoAsStr(json.module.id),
+          name: repoAsStr(json.module.name),
+          version: repoAsStr(json.module.version),
+          versionCode: repoAsStr(json.module.versionCode),
+          author: repoAsStr(json.module.author),
+          description: repoAsStr(json.module.description),
+          updateJson: repoAsStr(json.module.updateJson),
+        }
+      : null;
+  const chosen =
+    json.chosen && typeof json.chosen === "object"
+      ? {
+          releaseId: repoAsInt(json.chosen.releaseId),
+          assetId: repoAsInt(json.chosen.assetId),
+          tag: repoAsStr(json.chosen.tag),
+          assetName: repoAsStr(json.chosen.assetName),
+        }
+      : null;
+  const result =
+    json.result && typeof json.result === "object"
+      ? { pr: repoAsStr(json.result.pr), prNumber: repoAsInt(json.result.prNumber) }
+      : null;
+  const sha256Raw = repoAsStr(json.sha256);
+  return {
+    v: json.v,
+    ticket: repoAsStr(json.ticket),
+    state,
+    repo: repoAsStr(json.repo),
+    at: repoAsInt(json.at),
+    candidates: Array.isArray(json.candidates)
+      ? json.candidates.map(normalizeRepoCandidate).filter(Boolean)
+      : [],
+    chosen,
+    module,
+    sha256: /^[0-9a-f]{64}$/i.test(sha256Raw) ? sha256Raw.toLowerCase() : "",
+    size: repoAsInt(json.size),
+    message: repoAsStr(json.message),
+    code: repoAsStr(json.code),
+    result,
+  };
+}
+
+/** 仓库导入错误码文案查询：专用表优先，回退主表（bad_repo_url / rate_limited 等共用码）。 */
+export function repoImportErrorText(code) {
+  const c = repoAsStr(code);
+  return REPO_IMPORT_ERROR_TEXT[c] || SUBMIT_ERROR_TEXT[c] || null;
+}
+
+/**
+ * 仓库导入三个 JSON POST 的共用通道：
+ * 超时 / 断网 / 非 2xx（统一 backendFailure 映射，含仓库导入码表）/ 200 但 ok!==true。
+ */
+async function postRepoImport(path, payload, timeoutMs) {
+  if (!IS_API_CONFIGURED) {
+    throw new BackendError(
+      "not-configured",
+      "后端地址还没配置：请在 config.js 填入 API_BASE 后再使用仓库导入。"
+    );
+  }
+  let res;
+  try {
+    res = await fetchWithTimeout(
+      url(path),
+      {
+        method: "POST",
+        headers: { "content-type": "application/json", Accept: "application/json" },
+        body: JSON.stringify(payload || {}),
+      },
+      timeoutMs
+    );
+  } catch (err) {
+    if (err && err.name === "AbortError") {
+      throw new BackendError(
+        "network",
+        "请求超时：服务端暂未响应。仓库导入不会在后台重复发起，请稍后在原页面重试（已创建的票据仍可能在处理中）。"
+      );
+    }
+    throw new BackendError("network", NETWORK_HINT);
+  }
+  let text = "";
+  try {
+    text = await res.text();
+  } catch {
+    text = "";
+  }
+  let json = null;
+  try {
+    json = text ? JSON.parse(text) : null;
+  } catch {
+    json = null;
+  }
+  if (!res.ok) throw backendFailure(res.status, json, text, "repoImport");
+  if (!json || json.ok !== true) {
+    // 200 但形状不对：不猜成功，走统一错误映射（后端通常仍会带 code 与原因）。
+    throw backendFailure(res.status || 200, json, text, "repoImport");
+  }
+  return json;
+}
+
+/** POST /repo-import/prepare：校验仓库 + 90 天会话令牌，建票据并触发 Actions resolve。 */
+export async function repoImportPrepare({ repoUrl, session, coolapkUid } = {}) {
+  const json = await postRepoImport(
+    "/repo-import/prepare",
+    {
+      repoUrl: repoAsStr(repoUrl).trim(),
+      session: repoAsStr(session).trim(),
+      coolapkUid: repoAsStr(coolapkUid).trim(),
+    },
+    REPO_IMPORT_PREPARE_TIMEOUT_MS
+  );
+  const ticket = repoTicketOf(json.ticket);
+  if (!ticket) {
+    throw new BackendError(
+      "bad-response",
+      "服务端已响应，但没有返回有效的导入票据（ticket）。请重试；反复出现请反馈给站点维护者。",
+      JSON.stringify(json),
+      { code: "bad_response", owner: "us" }
+    );
+  }
+  return { ticket, state: repoAsStr(json.state) || "prepared" };
+}
+
+/** POST /repo-import/choose：多候选时把用户选中的 release/asset 告诉 Worker，再触发一次 resolve。 */
+export async function repoImportChoose({
+  ticket,
+  releaseId,
+  assetId,
+  tag,
+  assetName,
+  session,
+  coolapkUid,
+} = {}) {
+  const t = repoTicketOf(ticket);
+  if (!t) {
+    throw new BackendError(
+      "rejected",
+      "导入票据无效或已过期，请重新从仓库获取。",
+      "",
+      { code: "plan_expired", owner: "you" }
+    );
+  }
+  const json = await postRepoImport(
+    "/repo-import/choose",
+    {
+      ticket: t,
+      releaseId: repoAsInt(releaseId),
+      assetId: repoAsInt(assetId),
+      tag: repoAsStr(tag),
+      assetName: repoAsStr(assetName),
+      session: repoAsStr(session).trim(),
+      coolapkUid: repoAsStr(coolapkUid).trim(),
+    },
+    REPO_IMPORT_CHOOSE_TIMEOUT_MS
+  );
+  return { ticket: t, state: repoAsStr(json.state) || "resolving" };
+}
+
+/**
+ * POST /repo-import/submit：提交 ready 的票据 + 表单 module（id/versionCode/sha256 以服务端
+ * status.json 为准，客户端这几项仅用于一致性校验，不一致会被 ticket_mismatch 拒）。
+ * 20s 超时：Worker 要复核 status.json、组装 pending 与 PR 计划并派发 archive。
+ */
+export async function repoImportSubmit(payload = {}) {
+  const t = repoTicketOf(payload.ticket);
+  if (!t) {
+    throw new BackendError(
+      "rejected",
+      "导入票据无效或已过期，请重新从仓库获取。",
+      "",
+      { code: "plan_expired", owner: "you" }
+    );
+  }
+  const json = await postRepoImport(
+    "/repo-import/submit",
+    { ...payload, ticket: t },
+    REPO_IMPORT_SUBMIT_TIMEOUT_MS
+  );
+  return {
+    ticket: t,
+    state: repoAsStr(json.state) || "archiving",
+    pr: json.result && typeof json.result === "object" ? repoAsStr(json.result.pr) : "",
+  };
+}
+
+function sleepAbort(ms, signal) {
+  return new Promise((resolve, reject) => {
+    if (signal && signal.aborted) {
+      reject(new DOMException("Aborted", "AbortError"));
+      return;
+    }
+    const timer = setTimeout(resolve, ms);
+    if (signal) {
+      signal.addEventListener(
+        "abort",
+        () => {
+          clearTimeout(timer);
+          reject(new DOMException("Aborted", "AbortError"));
+        },
+        { once: true }
+      );
+    }
+  });
+}
+
+/** 单次状态文件 GET：自带 8s 超时，并与调用方 signal 联动；cache:'no-store' 防中间层缓存。 */
+function fetchStatusOnce(target, externalSignal) {
+  const ctl = new AbortController();
+  const timer = setTimeout(() => ctl.abort(), REPO_STATUS_FETCH_TIMEOUT_MS);
+  const onAbort = () => ctl.abort();
+  if (externalSignal) {
+    if (externalSignal.aborted) ctl.abort();
+    else externalSignal.addEventListener("abort", onAbort, { once: true });
+  }
+  return fetch(target, {
+    method: "GET",
+    headers: { Accept: "application/json" },
+    cache: "no-store",
+    signal: ctl.signal,
+  }).finally(() => {
+    clearTimeout(timer);
+    if (externalSignal) externalSignal.removeEventListener("abort", onAbort);
+  });
+}
+
+/**
+ * 读一次票据状态文件。
+ *
+ * 候选 URL 顺序：选中的镜像前缀（app.js 传入 mirrorPrefix，且 state.mirror 开启时）
+ * + raw 地址 + `?t=<Date.now()>`，随后直连 raw 同参。镜像前缀机制与下载共用同一份
+ * CONFIG.GH_PROXY_PREFIXES 与探测缓存，不在本文件复制第二份列表。
+ *
+ * 404 的语义是「状态文件还没被 Actions 写出来」（分支/文件尚未 push）：所有候选都 404
+ * 时返回 null，交给轮询继续等。镜像可能对不存在的文件误回 404，所以先试镜像再试直连。
+ * 5xx / 网络错误 / JSON 解析失败会换候选或在同一候选重试一次；全部失败才抛 BackendError，
+ * 轮询循环会吞掉单次错误继续，直到超时。
+ */
+export async function fetchRepoImportStatus(ticket, options = {}) {
+  const t = repoTicketOf(ticket);
+  if (!t || !CONFIG.REPO_IMPORT_STATUS_RAW) return null;
+  const raw = CONFIG.REPO_IMPORT_STATUS_RAW.replace("{ticket}", t);
+  const stamp = Date.now();
+  const targets = [];
+  const prefix = repoAsStr(options.mirrorPrefix).trim();
+  if (options.useMirror !== false && prefix) {
+    targets.push(`${prefix}${raw}?t=${stamp}`);
+  }
+  targets.push(`${raw}?t=${stamp}`);
+
+  let lastError = null;
+  let sawNotFound = false;
+  for (const target of targets) {
+    for (let attempt = 0; attempt < 2; attempt += 1) {
+      try {
+        const res = await fetchStatusOnce(target, options.signal);
+        if (res.status === 404) {
+          sawNotFound = true;
+          break; // 换下一候选（镜像 404 不代表源站 404）
+        }
+        if (!res.ok) {
+          lastError = new BackendError(
+            "network",
+            `读取仓库导入状态失败（HTTP ${res.status}）。`,
+            "",
+            { code: "ticket_unreadable", owner: "us" }
+          );
+          break; // 5xx 不重试同一候选，直接换直连
+        }
+        const text = await res.text();
+        let json = null;
+        try {
+          json = text ? JSON.parse(text) : null;
+        } catch {
+          json = null;
+        }
+        const status = normalizeRepoStatus(json);
+        if (status) return status;
+        // 200 但 JSON 形状不对：可能是镜像回了错误页，同一候选重试一次再换候选。
+        lastError = new BackendError(
+          "bad-response",
+          "仓库导入状态文件内容无法解析（可能被镜像替换成了错误页）。",
+          text.slice(0, 300),
+          { code: "ticket_unreadable", owner: "us" }
+        );
+        if (attempt === 0) await sleepAbort(500, options.signal);
+      } catch (err) {
+        if (err && err.name === "AbortError") throw err;
+        lastError = err;
+        if (attempt === 0) await sleepAbort(500, options.signal);
+      }
+    }
+  }
+  // 每个候选都明确 404：文件尚未写出，按「排队中」返回 null。
+  if (sawNotFound && !lastError) return null;
+  // 镜像 404 但直连网络失败等混合情况：抛出最后一个错误，轮询下一拍继续。
+  throw (
+    lastError ||
+    new BackendError("network", "暂时读不到仓库导入状态（网络或镜像不可达）。", "", {
+      code: "ticket_unreadable",
+      owner: "us",
+    })
+  );
+}
+
+/**
+ * 轮询票据状态。节奏（计划 §7.3）：开始后前 20 秒每 1.5 秒一次，之后每 3 秒一次；
+ * 直到 `until(status)` 命中、外部 signal 中止，或超过 timeoutMs（默认 120s；归档段传 180s）。
+ *
+ * 单次读取失败（网络抖动 / 镜像不可达 / 解析失败）不中断轮询，下一拍继续；
+ * 超时返回最后一次有效状态，一次都没读到时返回 null（调用方给中文超时提示，票据仍可在 /progress 查）。
+ * onState 在每次拿到有效状态时回调（界面可据此刷新进度文案）。
+ */
+export async function pollRepoImport(ticket, options = {}) {
+  const t = repoTicketOf(ticket);
+  if (!t) return null;
+  const {
+    until = null,
+    timeoutMs = 120000,
+    onState = null,
+    signal = null,
+    mirrorPrefix = "",
+    useMirror = true,
+  } = options;
+  const started = Date.now();
+  let last = null;
+  for (;;) {
+    if (signal && signal.aborted) throw new DOMException("Aborted", "AbortError");
+    try {
+      const status = await fetchRepoImportStatus(t, { mirrorPrefix, useMirror, signal });
+      if (status) {
+        last = status;
+        if (typeof onState === "function") {
+          try {
+            onState(status);
+          } catch {
+            /* 界面回调抛错不能杀掉轮询 */
+          }
+        }
+        if (typeof until === "function" && until(status)) return status;
+      }
+    } catch (err) {
+      if (err && err.name === "AbortError") throw err;
+      // 单次读取失败：吞掉，按节奏进入下一拍；超时由下面的 elapsed 判定收口。
+    }
+    const elapsed = Date.now() - started;
+    if (elapsed >= timeoutMs) return last;
+    const delay = elapsed < 20000 ? 1500 : 3000;
+    await sleepAbort(delay, signal);
+  }
+}
+
+
 /**
  * 「我的模块」：`GET /mine`（令牌走 `Authorization: Bearer`，不再放进查询串）—— 契约 §3.2。
  *
@@ -1504,9 +2304,87 @@ export async function issueIdentitySession(body) {
  * 鉴权只认会话令牌，与 checkSession 同一份 `SESSION_TOKEN_RE`：形状不对就不发请求，
  * 白打一次只会让后端多一条无意义的账。
  */
-export async function fetchMine(token) {
+/**
+ * 用静态快照本地拼装「我的模块」（Task G A4）：
+ *   data/pub/mine.json 提供 mine（uid→ids）与 subs（uid→最近投稿 PR 条目），
+ *   再用公开索引补名称/作者/版本/仓库地址/版本清单。
+ * 只在 uid 形状合法、mine.json 与索引都可用时返回；否则返回 null 由调用方回落 Worker /mine。
+ * 与 Worker /mine 一样不校验令牌有效性（mine.json 是按 uid 的公开投影；真正的提交闸门仍在 Worker）。
+ */
+async function assembleMineFromPub(uid) {
+  const [minePub, indexRaw] = await Promise.all([fetchPub("mine.json"), loadIndexRaw()]);
+  if (!minePub || minePub.v !== 1 || !minePub.mine || !minePub.subs || !indexRaw) return null;
+  let index;
+  try {
+    index = normalizeIndex(indexRaw);
+  } catch {
+    return null;
+  }
+  const byId = new Map(index.modules.map((m) => [m.id, m]));
+  const ids = new Set();
+  for (const id of Array.isArray(minePub.mine[uid]) ? minePub.mine[uid] : []) {
+    if (id) ids.add(String(id));
+  }
+  // subs 里同一 id 可能有多条（不同版本/多次投稿），保留最新一条的 PR 与时间。
+  const subBy = new Map();
+  for (const entry of Array.isArray(minePub.subs[uid]) ? minePub.subs[uid] : []) {
+    if (!entry || !entry.id) continue;
+    const id = String(entry.id);
+    ids.add(id);
+    const prev = subBy.get(id);
+    if (!prev || Number(entry.at || 0) >= Number(prev.at || 0)) subBy.set(id, entry);
+  }
+  const modules = [];
+  for (const id of ids) {
+    const m = byId.get(id);
+    const sub = subBy.get(id);
+    const vc =
+      sub && Number.isFinite(Number(sub.versionCode)) && Number(sub.versionCode) > 0
+        ? Number(sub.versionCode)
+        : m && m.latest && Number(m.latest.versionCode) > 0
+          ? Number(m.latest.versionCode)
+          : "";
+    let version = "";
+    if (m) {
+      const hit = (m.versions || []).find((v) => Number(v && v.versionCode) === Number(vc));
+      version = hit ? String(hit.version || "") : m.latest ? String(m.latest.version || "") : "";
+    }
+    modules.push({
+      id,
+      name: m ? m.name : id,
+      author: m ? m.author : "",
+      source: m ? m.source : "",
+      version,
+      versionCode: vc === "" ? "" : String(vc),
+      // 静态快照不含整包 sha256（记录页/预填不依赖它；一键更新会重新选包计算）。
+      sha256: "",
+      pr: sub && typeof sub.pr === "string" ? sub.pr : "",
+      time: sub && Number.isFinite(Number(sub.at)) ? Math.floor(Number(sub.at)) : 0,
+      submittedAt: "",
+      repoUrl: m ? m.repoUrl || "" : "",
+      versions: m && Array.isArray(m.versions)
+        ? m.versions.map((v) => String((v && v.version) || "")).filter(Boolean)
+        : [],
+    });
+  }
+  // 有投稿时间的在前，其余按 id 稳定排序（Worker 侧排序不可见，这里保证每次渲染顺序一致）。
+  modules.sort((a, b) => (b.time || 0) - (a.time || 0) || a.id.localeCompare(b.id));
+  return { ok: true, modules, degraded: false, source: "static" };
+}
+
+export async function fetchMine(token, options = {}) {
   const t = String(token || "").trim();
   if (!SESSION_TOKEN_RE.test(t)) return { ok: false };
+  // 调用方传了当前会话 uid 时优先静态拼装（零 Worker 请求）；没传 uid（旧调用/测试）直接走 Worker。
+  const uid = String((options && options.uid) || "").trim();
+  if (isCoolapkUid(uid)) {
+    const assembled = await assembleMineFromPub(uid);
+    if (assembled) return assembled;
+  }
+  return fetchMineRemote(t);
+}
+
+async function fetchMineRemote(t) {
   if (!IS_API_CONFIGURED) return { ok: false };
   let res;
   try {
@@ -2378,10 +3256,30 @@ function engageMessage(json, text, fallback) {
 export async function fetchComments(moduleId, options = {}) {
   const id = String(moduleId || "").trim();
   if (!id) return { ok: false, code: "bad", message: "缺少模块 ID，读不了评论。" };
+  const cursor = options.cursor === undefined || options.cursor === null ? "" : String(options.cursor);
+
+  // Task G A6：首屏（无 cursor）优先读静态评论快照 data/pub/comments/<id>.json。
+  // 快照只保证给全「未截断」的首页：truncated:true 或仍带 next_cursor 时说明静态不全，
+  // 直接回落 Worker 翻页/取全；翻页请求（带 cursor）也一律走 Worker（静态文件只有首页）。
+  if (!cursor) {
+    const pub = await fetchPub(`comments/${encodeURIComponent(id)}.json`);
+    if (
+      pub &&
+      pub.ok === true &&
+      Array.isArray(pub.comments) &&
+      pub.truncated !== true &&
+      !pub.next_cursor
+    ) {
+      return { ok: true, ...normalizeCommentPage(pub), source: "static" };
+    }
+  }
+  return fetchCommentsRemote(id, options, cursor);
+}
+
+async function fetchCommentsRemote(id, options = {}, cursor = "") {
   if (!IS_API_CONFIGURED) return { ok: false, code: "off", message: "评论功能还没接上后端。" };
   const limit = Math.min(Math.max(Math.floor(Number(options.limit) || 20), 1), 50);
   const params = new URLSearchParams({ module_id: id, limit: String(limit) });
-  const cursor = options.cursor === undefined || options.cursor === null ? "" : String(options.cursor);
   if (cursor) params.set("cursor", cursor);
   let res;
   try {
@@ -2406,7 +3304,7 @@ export async function fetchComments(moduleId, options = {}) {
   if (!json || json.ok !== true) {
     return { ok: false, code: "bad", message: engageMessage(json, text, "评论接口的应答读不懂。") };
   }
-  return { ok: true, ...normalizeCommentPage(json) };
+  return { ok: true, ...normalizeCommentPage(json), source: "remote" };
 }
 
 /**
@@ -2630,18 +3528,58 @@ export async function setLike(moduleId, liked, token) {
 /**
  * `GET /edits?module_id=` —— 某模块的资料修订记录与当前生效字段（只读；带令牌时多返回
  * can_review，告诉页面当前用户是不是归属人）。不抛错，返回 { ok, data } 或 { ok:false, code, message }。
+ *
+ * Task G A9：匿名访问优先读公共静态快照 data/pub/edits/<id>.json（白名单字段，无本人投票）；
+ * 登录访问必须走 `viewer=1`（Task F 后不带该参数即使带令牌也只回公共字段、不读会话），
+ * 拿到本人视角（viewer_ok / my_vote / can_vote / vote_block 等）。
+ * viewer=1 明确回 401（session_missing / session_invalid）时不拿公共 200 掩盖，原样返回错误，
+ * 由 app.js 走现有会话失效流程；其余失败（旧 Worker 不认识 viewer、网络抖动）依次回落
+ * 旧形态（带令牌不带 viewer）与公共静态。
  */
 export async function fetchModuleEdits(moduleId, token) {
   const id = String(moduleId || "").trim();
   if (!id) return { ok: false, code: "bad", message: "缺少模块 ID。" };
-  if (!IS_API_CONFIGURED) return { ok: false, code: "off", message: "后端地址尚未配置。" };
-  const headers = { Accept: "application/json" };
   const t = String(token || "").trim();
-  if (SESSION_TOKEN_RE.test(t)) headers.Authorization = `Bearer ${t}`;
+  const hasToken = SESSION_TOKEN_RE.test(t);
+
+  if (hasToken) {
+    const viewer = await fetchEditsRemote(id, t, true);
+    if (viewer.ok) return viewer;
+    if (viewer.status === 401 || viewer.code === "session_missing" || viewer.code === "session_invalid") {
+      return viewer;
+    }
+    // 旧 Worker（viewer=1 404/405）或网络抖动：退回旧形态（带令牌、不带 viewer）。
+    const legacy = await fetchEditsRemote(id, t, false);
+    if (legacy.ok) return legacy;
+    // 再不行读公共静态，避免共建 tab 整页报错。
+    const staticView = staticEditsResult(await fetchPub(`edits/${encodeURIComponent(id)}.json`));
+    if (staticView) return staticView;
+    return legacy;
+  }
+
+  // 匿名：公共静态优先，失败回落 Worker 原端点（不带令牌、不带 viewer）。
+  const staticView = staticEditsResult(await fetchPub(`edits/${encodeURIComponent(id)}.json`));
+  if (staticView) return staticView;
+  if (!IS_API_CONFIGURED) return { ok: false, code: "off", message: "后端地址尚未配置。" };
+  return fetchEditsRemote(id, "", false);
+}
+
+function staticEditsResult(pub) {
+  if (!pub || pub.ok !== true) return null;
+  const data = normalizeEditsView(pub);
+  if (!data) return null;
+  return { ok: true, data, source: "static" };
+}
+
+async function fetchEditsRemote(id, token, viewer) {
+  const headers = { Accept: "application/json" };
+  if (token) headers.Authorization = `Bearer ${token}`;
+  const params = new URLSearchParams({ module_id: id });
+  if (viewer) params.set("viewer", "1");
   let res;
   try {
     res = await fetchWithTimeout(
-      `${url("/edits")}?module_id=${encodeURIComponent(id)}`,
+      `${url("/edits")}?${params.toString()}`,
       { method: "GET", cache: "no-cache", headers },
       READ_TIMEOUT_MS
     );
@@ -2654,7 +3592,7 @@ export async function fetchModuleEdits(moduleId, token) {
   }
   const data = normalizeEditsView(json);
   if (!data) return { ok: false, code: "bad", status: res.status, message: "资料记录格式无法识别，请稍后重试。" };
-  return { ok: true, data };
+  return { ok: true, data, source: viewer ? "viewer" : "remote" };
 }
 
 /** `POST /edits`：提交一组单字段变更（changes: { field: { from, to } }）与修改理由。 */

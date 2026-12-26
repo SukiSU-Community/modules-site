@@ -58,6 +58,13 @@ import {
   planResetUpdateRepo,
   planInheritRepoFromUpdate,
   clearRepoAutoMark,
+  REPO_IMPORT_ERROR_TEXT,
+  repoImportErrorText,
+  normalizeRepoInput,
+  repoImportPrepare,
+  repoImportChoose,
+  repoImportSubmit,
+  pollRepoImport,
 } from "./api.js";
 import { coolapkEmojiAsset } from "./coolapk-emoji.js";
 import {
@@ -189,7 +196,7 @@ const state = {
   file: null,
   zip: null, // { arrayBuffer, entries, inspect, prop }
   checkStatus: null,
-  uidStatus: "idle", // idle | checking | off | verified | not_found | unavailable | self_reported | invalid
+  uidStatus: "idle", // idle | checking | need_session | off | verified | not_found | unavailable | self_reported | invalid
   uidInfo: null, // { uid, nickname, avatar }
   // 这一次上传那一枚一次性随机段：整套共用一句签名，所以它只有一份。
   nonce: "",
@@ -260,6 +267,22 @@ const state = {
   // 批量查重那一条路本轮到底走没走过（措辞要能指得出是哪一种查的法子），以及走不通的原因。
   checkVia: "",
   checkWhy: "",
+  /* 仓库导入（计划 §7.4）的界面状态机。它只描述「从 GitHub 仓库获取」这一条辅助链路；
+     真正入队的远程卡片仍放在 state.cards 里（card.remote 标记），复用同一面队列墙与门禁。
+     phase: idle | preparing | choose | resolving | ready | error
+     gen 是「流程代际」：清空队列 / 移除卡片会 +1，旧的异步轮询回来后发现代际变了就静默丢弃，
+     避免用户清空后一张过期远程卡又被写回队列。 */
+  repoImport: {
+    busy: false,
+    ticket: "",
+    status: "",
+    repoUrl: "",
+    phase: "idle",
+    candidates: [],
+    chosen: null,
+    error: "",
+    gen: 0,
+  },
   /* 「我的模块」：`GET /mine` 的读数。
      rows 只放后端认下来的条目；asked 记的是**问过哪一串令牌** —— 会话换了、UID 换了都要重问，
      只按「有没有问过」判会拿上一张令牌的清单给下一个人看。
@@ -467,6 +490,42 @@ function submitTargets() {
   return state.cards.filter((c) => c.file && !isRecorded(c) && !c.ack);
 }
 
+/* ------------------------------------------------------- 仓库导入远程卡（计划 §7.4）
+   远程卡 = card.remote 存在、card.file 为 null、card.zip 为 null：ZIP 字节在 GitHub Actions
+   与 modules-repo 之间流转，浏览器只持有票据与 status.json 里的模块元数据/sha256。
+   首版规则（计划 §7.4）：仓库导入卡片必须**单独提交**，队列里不允许与本地 ZIP 混批。 */
+
+const remoteCard = () => state.cards.find((c) => c.remote) || null;
+const hasLocalCards = () => state.cards.some((c) => c.file);
+
+/** 仓库导入流程正在等待后台（prepare/choose 后的轮询阶段）：此时也禁止再塞本地包，避免竞态混批。 */
+function repoImportPending() {
+  const s = state.repoImport;
+  return Boolean(s.busy && s.ticket && s.phase !== "ready" && s.phase !== "error");
+}
+
+/** 本地包入队的互斥拦截；返回 true 表示已拦截（调用方应直接 return）。 */
+function blockLocalIntakeForRemote() {
+  const remote = remoteCard();
+  if (remote) {
+    showRepoStatus(
+      "error",
+      "队列里已有一张「从仓库获取」的卡片：仓库导入必须单独提交，不能与本地 ZIP 混批。请先点队列的「清空列表」（或移除该仓库卡片），再添加本地安装包。"
+    );
+    refreshGate();
+    return true;
+  }
+  if (repoImportPending()) {
+    showRepoStatus(
+      "busy",
+      "仓库导入正在后台解析中，请等这一张完成（或清空队列后取消），再添加本地安装包；仓库卡片需要单独提交。"
+    );
+    refreshGate();
+    return true;
+  }
+  return false;
+}
+
 /** 视图里那几行解析日志的内容；跟着当前卡走，切卡时来回搬（见 commitView / applyView）。 */
 let termSnapshot = [];
 
@@ -505,7 +564,12 @@ function applyView(card) {
       el.closest(".field").classList.remove("is-pre");
     }
   }
-  $("#meta-src").textContent = card && card.zip && card.zip.prop ? "已自动填入" : "手动填写";
+  $("#meta-src").textContent =
+    card && card.remote
+      ? "仓库自动填入"
+      : card && card.zip && card.zip.prop
+        ? "已自动填入"
+        : "手动填写";
   termSnapshot = card && card.term ? card.term : [];
   // 切卡时这两句提示跟着这一枚的 ID 走：上一枚的仓库绑定 / 作者主页不能挂到下一枚头上
   paintRepoHint(card);
@@ -523,7 +587,9 @@ function applyView(card) {
  * 顺带把版本代号下面那句换掉：锁着的时候再说「每次更新加 1」等于教人去做一件做不到的事。
  */
 function syncIdentityLock(card) {
-  const locked = Boolean(card && card.zip && card.zip.prop);
+  // 两种「权威来源」都要锁 id / versionCode：本地 ZIP 解出的 module.prop，
+  // 或仓库导入时 Actions 从 Release 包内解出、经 status.json 带回的 module 元数据。
+  const locked = Boolean(card && ((card.zip && card.zip.prop) || card.remote));
   for (const key of IDENTITY_KEYS) {
     const el = fieldEls[key];
     if (!el) continue;
@@ -534,7 +600,9 @@ function syncIdentityLock(card) {
   const help = $("#vc-help");
   if (help) {
     help.textContent = locked
-      ? "取自包内 module.prop，服务端会与包内逐字核对，因此不可修改。"
+      ? card.remote
+        ? "取自仓库 Release 内 module.prop，提交时服务端会与后台解析结果逐字核对，因此不可修改。"
+        : "取自包内 module.prop，服务端会与包内逐字核对，因此不可修改。"
       : "整数，用于比较版本新旧；每次更新加 1。";
   }
 }
@@ -591,6 +659,11 @@ function dropCard(card) {
   const at = state.cards.indexOf(card);
   if (at === -1) return;
   state.cards.splice(at, 1);
+  // 移除的是唯一一张远程卡、且没有正在进行的提交时，把仓库导入块的票据/候选/状态行复位
+  // （保留输入框里的仓库地址，方便用户改完再试）；gen 代际同时让任何迟到的轮询失效。
+  if (card.remote && !remoteCard() && !state.uploading) {
+    resetRepoImportState({ clearUrl: false });
+  }
   if (state.active !== card.key) {
     renderQueue();
     return;
@@ -956,6 +1029,8 @@ function clearQueue() {
   // 整套的结果跟着队列一起走：清空之后再投的是另一套，不许留上一次那个 PR 链接冒充这次的。
   state.batchResult = null;
   state.lastBatch = null;
+  // 仓库导入的票据/候选/状态行一并复位，并让仍在飞的轮询因 gen 代际失效而静默丢弃。
+  resetRepoImportState({ clearUrl: true });
   termSnapshot = [];
   applyView(null);
   $("#file").value = "";
@@ -1005,6 +1080,11 @@ let parseChain = Promise.resolve();
  */
 function scheduleIntake(files) {
   if (!files || !files.length) return;
+  // 互斥（计划 §7.4 首版）：队列里已有仓库卡片、或仓库导入正在解析时，不允许本地 ZIP 入队。
+  if (blockLocalIntakeForRemote()) {
+    $("#file").value = "";
+    return;
+  }
   state.intakeError = "";
   parseChain = parseChain.then(() => intakeBatch(files)).catch(intakeFailed);
 }
@@ -1206,18 +1286,7 @@ async function intake(file) {
     if (state.file !== file) return;
     const prop = propmod.parseModuleProp(zipmod.decodeEntryText(inspect.rootEntry, bytes));
     state.zip.prop = prop;
-    const { filled, kept } = applyProp(prop);
-    commitView(); // 预填的结果写进了视图，而这一刻视图就是这一枚的：立刻归它，别等下一次切换
-    // 包里读出了 module.prop：id / versionCode 从这一刻起就是只读的（与包内逐字一致）。
-    syncIdentityLock(card);
-    // 换包了：上一枚包按更新地址推出来的仓库先撤掉（用户改过的不动），
-    // 再让索引登记值、新包的更新地址依次往空格里补
-    resetUpdateRepo(card, prop.updateJson);
-    // module.prop 给出了 id：顺手把索引里登记过的来源 / 源码仓库 / 作者主页补进还空着的那几格
-    inheritOrigin(card);
-    const updateRepo = inheritRepoFromUpdate(card, prop.updateJson);
-    paintRepoHint(card);
-    paintAuthorHint(card);
+    const { filled, kept, updateRepo } = applyParsedCard(card, prop);
     out.push([
       "found",
       `已从包内读取 ${Object.keys(prop).length} 个字段，填入 ${filled} 项` +
@@ -1264,6 +1333,32 @@ function applyProp(prop) {
     filled++;
   }
   return { filled, kept };
+}
+
+/**
+ * 把一份「module.prop 形状」的解析结果写进当前活动卡的表单，并跑完同一条继承/提示链路。
+ * 本地 ZIP 解析（intake）与仓库导入（GitHub Actions 解好后经 status.json 的 module 字段带回，
+ * 计划 §7.4）共用这一段，保证两条来源的预填、只读锁、仓库推断、索引继承与字段提示行为一致，
+ * 也避免以后改继承规则时只改了其中一条路。
+ *
+ * 调用前约定：调用方已把视图切到这张卡（selectCardNow）；本地路径还需先挂好 state.zip.prop，
+ * 远程路径则 card.remote 已就绪（syncIdentityLock 靠它判断只读）。
+ * 返回 { filled, kept, updateRepo }，供调用方写解析日志。
+ */
+function applyParsedCard(card, prop) {
+  const { filled, kept } = applyProp(prop);
+  commitView(); // 预填的结果写进了视图，而这一刻视图就是这一枚的：立刻归它，别等下一次切换
+  // 包里读出了 module.prop：id / versionCode 从这一刻起就是只读的（与包内逐字一致）。
+  syncIdentityLock(card);
+  // 换包了：上一枚包按更新地址推出来的仓库先撤掉（用户改过的不动），
+  // 再让索引登记值、新包的更新地址依次往空格里补
+  resetUpdateRepo(card, prop.updateJson);
+  // module.prop 给出了 id：顺手把索引里登记过的来源 / 源码仓库 / 作者主页补进还空着的那几格
+  inheritOrigin(card);
+  const updateRepo = inheritRepoFromUpdate(card, prop.updateJson);
+  paintRepoHint(card);
+  paintAuthorHint(card);
+  return { filled, kept, updateRepo };
 }
 
 /** 已加载的公开索引里那个模块（索引还没到 / 没有这一枚就是 null）。 */
@@ -1409,9 +1504,18 @@ function inheritRepoFromUpdate(card, rawUpdateJson) {
  * 说的是这一格的行为（清空不等于这次没有仓库），所以填上之后也不消失。
  */
 function paintRepoHint(card) {
-  const hint = $("#repo-hint");
+  // 注意：这里是 03 面板「源码仓库」字段下方的帮助行 #repo-field-hint；
+  // 上传页顶部仓库导入块的引导段占用了 #repo-hint（计划 §7.1 保留 id），两者不能混用。
+  const hint = $("#repo-field-hint");
   if (!hint) return;
   if (card && card !== activeCard()) return;
+  // 仓库导入卡片：仓库地址来自用户填写的 GitHub 仓库（Actions 从该仓库 Release 取包），
+  // 不是更新地址推断值，单独给一句来源说明，避免被下面的「自动填入」文案误导。
+  if (card && card.remote) {
+    hint.hidden = false;
+    hint.textContent = "已从你选择的 GitHub 仓库自动填入；如与实际来源不符可直接修改，修改后不会被自动推断覆盖。";
+    return;
+  }
   const values = card ? cardValues(card) : emptyValues();
   const m = card ? indexModuleFor(values.id) : null;
   const bound = Boolean(m && m.repoUrl);
@@ -1453,10 +1557,17 @@ function bindFile() {
   // 点上传区先认人：未验证身份时先弹验证层，不让浏览器的文件选择框抢走这一步。
   // 捕获阶段拦，label 的默认激活（打开选择框）才不会先发生。
   const gateFilePick = (e) => {
-    if (state.auth === "in") return;
-    e.preventDefault();
-    e.stopPropagation();
-    openAuthPrompt();
+    if (state.auth !== "in") {
+      e.preventDefault();
+      e.stopPropagation();
+      openAuthPrompt();
+      return;
+    }
+    // 仓库导入卡必须单独提交：已有远程卡（或远程解析进行中）时连文件选择器都不打开。
+    if (blockLocalIntakeForRemote()) {
+      e.preventDefault();
+      e.stopPropagation();
+    }
   };
   drop.addEventListener("click", gateFilePick, true);
   input.addEventListener("click", gateFilePick, true);
@@ -1491,6 +1602,8 @@ function bindFile() {
       openAuthPrompt();
       return;
     }
+    // 与点击选择同一道互斥：远程卡存在时拖入本地包直接拦截并提示。
+    if (blockLocalIntakeForRemote()) return;
     // 拖到 input 本体上时浏览器会自己填 files 并触发 change，这里再调一次就是重复解析。
     if (e.target === input) return;
     const files = e.dataTransfer && e.dataTransfer.files ? Array.from(e.dataTransfer.files) : [];
@@ -1509,6 +1622,7 @@ function bindFile() {
  * manifest 里就得是 N 条、签名得是这 N 条算出来的那一串。
  */
 function statusOf(card) {
+  if (state.uploading && card.remote) return { tone: "idle", text: "仓库导入中" };
   if (state.uploading && submitTargets().includes(card)) return { tone: "idle", text: "本次将上传" };
   if (card.ack) return { tone: "ok", text: "已接收" };
   const status = checkOf(card);
@@ -1639,6 +1753,13 @@ function zipCard(card) {
   ico.append(zipIconSvg());
   pick.append(ico);
   pick.append(node("span", "zipcard__id", v.id || "（尚未读取模块 ID）"));
+  // 仓库导入卡：在 ID 旁挂一枚「仓库」角标，并把来源仓库（owner/repo）写成一行，
+  // 让用户在队列墙一眼分清这张卡的字节来自 GitHub Release 而不是本地 ZIP。
+  if (card.remote) {
+    const repoShort = String(card.remote.repoUrl || "").replace(/^https:\/\/github\.com\//, "");
+    pick.append(node("span", "zipcard__repo-badge", "仓库"));
+    pick.append(node("span", "zipcard__repo-name", repoShort || "GitHub 仓库"));
+  }
   const meta = [v.version ? `v${String(v.version).replace(/^v/i, "")}` : "", v.versionCode ? `版本代号 ${v.versionCode}` : ""].filter(Boolean).join(" · ");
   pick.append(node("span", "zipcard__meta", meta || "—"));
   // 从「我的模块」来的那一枚要写出「它是从哪一版往上走」：只写新填的 code 101 而不说当前是 100，
@@ -1676,12 +1797,15 @@ function zipCard(card) {
   // 重选这个包：换掉这一枚的字节。它跟 × 一起藏在墙角（同一套 hover 显隐），
   // 但放在右边 —— 左边那枚是「移除」，误点代价是丢一枚；换包只是重解析，放远一点更稳。
   // 换包 = 换一整套：这一枚的整包哈希是集合签名的输入之一，旧串当场作废重算（见 swapRun）。
-  const sw = node("button", "zipcard__swap", "↻");
-  sw.type = "button";
-  sw.title = "更换 ZIP 文件";
-  sw.setAttribute("aria-label", "更换 ZIP 文件");
-  sw.addEventListener("click", () => requestSwap(card));
-  box.append(sw);
+  // 仓库导入卡没有本地文件可「重选」：要换包请移除后重新从仓库获取（候选在获取时选择）。
+  if (!card.remote) {
+    const sw = node("button", "zipcard__swap", "↻");
+    sw.type = "button";
+    sw.title = "更换 ZIP 文件";
+    sw.setAttribute("aria-label", "更换 ZIP 文件");
+    sw.addEventListener("click", () => requestSwap(card));
+    box.append(sw);
+  }
   return box;
 }
 
@@ -1786,10 +1910,14 @@ function renderEditing() {
     return;
   }
   const v = cardValues(cur);
+  // 保留「有 file 用文件名，否则尚未选择安装包」的原表达式（预填卡/远程卡没有 file，不能裸取 .name）；
+  // 仓库导入卡额外给一个可读的兜底名。
+  const fileName = cur.file ? cur.file.name : "尚未选择安装包";
+  const displayName = v.id || (cur.remote ? "仓库导入包" : fileName);
   box.hidden = false;
   box.textContent = "";
   box.append(
-    node("span", null, `第 ${at + 1}/${state.cards.length} 个：${v.id || (cur.file ? cur.file.name : "尚未选择安装包")}`),
+    node("span", null, `第 ${at + 1}/${state.cards.length} 个：${displayName}`),
     " "
   );
   const nav = node("span", "editing__nav");
@@ -1808,6 +1936,8 @@ function renderEditing() {
 function bindQueueBar() {
   const add = $("#queue-add");
   if (add) add.addEventListener("click", () => {
+    // 互斥前置：已有仓库卡片时连文件选择器都不必打开（选了也会被 scheduleIntake 拦下）。
+    if (blockLocalIntakeForRemote()) return;
     const input = $("#file");
     if (input) {
       input.value = "";
@@ -1820,21 +1950,36 @@ function bindQueueBar() {
 
 /** 队列顶部那一句「这一套是几枚」；被摘出去的枚不进这里（说了 N 枚就得真发 N 个 file part）。 */
 function paintQueueReadout() {
+  const remote = remoteCard();
   const targets = submitTargets();
   const recorded = state.cards.filter((c) => isRecorded(c));
   const bar = $("#queue");
   const count = $("#queue-count");
-  count.textContent = targets.length
-    ? `本次上传 ${targets.length} 个模块 · 一次提交`
-    : "本次上传没有待提交的模块";
+  if (remote) {
+    // 仓库导入首版单独提交：submitTargets 不含远程卡（file=null），这里必须显式给读数，
+    // 否则队列头会误显示「没有待提交的模块」。
+    count.textContent = "仓库导入 · 单独提交 1 个模块";
+  } else {
+    count.textContent = targets.length
+      ? `本次上传 ${targets.length} 个模块 · 一次提交`
+      : "本次上传没有待提交的模块";
+  }
   if (recorded.length) count.textContent += ` · ${recorded.length} 个已有上传记录，已移除`;
   // 只有一枚、而且这一枚没被摘出去时，整条队列退化成一行：不写这套那两句边界话 ——
   // 那两句对只投一枚的人一个字都没多说。有摘出去的枚、或有被跳过的包时它才是信息。
+  // 仓库卡即使只有一张也保留说明（单独提交/后台归档的语义需要讲清），不做 quiet 退化。
   const quiet = state.cards.length <= 1 && !recorded.length && !state.skippedFiles.length;
   bar.dataset.quiet = quiet ? "1" : "0";
+  // 仓库卡即使只有一张也保留说明（单独提交/后台归档的语义需要讲清），强制非安静档。
+  if (remote) bar.dataset.quiet = "0";
   const note = $("#queue-note");
-  if (quiet) {
+  if (quiet && !remote) {
     note.textContent = "";
+    return;
+  }
+  if (remote) {
+    note.textContent =
+      "仓库导入必须单独提交：不会与本地 ZIP 混批，也不使用本机签名。提交后由 GitHub Actions 从 Release 取包、校验并归档到 modules-repo，同时创建审核 PR；可在「上传记录 / 进度」中查看结果。";
     return;
   }
   const bits = [
@@ -1862,6 +2007,378 @@ function paintQueueReadout() {
   }
 }
 
+/* ============================================================ 仓库导入（计划 §7.4）
+   上传页顶部「从 GitHub 仓库获取」块的界面状态机：
+   idle → preparing(prepare) → 轮询 choose/ready/error
+        → choose（渲染候选按钮，等用户点）→ resolving(choose + 轮询 ready/error)
+        → ready（构造远程卡入队，复用 applyParsedCard 回填 / runBatchCheck 查重 /
+          门禁 / 确认 / uploadRemoteBatch 提交）；error 只在 #repo-status 显示中文原因。
+   提交段（submit → archiving → done/failed）在 uploadRemoteBatch 里。 */
+
+function showRepoStatus(tone, text) {
+  const el = $("#repo-status");
+  if (!el) return;
+  el.hidden = false;
+  el.className = `repo-import__status is-${tone}`;
+  el.textContent = text;
+}
+
+function hideRepoStatus() {
+  const el = $("#repo-status");
+  if (!el) return;
+  el.hidden = true;
+  el.textContent = "";
+  el.className = "repo-import__status";
+}
+
+function setRepoImportBusy(busy) {
+  const s = state.repoImport;
+  s.busy = busy;
+  const input = $("#repo-url");
+  const fetchBtn = $("#repo-fetch");
+  if (fetchBtn) {
+    fetchBtn.disabled = busy;
+    fetchBtn.textContent = busy ? "处理中…" : "从仓库获取";
+  }
+  if (input) input.disabled = busy;
+}
+
+/** 复位仓库导入块。clearUrl=true 同时清空输入框（清空队列/上传成功后）；
+ *  移除单张远程卡时保留输入框里的仓库地址，方便改完重试。gen 代际让在飞的轮询失效。 */
+function resetRepoImportState({ clearUrl = true } = {}) {
+  const s = state.repoImport;
+  s.gen += 1;
+  s.busy = false;
+  s.ticket = "";
+  s.status = "";
+  s.repoUrl = "";
+  s.phase = "idle";
+  s.candidates = [];
+  s.chosen = null;
+  s.error = "";
+  const input = $("#repo-url");
+  const fetchBtn = $("#repo-fetch");
+  const cands = $("#repo-candidates");
+  if (clearUrl && input) input.value = "";
+  if (fetchBtn) {
+    fetchBtn.disabled = false;
+    fetchBtn.textContent = "从仓库获取";
+  }
+  if (input) input.disabled = false;
+  if (cands) {
+    cands.hidden = true;
+    cands.textContent = "";
+  }
+  hideRepoStatus();
+}
+
+function renderRepoCandidates(list) {
+  const box = $("#repo-candidates");
+  if (!box) return;
+  box.textContent = "";
+  if (!list || !list.length) {
+    box.hidden = true;
+    return;
+  }
+  box.hidden = false;
+  box.append(node("p", "repo-import__cands-title", `找到 ${list.length} 个候选安装包，请选择要导入的一个：`));
+  for (const c of list) {
+    const btn = node("button", "btn btn--ghost btn--sm repo-import__cand");
+    btn.type = "button";
+    const tag = c.tag || "未知版本";
+    const size = c.size ? ` · ${fmtBytes(c.size)}` : "";
+    const pre = c.prerelease ? " · 预发布" : "";
+    btn.textContent = `${tag}${pre} · ${c.assetName || "模块 ZIP"}${size}`;
+    btn.title = c.assetName || "";
+    btn.addEventListener("click", () => onPickRepoCandidate(c));
+    box.append(btn);
+  }
+}
+
+function bindRepoImport() {
+  const input = $("#repo-url");
+  const fetchBtn = $("#repo-fetch");
+  if (fetchBtn) fetchBtn.addEventListener("click", () => startRepoImport());
+  if (input) {
+    input.addEventListener("keydown", (e) => {
+      if (e.key === "Enter") {
+        e.preventDefault();
+        startRepoImport();
+      }
+    });
+  }
+}
+
+async function startRepoImport() {
+  const s = state.repoImport;
+  if (s.busy) return;
+  // 互斥（计划 §7.4 首版最小规则）：远程卡必须单独提交；已有本地卡时先清空。
+  if (remoteCard()) {
+    showRepoStatus("error", "队列中已有一张仓库导入卡片：仓库导入必须单独提交，请先移除它或点队列的「清空列表」，再获取新的仓库。");
+    return;
+  }
+  if (hasLocalCards()) {
+    showRepoStatus("error", "队列里已有本地 ZIP 卡片：仓库导入必须单独提交，请先点队列的「清空列表」移除本地包，再从仓库获取。");
+    return;
+  }
+  if (s.phase === "choose" && s.candidates.length) {
+    showRepoStatus("error", "请先在下方选择一个候选安装包；如需更换仓库，请先清空队列。");
+    return;
+  }
+  const input = $("#repo-url");
+  const repoUrl = normalizeRepoInput(input ? input.value : "");
+  if (!repoUrl) {
+    showRepoStatus("error", "请填写合法的 GitHub 仓库地址，例如 https://github.com/owner/repo，或直接写 owner/repo 简写。");
+    if (input) input.focus();
+    return;
+  }
+  // 身份（计划 §4.1 / §9）：/repo-import/* 只认与 coolapkUid 一致的 90 天会话令牌；
+  // 旧的「改酷安签名口令」路径不支持仓库导入（取包前无法先证明整包签名）。
+  const uid = fieldValue("coolapkUid");
+  if (state.auth !== "in" || !sessionFor(uid) || !state.session || !state.session.token) {
+    showRepoStatus(
+      "error",
+      "仓库导入需要先完成「核实身份」，并使用与当前酷安 UID 一致的 90 天免签名会话令牌；旧的签名口令方式不支持仓库导入。请先在下方完成核实。"
+    );
+    if (typeof openAuthPrompt === "function") openAuthPrompt();
+    const uidEl = fieldEls.coolapkUid;
+    if (uidEl) uidEl.scrollIntoView?.({ block: "center", behavior: "smooth" });
+    return;
+  }
+
+  const gen = s.gen;
+  s.repoUrl = repoUrl;
+  s.error = "";
+  s.ticket = "";
+  s.candidates = [];
+  s.chosen = null;
+  s.phase = "preparing";
+  renderRepoCandidates([]);
+  setRepoImportBusy(true);
+  showRepoStatus("busy", "已提交后台解析，正在等待 GitHub Actions 读取 Release（通常需要几十秒）…");
+  try {
+    const prepared = await repoImportPrepare({
+      repoUrl,
+      session: state.session.token,
+      coolapkUid: uid,
+    });
+    if (gen !== s.gen) return;
+    s.ticket = prepared.ticket;
+    s.phase = "waiting";
+    await watchRepoResolve(gen, prepared.ticket, repoUrl);
+  } catch (err) {
+    if (gen !== s.gen) return;
+    s.phase = "error";
+    s.error = failReason(err);
+    showRepoStatus("error", s.error);
+  } finally {
+    if (gen === s.gen) setRepoImportBusy(false);
+  }
+}
+
+/** 第一段轮询：等到 choose / ready / error（queued/resolving 只更新状态行）。 */
+async function watchRepoResolve(gen, ticket, repoUrl) {
+  const s = state.repoImport;
+  const status = await pollRepoImport(ticket, {
+    until: (st) => ["choose", "ready", "error"].includes(st.state),
+    timeoutMs: 120000,
+    mirrorPrefix: state.mirror ? mirrorPrefix() : "",
+    useMirror: Boolean(state.mirror),
+    onState: (st) => {
+      if (gen !== s.gen) return;
+      s.status = st.state;
+      if (st.state === "queued") showRepoStatus("busy", "已排队，等待 GitHub Actions 开始处理…");
+      else if (st.state === "resolving") showRepoStatus("busy", "正在下载 Release 资产并解析 module.prop…");
+    },
+  });
+  if (gen !== s.gen) return;
+  if (!status) {
+    s.phase = "error";
+    showRepoStatus(
+      "error",
+      "等待后台解析状态超时（120 秒内未读到 status.json）。可能是 GitHub Actions 排队较久，或镜像暂时不可达；票据仍可能在后台处理，可稍后在上传记录 / /progress 查询，或重新获取。"
+    );
+    return;
+  }
+  if (status.state === "error") {
+    s.phase = "error";
+    showRepoStatus("error", failReason(repoStatusToError(status)));
+    return;
+  }
+  if (status.state === "choose") {
+    s.phase = "choose";
+    s.candidates = status.candidates || [];
+    renderRepoCandidates(s.candidates);
+    if (!s.candidates.length) {
+      showRepoStatus("error", "后台没有在该仓库的 Release 中找到可用的模块 ZIP（需要 .zip 资产且不超过大小上限）。请确认仓库已发布 Release 并上传模块包。");
+    } else {
+      showRepoStatus("busy", `找到 ${s.candidates.length} 个候选安装包，请在下方选择要导入的一个。`);
+    }
+    return;
+  }
+  if (status.state === "ready") {
+    await adoptRemoteReady(gen, status, repoUrl);
+    return;
+  }
+  // 超时最后一拍仍是 queued/resolving（until 未命中）：不能静默恢复按钮，给出可操作的中文提示。
+  s.phase = "error";
+  showRepoStatus(
+    "error",
+    "等待后台解析超时（120 秒内未得到候选或结果）：GitHub Actions 可能仍在排队、下载或解析，票据在约 30 分钟内仍有效。可稍后在上传记录 / /progress 查询，或直接重新获取。"
+  );
+}
+
+/** 用户点候选：choose 通知 Worker，再轮询到 ready/error。 */
+async function onPickRepoCandidate(candidate) {
+  const s = state.repoImport;
+  if (s.busy || !s.ticket) return;
+  const gen = s.gen;
+  setRepoImportBusy(true);
+  const box = $("#repo-candidates");
+  if (box) box.querySelectorAll("button").forEach((b) => { b.disabled = true; });
+  s.phase = "resolving";
+  showRepoStatus("busy", `已选择 ${candidate.tag || candidate.assetName || "候选包"}，后台正在下载并解析…`);
+  try {
+    await repoImportChoose({
+      ticket: s.ticket,
+      releaseId: candidate.releaseId,
+      assetId: candidate.assetId,
+      tag: candidate.tag,
+      assetName: candidate.assetName,
+      session: state.session.token,
+      coolapkUid: fieldValue("coolapkUid"),
+    });
+    const status = await pollRepoImport(s.ticket, {
+      until: (st) => ["ready", "error"].includes(st.state),
+      timeoutMs: 120000,
+      mirrorPrefix: state.mirror ? mirrorPrefix() : "",
+      useMirror: Boolean(state.mirror),
+      onState: (st) => {
+        if (gen !== s.gen) return;
+        s.status = st.state;
+        if (gen === s.gen && (st.state === "resolving" || st.state === "queued")) {
+          showRepoStatus("busy", "后台正在下载并解析所选资产…");
+        }
+      },
+    });
+    if (gen !== s.gen) return;
+    if (!status) {
+      s.phase = "error";
+      showRepoStatus("error", "等待解析结果超时（120 秒）。后台可能仍在处理，可稍后在上传记录 / /progress 查询。");
+      return;
+    }
+    if (status.state === "error") {
+      s.phase = "error";
+      showRepoStatus("error", failReason(repoStatusToError(status)));
+      renderRepoCandidates(s.candidates);
+      return;
+    }
+    if (status.state === "choose") {
+      s.candidates = status.candidates || s.candidates;
+      s.phase = "choose";
+      renderRepoCandidates(s.candidates);
+      showRepoStatus("busy", "请重新选择候选包。");
+      return;
+    }
+    if (status.state === "ready") {
+      await adoptRemoteReady(gen, status, s.repoUrl);
+      return;
+    }
+    // 超时最后一拍仍在 queued/resolving：恢复候选按钮让用户可改选，同时说明情况。
+    s.phase = "choose";
+    renderRepoCandidates(s.candidates);
+    showRepoStatus("error", "等待所选资产解析超时（120 秒）：后台可能仍在处理，可稍候再点候选，或重新获取。");
+  } catch (err) {
+    if (gen !== s.gen) return;
+    s.phase = "error";
+    showRepoStatus("error", failReason(err));
+    // choose 请求失败时恢复候选按钮，允许直接改选，不必重新 prepare。
+    renderRepoCandidates(s.candidates);
+  } finally {
+    if (gen === s.gen) setRepoImportBusy(false);
+  }
+}
+
+/** ready：构造远程卡入队，复用本地 ZIP 的表单回填 / 继承 / 查重主链路。 */
+async function adoptRemoteReady(gen, status, repoUrl) {
+  const s = state.repoImport;
+  const m = status.module || {};
+  if (!m.id || !m.versionCode || !status.sha256) {
+    s.phase = "error";
+    showRepoStatus("error", "后台返回的 ready 状态缺少模块 ID、版本代号或校验值，请重新获取。");
+    return;
+  }
+  // 双保险：等待期间队列若已出现其他卡片（正常会被互斥拦住），不混批。
+  if (hasLocalCards() || remoteCard()) {
+    s.phase = "error";
+    showRepoStatus("error", "队列状态已变化（已有其他卡片）：仓库导入需单独提交，请清空队列后重新获取。");
+    return;
+  }
+  const card = makeCard(null);
+  card.remote = {
+    ticket: status.ticket || s.ticket,
+    repoUrl,
+    sha256: status.sha256,
+    size: status.size || 0,
+    releaseId: (status.chosen && status.chosen.releaseId) || 0,
+    assetId: (status.chosen && status.chosen.assetId) || 0,
+    tag: (status.chosen && status.chosen.tag) || "",
+    assetName: (status.chosen && status.chosen.assetName) || "",
+  };
+  card.zipSha = status.sha256;
+  state.cards.push(card);
+  // 先切到新卡（applyView 装空表单），再写仓库地址并跑共用回填，避免被其他卡的视图租约挡住。
+  selectCardNow(card.key);
+  const repoEl = fieldEls.repoUrl;
+  if (repoEl) {
+    repoEl.value = repoUrl;
+    // 仓库地址是用户指定的来源（等价手填权威值），不打 data-auto，后续自动推断不得覆盖。
+    delete repoEl.dataset.auto;
+    repoEl.closest(".field")?.classList.remove("is-pre");
+  }
+  card.values.repoUrl = repoUrl;
+  const prop = {
+    id: m.id,
+    name: m.name,
+    version: m.version,
+    versionCode: String(m.versionCode),
+    author: m.author,
+    description: m.description,
+    updateJson: m.updateJson || "",
+  };
+  // 与本地 intake 同一段回填：applyProp → commitView → 身份锁 → 仓库继承 → 提示。
+  // 手填优先的纯函数判据（planInheritRepoFromUpdate / planResetUpdateRepo）保证 repoUrl 不被覆盖。
+  applyParsedCard(card, prop);
+  if (fieldValue("repoUrl") !== repoUrl && repoEl) {
+    repoEl.value = repoUrl;
+    card.values.repoUrl = repoUrl;
+  }
+  const metaSrc = $("#meta-src");
+  if (metaSrc) metaSrc.textContent = "仓库自动填入";
+  if ($("#repo-url")) $("#repo-url").value = "";
+  renderRepoCandidates([]);
+  s.phase = "ready";
+  s.ticket = card.remote.ticket;
+  s.chosen = status.chosen || null;
+  s.candidates = [];
+  showRepoStatus(
+    "ok",
+    `已从 ${repoUrl.replace(/^https:\/\/github\.com\//, "")} 读取到「${m.name || m.id}」，已加入下方队列并开始查重；核对信息后即可单独提交。`
+  );
+  renderQueue();
+  refreshGate();
+  // 与本地 intakeBatch 同一时机：卡已入队就提前加载人机校验。否则远程卡没有「选文件」动作，
+  // ensureTurnstile 只会在确认层里调用，而底栏「去确认」按钮要等 turnstileOk 才启用，形成死锁。
+  ensureTurnstile();
+  try {
+    await runBatchCheck([card]);
+  } catch {
+    /* runBatchCheck 内部已把失败降级为 unknown 并落卡，这里不重复弹错 */
+  }
+  if (gen !== s.gen) return;
+  renderQueue();
+  refreshGate();
+}
 
 /* ------------------------------------------------------- 02 舞台（轮播换卡） */
 
@@ -2080,7 +2597,9 @@ async function runBatchCheck(cards) {
   const uid = fieldValue("coolapkUid");
   const r = await checkModulesBatch(list.map(({ id, versionCode }) => ({ id, versionCode, uid })));
   state.checkVia = r.via;
-  if (r.via !== "batch") {
+  // Task G：via:"local" 是静态索引 + ownership 快照在本地推导的结论，与 "batch" 同形，
+  // 直接落卡；只有 "single"（Worker 批量没走通 / 静态快照不可用）才退回逐枚 GET /check。
+  if (r.via !== "batch" && r.via !== "local") {
     // 批量那一条没走通 ⇒ 回到逐枚那一条。原因留着给清单与说明页说（不假装查过）。
     state.checkWhy = r.why || "";
     for (const row of list) scheduleCheck(row.card, 0);
@@ -2368,6 +2887,7 @@ const NONCE_WHY = {
   self_reported: "服务器已收到 UID，但尚未完成核实，无法生成签名，上传暂未开放",
   unavailable: "本次核实未通过，签名尚未生成。重新输入 UID 将再次核实",
   checking: "正在核实 UID。核实通过后，还需模块 ID 与安装包校验值才能生成签名",
+  need_session: "需先核实身份（90 天内免改签名）；也可在上方选择「仍使用每次修改签名的旧方式」后生成签名",
 };
 
 function gateItems() {
@@ -2493,11 +3013,14 @@ function gateItems() {
   if (IS_UID_VERIFY_ON) {
     const verified = state.uidStatus === "verified";
     const blocked = uidBlocked();
+    const needSession = state.uidStatus === "need_session";
     const uidVal = fieldValue("coolapkUid");
     const label = verified
       ? "酷安账号核实已通过"
       : blocked
       ? "该酷安账号未能核实：UID 不存在或格式不正确"
+      : needSession
+      ? "酷安账号核实：请先核实身份（90 天免改签名），或显式选择旧的每次修改签名方式"
       : // 「该项不阻断提交」只说自己这一条，不承诺整张清单放行 —— 核实没成时签名也不会有，
         // 于是下一条才是真正按住按钮的那条。两句并排时必须各说各的范围，否则互相打脸。
         "酷安账号核实（此项不影响提交；核实通过后才会生成签名）";
@@ -2647,6 +3170,120 @@ function gateItems() {
         : "队列中没有待上传模块：均因「已有上传记录」被移除，或已完成上传",
     });
   }
+  // 仓库导入卡走独立门禁清单（计划 §7.4）：它没有 file/zip，本地那套签名与整组 manifest
+  // 判据不适用；放在函数末尾 return 前，保证上面本地分支的全部既有断言与行为原样保留。
+  const remote = remoteCard();
+  if (remote) return remoteGateItems(remote);
+  return items;
+}
+
+/**
+ * 仓库导入卡片的门禁清单（首版：队列里只有这一张远程卡，必须单独提交）。
+ * 与本地 gateItems 共用同一套 item 形状（ok / note / shown / text）与 refreshGate 渲染，
+ * 所以底栏亮灭、确认层、失败展示都不需要第二套状态机。
+ */
+function remoteGateItems(card) {
+  const v = cardValues(card);
+  const uid = fieldValue("coolapkUid");
+  const uploader = fieldValue("uploader");
+  const repo = normalizeRepoUrl(v.repoUrl);
+  const ticketOk = Boolean(card.remote && /^[0-9a-f]{32}$/.test(card.remote.ticket || ""));
+  const shaOk = SHA256_HEX_RE.test(card.zipSha || "");
+  const items = [
+    {
+      ok: ticketOk && shaOk,
+      text:
+        ticketOk && shaOk
+          ? `仓库导入票据与包校验值已就绪：${String(card.remote.repoUrl || "").replace(/^https:\/\/github\.com\//, "")} · ${fmtBytes(
+              card.remote.size || 0
+            )} · sha256 ${card.zipSha.slice(0, 12)}…`
+          : "仓库导入状态不完整（缺少票据或包校验值），请移除该卡片后重新从仓库获取。",
+    },
+  ];
+  const gaps = cardGaps(card);
+  const metaBad =
+    ["id", "name", "version", "versionCode"].some((k) => !v[k]) ||
+    (v.versionCode && !VERSION_CODE_RE.test(v.versionCode));
+  items.push({
+    ok: gaps.length === 0 && !metaBad,
+    text:
+      gaps.length || metaBad
+        ? `仓库导入的模块信息未填齐：${
+            gaps.length
+              ? gaps.join("、")
+              : "模块 ID、模块名称、版本名、版本代号均为必填，版本代号须为整数"
+          }`
+        : `模块信息已由 Release 内 module.prop 填齐（${v.id || "—"} · ${
+            v.version ? `v${String(v.version).replace(/^v/i, "")}` : "—"
+          } · 代号 ${v.versionCode || "—"}）；ID 与版本代号只读，以服务端解析结果为准`,
+  });
+  items.push({
+    ok: Boolean(repo),
+    text: repo
+      ? `源码仓库：${repo}`
+      : "源码仓库缺失或格式不正确（仓库导入会自动填入；若被清空，请移除卡片后重新获取）。",
+  });
+  const uidOk = Boolean(uid) && isCoolapkUid(uid);
+  const viaSession = sessionFor(uid);
+  items.push({
+    ok: uidOk && Boolean(uploader) && Boolean(viaSession),
+    text: !uidOk
+      ? "请先填写并核实酷安 UID（4–12 位数字）：仓库导入只接受已核实身份的 90 天会话令牌"
+      : !uploader
+        ? "请填写上传者昵称"
+        : viaSession
+          ? "已使用与当前酷安 UID 一致的 90 天会话令牌，无需修改签名"
+          : "仓库导入必须使用已核实身份的 90 天会话令牌：请先完成酷安身份核实（令牌 UID 需与上方一致）；旧的签名口令方式不支持仓库导入",
+  });
+  // 查重结论沿用 /check 同一份 card.checkStatus（runBatchCheck([card]) 写入），不另发请求。
+  const status = checkOf(card);
+  if (status === "recorded") {
+    items.push({
+      ok: false,
+      text: `该模块（${v.id || "未知 ID"}）已收录且线上版本不低于本次版本，无需重复导入；请移除该卡片。`,
+    });
+  } else if (ownershipOf(card) === "other") {
+    items.push({
+      ok: false,
+      text: `${v.id || "该模块"} 的更新权限不属于当前酷安账号：已收录模块仅归属人可发布新版本，仓库导入同样会被服务端退回。`,
+    });
+  } else if (status === "new" || status === "version_update") {
+    items.push({
+      ok: true,
+      text:
+        status === "version_update"
+          ? "查重：已有同名模块，本次为版本更新"
+          : "查重：新模块，索引中尚无记录",
+    });
+  } else if (status === "unknown" || card.checkWhy) {
+    items.push({
+      ok: true,
+      note: true,
+      text: "暂时无法确认查重结果（网络或索引不可用）：不阻断提交，服务端会再判一次；若该版本已收录将被退回。",
+    });
+  } else {
+    items.push({
+      ok: true,
+      note: true,
+      text: "查重尚未完成：提交前会自动查询，服务端也会再判一次。",
+    });
+  }
+  if (IS_TURNSTILE_CONFIGURED) {
+    items.push({
+      ok: turnstileOk(),
+      shown: Boolean(turnstileStarted),
+      text: turnstileOk()
+        ? "人机校验已通过"
+        : turnstileStarted
+          ? "人机校验未通过：请完成 04 区组件显示的验证"
+          : "人机校验尚未开始：打开确认层后会自动加载，也可点击 04 区组件手动加载",
+    });
+  }
+  items.push({
+    ok: true,
+    note: true,
+    text: "仓库导入单独提交：不会与本地 ZIP 混批；提交后由 GitHub Actions 从 Release 取包、校验并归档到 modules-repo，同时创建审核 PR，可在上传记录或 /progress 查询结果。",
+  });
   return items;
 }
 
@@ -2857,6 +3494,10 @@ function paintFieldErrors() {
 function showUid(tone, chip, title, desc, avatar) {
   const box = $("#uid-check");
   box.hidden = false;
+  // 「无会话引导核实身份」那一档动态追加的操作按钮，每次重画状态都先摘掉，
+  // 避免切到 checking / verified 后旧按钮还挂在状态行里。
+  const oldActions = $("#uid-actions");
+  if (oldActions) oldActions.remove();
   box.className = `status${tone === "ok" ? " status--ok" : tone === "warn" ? " status--warn" : ""}`;
   // 核实通过那一下给勾号描边与头像淡入一个触发点：动画全在 CSS 里（.status.is-verified），
   // 这里只负责把类加上/摘掉 —— 别的档位（含 checking 重查）必须摘掉，否则上一次的勾还留着。
@@ -2902,6 +3543,7 @@ const UPLOADER_FALLBACK = {
   unavailable: "本次未能从酷安获取昵称（接口无响应或被限流）。请先手动填写；该昵称将按「上传者自行申报」处理。",
   self_reported: "服务器尚未核实该 UID，无法获取昵称。请先手动填写；该昵称将按「上传者自行申报」处理。",
   off: "服务器尚未接入核实功能，无法获取昵称。请先手动填写；该昵称将按「上传者自行申报」处理。",
+  need_session: "先在上方核实身份（90 天免改签名）；也可选择旧的「每次修改签名」方式自动获取昵称，或直接手动填写。",
 };
 
 function syncUploaderField() {
@@ -3141,15 +3783,16 @@ function paintProofs(set, text, bad) {
  * 不许各自 `state.session && ...` 半句话 —— 那迟早会漂成「核实说不用、签名那格说要改」。
  */
 const SESSION_KEY = "sukisu-session";
-/* 会话自检结果缓存：checkSession 每次整页刷新都打一次 Worker，而 90 天令牌在 10 分钟内
-   不会突然换人。缓存放 sessionStorage（只活在这个标签页），同一令牌 10 分钟内刷新不再问；
-   退出 / 换令牌时 clearSession / saveSession 会一并清掉。 */
+/* 会话自检结果缓存：checkSession 每次整页刷新都打一次 Worker，而 90 天令牌在 30 分钟内
+   不会突然换人。Task G A3 起从 sessionStorage 挪到 localStorage：同浏览器多个标签页共享一份
+   自检结果（令牌本身本就存在 localStorage，不新增暴露面），TTL 从 10 分钟提到 30 分钟；
+   退出 / 换令牌 / 401 失效时 clearSession / clearSessionCheck 会一并清掉。 */
 const SESSION_CHECK_KEY = "sukisu-session-check";
-const SESSION_CHECK_TTL = 10 * 60 * 1000;
+const SESSION_CHECK_TTL = 30 * 60 * 1000;
 
 function readSessionCheck(token) {
   try {
-    const raw = JSON.parse(sessionStorage.getItem(SESSION_CHECK_KEY) || "null");
+    const raw = JSON.parse(localStorage.getItem(SESSION_CHECK_KEY) || "null");
     if (!raw || raw.ok !== true || raw.token !== token) return null;
     const at = Number(raw.at) || 0;
     if (!Number.isFinite(at) || Date.now() - at > SESSION_CHECK_TTL) return null;
@@ -3169,7 +3812,7 @@ function readSessionCheck(token) {
 function writeSessionCheck(token, res) {
   if (!token || !res || !res.ok) return;
   try {
-    sessionStorage.setItem(
+    localStorage.setItem(
       SESSION_CHECK_KEY,
       JSON.stringify({
         at: Date.now(),
@@ -3189,7 +3832,7 @@ function writeSessionCheck(token, res) {
 
 function clearSessionCheck() {
   try {
-    sessionStorage.removeItem(SESSION_CHECK_KEY);
+    localStorage.removeItem(SESSION_CHECK_KEY);
   } catch {
     // 同上
   }
@@ -3277,6 +3920,8 @@ function clearSession() {
   // 先看见上一个人的模块 —— asked 为空正好让 loadMine 重问一次。
   state.mine = { asked: "", rows: [], degraded: false, loading: false };
   clearSessionCheck();
+  // 退出 / 会话失效后，「旧签名方式」的显式选择也作废：新身份默认重新引导核实身份（90 天）。
+  uidLegacyMode = false;
   try {
     localStorage.removeItem(SESSION_KEY);
     // UID 核实结果缓存（昵称/头像）也是上一个身份留下的：退出 / 换号后一并清掉。
@@ -3774,8 +4419,8 @@ async function refreshSession() {
     renderRoute();
     return;
   }
-  // 同一标签页 10 分钟内刚核过这张令牌就不再打 /session/check；
-  // 退出 / 换令牌时缓存会被清，所以不会把上一张令牌的结果套到新令牌上。
+  // 30 分钟内刚核过这张令牌就不再打 /session/check；缓存存 localStorage，同一浏览器多标签共享。
+  // 退出 / 换令牌 / 服务端明确判失效时缓存会被清，所以不会把上一张令牌的结果套到新令牌上。
   const cachedCheck = readSessionCheck(saved.token);
   const res = cachedCheck || (await checkSession(saved.token));
   if (!res || !res.ok) {
@@ -4001,7 +4646,9 @@ async function loadMine() {
   paintMine();
   let res = null;
   try {
-    res = await fetchMine(token);
+    // Task G A4：带上当前会话 uid，api.js 优先用 data/pub/mine.json + 本地索引静态拼装，
+    // 快照不可用才回落 Worker GET /mine。
+    res = await fetchMine(token, { uid: state.session && state.session.uid ? state.session.uid : "" });
   } finally {
     // 无论回包是哪一档、会话有没有在等待期间被换掉，loading 都必须归零：
     // 以前早退 / 失败分支不复位，「正在读取…」会一直挂到下次刷新。
@@ -4650,6 +5297,38 @@ const runUidCheck = debounce(async () => {
     // 在那里 renderRoute 会调 loadMine（同一串令牌仍只问一次）。
     return;
   }
+  // Task G A2：没有有效会话时，默认不再自动 GET /user 反查酷安（每输入一次 UID 都打一次
+  // Worker，且酷安侧对该接口有严格限流）。先复用 24h 内的 verified 缓存（零网络）；否则引导
+  // 去「核实身份（90 天）」，只有用户显式选择旧的每次改签名方式（uidLegacyMode）才走旧反查。
+  const cachedLookup = readUidCheckCache(uid);
+  if (cachedLookup) {
+    applyUidLookupResult(uid, cachedLookup);
+    return;
+  }
+  if (IS_UID_VERIFY_ON && !uidLegacyMode) {
+    state.uidStatus = "need_session";
+    state.uidInfo = null;
+    showUid(
+      "warn",
+      "需核实身份",
+      "先核实身份（90 天免改签名）",
+      `UID ${uid}：核实后上传无需每次修改酷安签名；也可以使用旧的「每次修改签名」方式。`
+    );
+    renderUidLegacyActions(uid);
+    syncUploaderField();
+    renderProof();
+    refreshGate();
+    return;
+  }
+  await lookupAndApplyUid(uid);
+}, 500);
+
+// 用户在引导条上显式选择「旧方式」后，本次页面停留期间维持旧的自动反查行为（换 UID 也继续）；
+// 退出 / 会话失效时在 clearSession 里重置。
+let uidLegacyMode = false;
+
+/** 旧签名路径：GET /user 反查 UID（24h 缓存），结果落到状态行、署名与签名区。 */
+async function lookupAndApplyUid(uid) {
   state.uidStatus = "checking";
   showUid("idle", "checking", "正在核实酷安账号…", `看看 ${uid} 是不是真实账号。`);
   refreshGate();
@@ -4659,6 +5338,11 @@ const runUidCheck = debounce(async () => {
   if (!cachedLookup && result.status === "verified") writeUidCheckCache(uid, result);
   // 用户在你等回包的时候又改了 UID，就别把旧结果贴上去
   if (fieldValue("coolapkUid") !== uid) return;
+  applyUidLookupResult(uid, result);
+}
+
+/** 把一次 UID 反查结果（网络或缓存）落到状态、署名与签名区。 */
+function applyUidLookupResult(uid, result) {
   state.uidStatus = result.status;
   // 核实通过才发随机段，而且**一次上传一份**：这一整套共用一串签名（v2 绑的是全集）。
   // 一枚一份是 v1 的形状，那时 N 枚要 N 条不同签名、N 次各自带凭据的 POST。
@@ -4680,7 +5364,29 @@ const runUidCheck = debounce(async () => {
   syncUploaderField();
   renderProof(); // 第一次核实通过才生成 nonce，签名行到这一步才有东西可显示
   refreshGate();
-}, 500);
+}
+
+/** 无会话引导状态下的两个动作：去核实身份（90 天）/ 显式改用旧签名反查。 */
+function renderUidLegacyActions(uid) {
+  const box = $("#uid-check");
+  let bar = $("#uid-actions");
+  if (!bar) {
+    bar = node("div", "uid-actions");
+    bar.id = "uid-actions";
+    box.append(bar);
+  }
+  bar.textContent = "";
+  const go = node("a", "btn btn--go btn--sm", "核实身份（90 天）");
+  go.href = "#/identity";
+  const legacy = node("button", "btn btn--ghost btn--sm", "仍使用每次修改签名的旧方式");
+  legacy.type = "button";
+  legacy.addEventListener("click", () => {
+    uidLegacyMode = true;
+    bar.remove();
+    lookupAndApplyUid(uid);
+  });
+  bar.append(go, legacy);
+}
 
 /* --------------------------------------------------------- 上传前确认逻辑 */
 
@@ -4713,6 +5419,9 @@ function closeAuthPrompt() {
 }
 
 function openConfirm() {
+  // 仓库导入卡走独立确认层（没有 ZIP file part、没有签名串，提交的是票据 + module 声明）。
+  const remote = remoteCard();
+  if (remote) return openRemoteConfirm(remote);
   const { zipOk } = collect();
   const targets = submitTargets();
   if (!zipOk || !IS_API_CONFIGURED || !targets.length) return;
@@ -4804,6 +5513,69 @@ function openConfirm() {
       )
     );
   }
+  $("#confirm-back").focus();
+}
+
+/**
+ * 仓库导入的确认层：复用同一个 #layer-confirm 外壳与勾选/焦点管理，只替换摘要内容。
+ * 与本地确认层的差别：不展示签名校验段与 file 大小，改为展示来源仓库、Release 候选资产、
+ * 票据与 sha256，并明确「单独提交、后台 Actions 归档开 PR」。
+ */
+function openRemoteConfirm(card) {
+  ensureTurnstile();
+  if (IS_TURNSTILE_CONFIGURED && !turnstileOk()) {
+    refreshGate();
+    $("#turnstile-slot").scrollIntoView?.({ block: "center" });
+    return;
+  }
+  commitView();
+  const v = cardValues(card);
+  lastFocus = document.activeElement;
+  const layer = $("#layer-confirm");
+  layer.hidden = false;
+  layer.classList.add("is-open");
+  document.body.style.overflow = "hidden";
+  const ack = $("#ck-confirm");
+  $("#confirm-go").disabled = !(ack && ack.checked);
+  $("#confirm-go").textContent = "确认并从仓库提交";
+
+  const sum = $("#warn-sum");
+  sum.textContent = "";
+  const shared = [
+    ["上传者昵称", fieldValue("uploader")],
+    ["酷安 UID", uidLine()],
+    ["身份凭据", "已核实身份的 90 天会话令牌（本次无需修改签名）"],
+    ["提交方式", "仓库导入 · 单独提交 1 个模块 · 后台从 Release 取包归档"],
+  ];
+  for (const [k, val] of shared) {
+    const line = node("div", "warn__shared");
+    line.append(`${k}: `, node("b", null, val));
+    sum.append(line);
+  }
+  const block = node("div", "warn__mod");
+  const head = node("div", "warn__mod-hd");
+  head.append(node("b", null, `仓库导入 · ${v.id || "（未填写 ID）"}`));
+  head.append(
+    node(
+      "span",
+      null,
+      `${v.name || "—"} · ${v.version ? `v${String(v.version).replace(/^v/i, "")}` : "—"} · 代号 ${v.versionCode || "—"}`
+    )
+  );
+  block.append(head);
+  const repoShort = String(card.remote.repoUrl || "").replace(/^https:\/\/github\.com\//, "");
+  block.append(node("div", "warn__mod-sub", `来源仓库 ${repoShort} · Release ${card.remote.tag || "—"} · 资产 ${card.remote.assetName || "—"}`));
+  block.append(node("div", "warn__mod-sub", `仓库包大小 ${fmtBytes(card.remote.size || 0)} · 校验值 ${card.zipSha ? `${card.zipSha.slice(0, 16)}…` : "尚未计算"}`));
+  block.append(node("div", "warn__mod-sub", `源码 ${v.repoUrl || "—"} · 来源 ${v.source || "—"}`));
+  sum.append(block);
+  sum.append(
+    node(
+      "p",
+      "warn__queue",
+      "提交后由 GitHub Actions 从该仓库 Release 下载所选资产，校验 sha256 与大小、归档到 modules-repo，并自动创建仅含模块信息的审核 PR；" +
+        "归档期间可在上传记录或 /progress 查看。仓库导入必须单独提交，不会与本地 ZIP 混批，也不消耗签名。"
+    )
+  );
   $("#confirm-back").focus();
 }
 
@@ -5047,6 +5819,9 @@ function closeRun() {
  */
 async function uploadBatch() {
   if (state.uploading) return;
+  // 仓库导入卡：没有 ZIP file part，走 /repo-import/submit + 轮询归档状态的独立链路。
+  const remote = remoteCard();
+  if (remote) return uploadRemoteBatch(remote);
   const payload = batchPayload();
   if (!payload.modules.length) return;
   state.attempted = true;
@@ -5111,6 +5886,182 @@ async function uploadBatch() {
   }
 }
 
+/**
+ * 仓库导入提交（计划 §7.4）：POST /repo-import/submit 拿到 archiving 后，
+ * 继续轮询 status.json 直到 done/failed（最长 180s），再复用 showSuccess/showFailure。
+ * 与本地 uploadBatch 的关键差别：不 append 任何 ZIP、不提交签名；票据与 module 声明走 JSON。
+ */
+async function uploadRemoteBatch(card) {
+  if (state.uploading) return;
+  const uid = fieldValue("coolapkUid");
+  if (!sessionFor(uid) || !state.session || !state.session.token) {
+    showFailure(
+      new BackendError(
+        "rejected",
+        REPO_IMPORT_ERROR_TEXT.session_required.text,
+        "",
+        { code: "session_required", owner: "you" }
+      )
+    );
+    return;
+  }
+  const v = cardValues(card);
+  const payload = {
+    v: 1,
+    ticket: card.remote.ticket,
+    session: state.session.token,
+    coolapkUid: uid,
+    uploader: fieldValue("uploader"),
+    pledge: "pledge-v3",
+    turnstile: IS_TURNSTILE_CONFIGURED ? state.turnstileToken : "",
+    // id / versionCode / sha256 以 Worker 从 status.json 读到的服务端声明值为准；
+    // 这里照发表单值仅供一致性比对，不符会被 ticket_mismatch 拒（见 api.js 注释与计划 §4.3）。
+    module: {
+      id: v.id,
+      versionCode: Number(v.versionCode) || 0,
+      name: v.name,
+      version: v.version,
+      author: v.author,
+      description: v.description,
+      source: normalizeCoolapkUrl(v.source) || v.source,
+      repoUrl: normalizeRepoUrl(v.repoUrl) || v.repoUrl,
+      authorCoolapkUrl: normalizeCoolapkUserUrl(v.authorCoolapkUrl) || v.authorCoolapkUrl,
+      authorGithubUrl: normalizeGithubUserUrl(v.authorGithubUrl) || v.authorGithubUrl,
+    },
+  };
+  state.attempted = true;
+  state.lastBatch = {
+    remote: true,
+    modules: [{ card: card.key, id: v.id }],
+    session: state.session.token,
+  };
+  state.uploading = true;
+  state.batchResult = null;
+  card.ack = null;
+  renderQueue();
+  openRun("正在提交仓库导入", `正在提交仓库导入（${v.id || "模块"}）…`);
+
+  // 进度层那句帮助文字是静态节点，远程流程借用它显示轮询阶段文案，结束后还原。
+  const helpP = $("#run-progress .field__help");
+  const helpOld = helpP ? helpP.textContent : "";
+  const setRunNote = (text) => {
+    if (helpP) helpP.textContent = text;
+    const bytes = $("#run-bytes");
+    if (bytes) bytes.textContent = text;
+  };
+  const setBar = (pct) => {
+    const fill = $("#run-fill");
+    const pctEl = $("#run-pct");
+    if (fill) fill.style.width = `${pct}%`;
+    if (pctEl) pctEl.textContent = `${pct}%`;
+  };
+
+  try {
+    setRunNote("正在把票据与模块信息提交给服务端…");
+    const accepted = await repoImportSubmit(payload);
+    const ticket = accepted.ticket || card.remote.ticket;
+    setBar(35);
+    const status = await pollRepoImport(ticket, {
+      until: (st) => ["done", "failed", "error"].includes(st.state),
+      timeoutMs: 180000,
+      mirrorPrefix: state.mirror ? mirrorPrefix() : "",
+      useMirror: Boolean(state.mirror),
+      onState: (st) => {
+        state.repoImport.status = st.state;
+        const note = {
+          queued: "已排队，等待 GitHub Actions 开始处理…",
+          resolving: "正在下载并校验 Release 资产、解析 module.prop…",
+          choose: "等待选择候选资产…",
+          ready: "解析完成，正在提交归档…",
+          archiving: "正在归档到 modules-repo 并创建审核 PR…",
+          done: "归档完成，正在整理结果…",
+          failed: "后台处理失败，正在整理原因…",
+        };
+        if (st.state === "queued") setBar(20);
+        else if (st.state === "resolving") setBar(55);
+        else if (st.state === "ready") setBar(70);
+        else if (st.state === "archiving") setBar(85);
+        else if (st.state === "done") setBar(100);
+        setRunNote(note[st.state] || `后台状态：${st.state}`);
+      },
+    });
+    if (!status) {
+      // 超时不等于失败：提交可能已被受理，归档在 Actions 侧继续，/progress 仍可查。
+      throw new BackendError(
+        "network",
+        "后台归档仍在进行，等待状态文件超时（最长 180 秒）。提交已被服务端受理，请勿重复提交；可稍后在「上传记录」或 /progress 查看归档与审核 PR 结果。",
+        "",
+        { code: "repo_import_pending", owner: "us" }
+      );
+    }
+    if (status.state === "failed" || status.state === "error") {
+      throw repoStatusToError(status);
+    }
+    if (status.state !== "done") {
+      // 超时最后一拍仍停在 archiving/ready 等非终态：同样按「已受理、稍后查」处理，不能当成功。
+      throw new BackendError(
+        "network",
+        "后台归档仍在进行（当前状态：" +
+          (status.state || "未知") +
+          "），等待完成超时（最长 180 秒）。提交已被服务端受理，请勿重复提交；可稍后在「上传记录」或 /progress 查看归档与审核 PR 结果。",
+        "",
+        { code: "repo_import_pending", owner: "us" }
+      );
+    }
+    setBar(100);
+    card.ack = { id: v.id, sha256: status.sha256 || card.zipSha, assetName: card.remote.assetName };
+    state.batchResult = {
+      ok: true,
+      remote: true,
+      pr: (status.result && status.result.pr) || accepted.pr || "",
+      modules: [
+        {
+          id: v.id,
+          versionCode: v.versionCode,
+          sha256: status.sha256 || card.zipSha,
+          assetName: card.remote.assetName,
+        },
+      ],
+      at: Date.now(),
+    };
+    dropTurnstileToken();
+    resetTurnstileWidget();
+    showSuccess(state.batchResult);
+  } catch (err) {
+    state.batchResult = {
+      ok: false,
+      reason: failReason(err),
+      code: errCode(err),
+      owner: errOwner(err),
+      remote: true,
+    };
+    dropTurnstileToken();
+    resetTurnstileWidget();
+    showFailure(err);
+  } finally {
+    if (helpP) helpP.textContent = helpOld;
+    state.uploading = false;
+    renderQueue();
+    renderProof();
+    refreshGate();
+  }
+}
+
+/** 轮询拿到 error/failed 状态时，把状态文件里的 code/message 转成统一 BackendError（走 showFailure）。 */
+function repoStatusToError(status) {
+  const code = (status && status.code) || (status && status.state === "failed" ? "repo_import_failed" : "repo_import_error");
+  const known = repoImportErrorText(code);
+  const message = known
+    ? `${known.text}${status.message ? ` 后台说明：「${status.message}」` : ""}`
+    : (status && status.message) || "仓库导入在后台处理失败，请稍后重试，或在 /progress 查看详情。";
+  return new BackendError(
+    "rejected",
+    message,
+    JSON.stringify({ state: status.state, code, message: status.message || "" }),
+    { code, owner: known ? known.owner : "us" }
+  );
+}
+
 /** 失败原因一律用服务端原话（api.js 已经把 error/message/reason/detail 都捞出来了）。 */
 function failReason(err) {
   return err instanceof BackendError
@@ -5146,8 +6097,9 @@ function retryBatch() {
   // 答案：当前队列 —— 但必须重新凑齐才发得出去。用 lastBatch 重试的风险是它里面的 File 对象
   // 可能已经被换掉/移除，那时发出去的集合与签名那串不是同一套（闸前移之后声明进判据，
   // 这种错位就是 sha_mismatch / batch_incomplete 的来源）。凑不齐就回表单去，不硬发。
-  const targets = submitTargets();
-  if (!targets.length) {
+  const remote = remoteCard();
+  const targets = remote ? [] : submitTargets();
+  if (!remote && !targets.length) {
     closeRun();
     openConfirm();
     return;
@@ -5163,6 +6115,7 @@ function retryBatch() {
     refreshGate();
     return;
   }
+  if (remote) return uploadRemoteBatch(remote);
   uploadBatch();
 }
 
@@ -5175,6 +6128,8 @@ function resultBody() {
 }
 
 function showSuccess(res) {
+  // 仓库导入成功走专门的结果文案（后台归档 + PR，没有本机签名/文件回执语义）。
+  if (res && res.remote) return showRemoteSuccess(res);
   const url_ = safeUrl(res.pr);
   const n = (res.modules && res.modules.length) || (state.lastBatch ? state.lastBatch.modules.length : 0);
   $("#run-kicker").textContent = "审核已提交";
@@ -5242,6 +6197,69 @@ function showSuccess(res) {
   again.focus({ preventScroll: true });
 }
 
+/**
+ * 仓库导入成功结果层（计划 §7.4）：Actions 已从 Release 取包归档并创建审核 PR。
+ * 复用 #layer-run / #run-result 与同一套按钮，只替换文案与回执字段。
+ */
+function showRemoteSuccess(res) {
+  const url_ = safeUrl(res.pr);
+  const n = (res.modules && res.modules.length) || 1;
+  $("#run-kicker").textContent = "仓库导入已完成";
+  const ttl = $("#run-ttl");
+  ttl.textContent = "后台已从 Release 取包归档，并创建审核 PR";
+  ttl.classList.add("ok");
+
+  const box = resultBody();
+  box.append(node("p", null, "GitHub Actions 已下载所选 Release 资产、校验 sha256 与大小、归档到 modules-repo，并自动提交了仅含模块信息的审核 PR："));
+  const link = node("a", null, url_ || "（暂未获取审核链接，可稍后在上传记录中查看）");
+  if (url_) {
+    link.href = url_;
+    link.target = "_blank";
+    link.rel = "noopener noreferrer";
+    link.className = "mono";
+  }
+  box.append(link);
+
+  if (res.modules && res.modules.length) {
+    const ul = node("ul", "run__mods");
+    for (const m of res.modules) {
+      const bits = [];
+      if (m.versionCode !== undefined) bits.push(`版本代号 ${m.versionCode}`);
+      if (m.assetName) bits.push(m.assetName);
+      if (m.sha256) bits.push(`归档校验值 ${String(m.sha256).slice(0, 16)}…`);
+      ul.append(node("li", null, `${m.id || "（未提供 ID）"} · ${bits.join(" · ") || "已归档"}`));
+    }
+    box.append(node("p", "done__kicker", `本次仓库导入的 ${res.modules.length} 个模块`));
+    box.append(ul);
+  }
+
+  const ul = node("ul", "next");
+  for (const text of [
+    "审核 PR 合并后，模块才会进入模块商店；审核进度可在「上传记录」或 /progress 查询。",
+    "新模块与更新使用同一套自动检查，通过后自动收录。更新额外校验发布者身份：仅原作者可发布。",
+    "本次使用已核实身份的 90 天会话令牌，酷安签名未被修改；仓库导入不会在本机留下 ZIP 文件。",
+    "若归档后又替换了 Release 资产，服务端会在提交阶段按校验值拦截（asset_changed），需重新获取候选。",
+  ]) {
+    ul.append(node("li", null, text));
+  }
+  box.append(node("p", "done__kicker", "接下来"));
+  box.append(ul);
+
+  const ft = $("#run-ft");
+  const again = node("button", "btn btn--go", "清空并导入下一个");
+  again.type = "button";
+  again.addEventListener("click", () => {
+    closeRun();
+    resetForm();
+  });
+  ft.append(again);
+  const stay = node("button", "btn btn--ghost", "关闭");
+  stay.type = "button";
+  stay.addEventListener("click", closeRun);
+  ft.append(stay);
+  again.focus({ preventScroll: true });
+}
+
 
 /**
  * 服务端只有两种说法意味着这一串签名真的被烧掉了：用过它，或者它可能已经变成了一条上传。
@@ -5303,12 +6321,16 @@ function showFailure(err) {
   box.append(node("div", "reason", reason));
 
   // 全有全无不是「保守起见」那种口彩，是 §15 第 3 条拍下的语义：说清楚它意味着什么。
+  // 仓库导入走独立提交链路，没有本机签名/文件 part，措辞换成票据与归档语义（本地原句逐字保留）。
+  const remoteFail = Boolean(state.lastBatch && state.lastBatch.remote);
   box.append(
     node(
       "p",
       "run__scope",
-      `本次上传整批提交，全有全无：任一模块未通过，整批退回，GitHub 上不会写入任何内容，` +
-        `签名也不会被消耗。因此${n > 1 ? `这 ${n} 个模块` : "该模块"}要么全部收录，要么全部保留在你手中，不会出现只上传成功一部分的情况。`
+      remoteFail
+        ? "仓库导入单独提交，全有全无：任一环节未通过（身份令牌失效、票据过期、提交内容与后台解析不一致、Release 资产在归档时被替换等）都不会创建归档 PR，GitHub 上不会写入任何内容，也不会消耗签名或酷安口令。"
+        : `本次上传整批提交，全有全无：任一模块未通过，整批退回，GitHub 上不会写入任何内容，` +
+          `签名也不会被消耗。因此${n > 1 ? `这 ${n} 个模块` : "该模块"}要么全部收录，要么全部保留在你手中，不会出现只上传成功一部分的情况。`
     )
   );
 
@@ -5335,7 +6357,9 @@ function showFailure(err) {
       node(
         "p",
         null,
-        "此错误无需修改安装包：包、字段与签名均无需改动。请稍后重试；若仍失败，请将本页信息反馈给站点。表单与已选安装包会保留。"
+        remoteFail
+          ? "此错误无需修改仓库地址或模块信息：请稍后重试；若仍失败，请将本页信息与票据号反馈给站点。仓库卡片会保留，可直接点「重试」。"
+          : "此错误无需修改安装包：包、字段与签名均无需改动。请稍后重试；若仍失败，请将本页信息反馈给站点。表单与已选安装包会保留。"
       )
     );
   } else {
@@ -5343,7 +6367,9 @@ function showFailure(err) {
       node(
         "p",
         null,
-        "表单与已选安装包会保留，修改后可直接重试本次上传，无需重新填写或选择文件。"
+        remoteFail
+          ? "仓库导入卡片与已填信息会保留，修改后可直接重试；若提示票据过期或 Release 资产已变更，请移除该卡片后重新「从仓库获取」。"
+          : "表单与已选安装包会保留，修改后可直接重试本次上传，无需重新填写或选择文件。"
       )
     );
   }
@@ -5377,7 +6403,7 @@ function showFailure(err) {
 function uidLine() {
   const uid = fieldValue("coolapkUid");
   if (!uid) return "未填写";
-  const local = { idle: "未核实", checking: "核实中…", invalid: "格式不正确" };
+  const local = { idle: "未核实", checking: "核实中…", invalid: "格式不正确", need_session: "待核实身份" };
   const label = local[state.uidStatus] || USER_STATUS[state.uidStatus]?.title || state.uidStatus;
   const nick = state.uidInfo && state.uidInfo.nickname ? `${state.uidInfo.nickname} · ` : "";
   return `${nick}${uid} · ${label}`;
@@ -8192,6 +9218,12 @@ async function loadEditRecord(id) {
     applyEditCurrentToIndex(id, res.data);
   } else {
     editView.error = res.message || "资料记录读取失败，请稍后重试。";
+    // Task G A9：viewer=1 明确回 401（令牌缺失/失效）时，公共静态快照不会掩盖这一结论，
+    // 走与写操作相同的会话失效流程（清本地会话 + 提示重新核实身份）。
+    if (res.status === 401 || res.code === "session_missing" || res.code === "session_invalid") {
+      handleEditAuthLost();
+      return;
+    }
   }
   const now = parseHash();
   if (now.name === "edit" || (now.name === "module" && now.tab === "coedit")) paintEditView();
@@ -8754,11 +9786,12 @@ function writeLikeSnapshot(id, owner, likeCount, liked) {
   }
 }
 
-/* 「我赞过的模块」集合缓存（sessionStorage，5 分钟）：登录用户进详情页时不再逐枚问
-   GET /likes，而是一次 GET /my-likes 拿回整份集合，同一会话内多个模块共用。按
-   likeOwner(token) 分桶，换账号/退出后不会读到上一个账号的集合。 */
+/* 「我赞过的模块」集合缓存（sessionStorage，Task G A5 起 TTL 30 分钟）：登录用户进详情页时
+   不再逐枚问 GET /likes，而是一次 GET /my-likes 拿回整份集合，同一会话内多个模块共用。按
+   likeOwner(token) 分桶，换账号/退出后不会读到上一个账号的集合；点赞/取消后本地 patch 已同步，
+   所以延长 TTL 不会让当前页的点赞态变旧。 */
 const MY_LIKES_KEY = "sukisu-my-likes-v1";
-const MY_LIKES_TTL = 5 * 60 * 1000;
+const MY_LIKES_TTL = 30 * 60 * 1000;
 let myLikesJob = null; // { owner, promise }
 
 function readMyLikesCache(owner) {
@@ -9003,7 +10036,7 @@ async function toggleLike(m, repaint) {
  * 根本没有。不补这一趟，刚点过的赞一进站就显示成没点。做法是先拿索引的数把页面画出来，
  * 服务端一回就覆盖 —— 首屏不等网络，真相也不靠猜。
  *
- * 登录用户现在只打一次 `GET /my-likes` 拿回「所有赞过的模块 ID」，会话期内复用 5 分钟，
+ * 登录用户现在只打一次 `GET /my-likes` 拿回「所有赞过的模块 ID」，30 分钟内复用（Task G A5），
  * 不再为每个详情页单独打 `GET /likes?module_id=`（每个详情页一次，次数随点开模块数线性增长）。
  * 计数继续沿用索引快照；只有点赞/取消写成功时用服务端返回的 like_count 校正。
  * `/my-likes` 不可用（旧后端/网络抖动）时自动回落到原来的逐枚 `GET /likes`，功能不降级。
@@ -11211,6 +12244,7 @@ function init() {
   runStep("bindFile", () => bindFile());
   runStep("bindSwap", () => bindSwap());
   runStep("bindQueueBar", () => bindQueueBar());
+  runStep("bindRepoImport", () => bindRepoImport());
   runStep("bindCheck", () => bindCheck());
   runStep("bindConfirm", () => bindConfirm());
   runStep("bindSearch", () => bindSearch());

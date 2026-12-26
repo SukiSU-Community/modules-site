@@ -72,6 +72,15 @@ GH_PROXY_PREFIXES: [
   "https://gh-proxy.org/",
 ],
 
+// --- 仓库导入：后台票据状态文件（GitHub raw 模板，{ticket} 占位）----------------
+// 由 GitHub Actions（repo-import.yml）在 import-<ticket> 分支上写出 status.json，
+// 浏览器轮询这个静态 raw 地址读取 prepare/choose/ready/error/done/failed 状态，
+// 不经过 Worker / Pages Functions，省额度。fetchRepoImportStatus 会自动套用上面的
+// GH_PROXY_PREFIXES 镜像前缀（镜像失败再直连 raw），并追加 ?t= 时间戳防缓存。
+// 注意：这是**公开仓库** modules-repo 里的公开分支，status.json 不得放会话令牌等敏感信息。
+REPO_IMPORT_STATUS_RAW:
+  "https://raw.githubusercontent.com/SukiSU-Community/modules-repo/import-{ticket}/status.json",
+
 // --- 申诉与治理入口（索引仓库的 issue 列表）--------------------------------
   // 「举报与处置」页的公示那一半（#/moderation?tab=ledger）末尾那段「不服去哪儿说话」用的就是这个地址。
   // 为什么单独填、不从公示里某条 by 指针反推：一条处置的证据可以指向**别的**仓库的

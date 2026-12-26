@@ -70,6 +70,33 @@
   Cache-Control: public, max-age=300, must-revalidate
   Access-Control-Allow-Origin: *
 
+# 公共投影快照（tools/sync-module-data.mjs 从 modules-repo main 的 json/pub/ 增量同步，
+# 计划 §14 Task G）：归属台账、我的模块、进度、举报队列、评论、共建、合并索引等只读数据。
+# 原则是「读走静态、写才走 Worker」：这些文件由 GitHub Actions 每 10~15 分钟刷新，
+# 浏览器侧短缓存 + ETag 重新验证（命中只回 304），把 Worker 请求额度让给提交/会话等写操作。
+# 通配块同时显式列出 comments/edits/ownership 三个多层目录，避免个别边缘规则不跨目录匹配。
+/data/pub/*
+  Cache-Control: public, max-age=300, must-revalidate
+  Access-Control-Allow-Origin: *
+
+/data/pub/comments/*
+  Cache-Control: public, max-age=300, must-revalidate
+  Access-Control-Allow-Origin: *
+
+/data/pub/edits/*
+  Cache-Control: public, max-age=300, must-revalidate
+  Access-Control-Allow-Origin: *
+
+/data/pub/ownership/*
+  Cache-Control: public, max-age=300, must-revalidate
+  Access-Control-Allow-Origin: *
+
+# manifest.json 是增量同步入口（记录每个投影文件的 sha256/bytes），更新最频繁；
+# 精确块放在所有通配块之后，同头以后出现的规则为准，把它的缓存压到 60 秒。
+/data/pub/manifest.json
+  Cache-Control: public, max-age=60, must-revalidate
+  Access-Control-Allow-Origin: *
+
 # README / Releases 静态同步数据（tools/sync-module-extras.mjs）：GitHub Actions 每 6 小时
 # 兜底刷新一次。管理器 App 的 ModuleRepoApi 也会直接读取这两类静态快照，因此同样放开跨域；
 # 5 分钟短缓存 + 重新验证，避免 Actions 重新生成后边缘节点/浏览器还拿旧副本。

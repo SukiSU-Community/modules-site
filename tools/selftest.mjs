@@ -2443,7 +2443,8 @@ async function main() {
       inheritBody.includes("if (!fromIndex || values[key]) continue;") &&
       appSrc.includes("该模块已绑定源码仓库，留空将沿用") &&
       appSrc.includes("该模块已登记作者主页，留空将沿用") &&
-      appSrc.includes('$("#repo-hint")') &&
+      // 2026-12-26 Task C：字段帮助行改名为 #repo-field-hint，#repo-hint 让给仓库导入块引导段。
+      appSrc.includes('$("#repo-field-hint")') &&
       appSrc.includes('$("#author-hint")'),
     inheritBody.slice(0, 80)
   );
@@ -2505,7 +2506,9 @@ async function main() {
       /data-k="source"/.test(sourceInput) &&
       /data-k="repoUrl"/.test(repoInput) &&
       appHtml.includes('id="src-err"') &&
-      appHtml.includes('id="repo-hint"'),
+      // 字段帮助行改名 #repo-field-hint；#repo-hint 现在属于顶部仓库导入块（见 Task C 断言组）。
+      appHtml.includes('id="repo-field-hint"') &&
+      !/id="repo-hint"[^>]*hidden/.test(appHtml),
     `source=${sourceInput.slice(0, 60)} repo=${repoInput.slice(0, 60)}`
   );
 
@@ -3085,6 +3088,19 @@ async function main() {
   } else {
     console.log(`  后端契约另一端：${workerPath}`);
     const worker = readFileSync(workerPath, "utf8");
+    // Task C（§7）：仓库导入的三个浏览器端点实现在独立的 worker/src/repo-import.ts（Task B），
+    // 跨仓码表对账必须把它一并刮进来，否则新码在 index.ts 里一个都刮不到。
+    const repoImportWorkerPath = resolve(dirname(workerPath), "repo-import.ts");
+    const workerRepoImportSrc = existsSync(repoImportWorkerPath)
+      ? readFileSync(repoImportWorkerPath, "utf8")
+      : "";
+    const workerAllSrc = `${worker}\n${workerRepoImportSrc}`;
+    // Worker 有两种 code 写法：对象字面量 `code: 'x'` 与 fail(status, 'x', msg) 位置参数，
+    // 两种都要刮，否则 repo-import.ts 里的码会被漏判成「后端不回」。
+    const scrapeWorkerCodes = (src) => [
+      ...[...src.matchAll(/code:\s*["']([a-z0-9_]+)["']/g)].map((m) => m[1]),
+      ...[...src.matchAll(/\bfail\(\s*\d+\s*,\s*["']([a-z0-9_]+)["']/g)].map((m) => m[1]),
+    ];
     check("后端确实读 turnstile 这个字段名", /fields\["?'?turnstile'?\"?\]/.test(worker) || /fields\['turnstile'\]/.test(worker));
     check("后端确实读 coolapkUid 并写进 pending JSON", /fields\.coolapkUid/.test(worker) && /coolapkUid:/.test(worker));
     check("后端自报 maxBytes 给前端", /maxBytes:\s*MAX_TOTAL_BYTES/.test(worker));
@@ -3112,8 +3128,17 @@ async function main() {
       apiSrc.indexOf("export const SUBMIT_ERROR_TEXT"),
       apiSrc.indexOf("\n};", apiSrc.indexOf("export const SUBMIT_ERROR_TEXT"))
     );
-    const backCodes = [...new Set([...worker.matchAll(/code:\s*["']([a-z0-9_]+)["']/g)].map((m) => m[1]))];
-    const frontCodes = [...new Set([...errTable.matchAll(/^ {2}([a-z_][a-z0-9_]*): \{/gm)].map((m) => m[1]))];
+    // Task C（§7.4）：仓库导入专用码表 REPO_IMPORT_ERROR_TEXT 与主表一起参与「后端每个码都有人话」
+    // 的正向检查；后端尚未回这些码不影响（前端先写文案不算坏，见上面注释）。
+    const repoErrTable = apiSrc.slice(
+      apiSrc.indexOf("export const REPO_IMPORT_ERROR_TEXT"),
+      apiSrc.indexOf("\n};", apiSrc.indexOf("export const REPO_IMPORT_ERROR_TEXT"))
+    );
+    const backCodes = [...new Set(scrapeWorkerCodes(workerAllSrc))];
+    const frontCodes = [
+      ...new Set([...errTable.matchAll(/^ {2}([a-z_][a-z0-9_]*): \{/gm)].map((m) => m[1])),
+      ...new Set([...repoErrTable.matchAll(/^ {2}([a-z_][a-z0-9_]*): \{/gm)].map((m) => m[1])),
+    ];
     const unmapped = backCodes.filter((c) => !frontCodes.includes(c));
     check(
       "§17.4 错误码两端配对：后端能回的每一个 code 在 api.js 那张表里都有人话条目与 owner",
@@ -3438,6 +3463,58 @@ async function main() {
         backCodes.length > 0 && Boolean(errTextTbl) && frontCodes.length > 0 && deadFrontCodes.length === 0,
         `前端有、后端不会回的码=${deadFrontCodes.join(",") || "无"} / 两边条数=${backCodes.length}/${frontCodes.length}`
       );
+
+      /* Task C（§7.4）仓库导入专用码表的反向一致性。
+         Worker Task B（worker/src/repo-import.ts）已落地：REPO_IMPORT_ERROR_TEXT 里每个码都必须
+         在 Worker 生产源码里有生产者（对象 code 或 fail() 位置参数两种写法都刮）。
+         唯一豁免 asset_changed：它由 GitHub Actions（Task A）写进 status.json 的 failed/error
+         状态，经前端 repoStatusToError 映射，不是 Worker HTTP 响应码；Task A 落地后应把它从
+         豁免集合移除并改为正向覆盖。Task B 未落地的旧工作树则如实 skip，不伪造通过。 */
+      const repoErrTextTbl = /export const REPO_IMPORT_ERROR_TEXT = \{([\s\S]*?)\n\};/.exec(apiSrcCodes);
+      const repoFrontCodes = repoErrTextTbl
+        ? [...new Set([...repoErrTextTbl[1].matchAll(/^ {2}([a-z_]+): \{/gm)].map((m) => m[1]))].sort()
+        : [];
+      const REPO_STATUS_FILE_ONLY_CODES = new Set(["asset_changed"]);
+      // 本块在 proof.ts 契约的 else 作用域内，拿不到前面 worker else 里的合并源码，
+      // 这里按同一候选路径自包含读取 index.ts + repo-import.ts（Task B）。
+      const repoImportWorkerPath = workerPath ? resolve(dirname(workerPath), "repo-import.ts") : "";
+      const repoWorkerImportSrc =
+        repoImportWorkerPath && existsSync(repoImportWorkerPath)
+          ? readFileSync(repoImportWorkerPath, "utf8")
+          : "";
+      const repoWorkerCombinedSrc = workerPath
+        ? `${readFileSync(workerPath, "utf8")}\n${repoWorkerImportSrc}`
+        : "";
+      const scrapeRepoWorkerCodes = (src) => [
+        ...[...src.matchAll(/code:\s*["']([a-z0-9_]+)["']/g)].map((m) => m[1]),
+        ...[...src.matchAll(/\bfail\(\s*\d+\s*,\s*["']([a-z0-9_]+)["']/g)].map((m) => m[1]),
+      ];
+      const repoImportLanded =
+        repoWorkerImportSrc.length > 0 || /\/repo-import\//.test(repoWorkerCombinedSrc);
+      if (repoImportLanded) {
+        const repoWorkerCodes = [...new Set(scrapeRepoWorkerCodes(repoWorkerCombinedSrc))];
+        const deadRepoFrontCodes = repoFrontCodes.filter(
+          (c) => !REPO_STATUS_FILE_ONLY_CODES.has(c) && !repoWorkerCodes.includes(c)
+        );
+        check(
+          "§7.4 仓库导入码表反方向：REPO_IMPORT_ERROR_TEXT 里没有 Worker 不会回的死角（asset_changed 等状态文件码除外）",
+          repoFrontCodes.length > 0 && deadRepoFrontCodes.length === 0,
+          `前端有、Worker 不会回的码=${deadRepoFrontCodes.join(",") || "无"} / 前端条数=${repoFrontCodes.length} / Worker 码=${repoWorkerCodes.join(",")}`
+        );
+        check(
+          "Task C 反向豁免集合保持最小且属实：asset_changed 确实只来自 Actions status.json、Worker 不回",
+          REPO_STATUS_FILE_ONLY_CODES.size === 1 &&
+            REPO_STATUS_FILE_ONLY_CODES.has("asset_changed") &&
+            !repoWorkerCodes.includes("asset_changed"),
+          "豁免集合被扩大，或 asset_changed 已由 Worker 产生却仍豁免"
+        );
+      } else {
+        skip(
+          "仓库导入错误码前后端同值（REPO_IMPORT_ERROR_TEXT ↔ Worker /repo-import/*）",
+          "Worker Task B 尚未落地：worker/src 下无 repo-import.ts，index.ts 也没有 /repo-import/ 路由；前端新码表先就位，反向一致性待 Task B 合入后自动转严格",
+          1
+        );
+      }
     }
   }
 
@@ -4125,7 +4202,9 @@ async function main() {
   // 这一组钉的是本轮最容易「改回去也不报错」的那几处：
   //   ① 页面从前教人「版本更新永远进不去」，而它其实进得去 —— 假话比缺失更坏，
   //      因为它会让人放弃一次本来会成功的上传；
-  //   ② 归属只有一条来源（/check 带 uid 之后后端回的 update_eligible）。前端要是自己猜，
+  //   ② 归属判据两条来源：Task G 起优先读 modules-repo 静态 ownership 快照本地推导，
+  //      快照缺失/需归属而不可用时回落 GET /check 带 uid 之后后端回的 update_eligible；
+  //      前端自己不做 git 对账（权威闸门仍在 Worker）。
   //      猜 true 会放人去烧一次性签名，猜 false 会诬告一次「这不是你的模块」；
   //   ③ 「我的模块」是便利不是闸：读不到、令牌失效、清单为空都不许挡首投、不许弹错。
   {
@@ -4134,6 +4213,7 @@ async function main() {
       fetchMine,
       CHECK_STATUS,
       SUBMIT_ERROR_TEXT,
+      __resetPubCachesForTest,
     } = await import("../public/scripts/api.js");
 
     const statusBody = (/function statusOf\(card\) \{([\s\S]*?)\n\}/.exec(appSrc) || [, ""])[1];
@@ -4207,12 +4287,17 @@ async function main() {
     );
 
     // ② 归属三态：uid 传不传、后端给不给、给的是 true 还是 false，四种都要分得开。
+    // Task G 起 checkModule 先走静态索引/ownership 推导；这一组专测 Worker 回落路径，
+    // 因此把所有 /data/ 静态请求模拟成 404（快照不可用 → 整问回落 GET /check）。
     {
+      __resetPubCachesForTest();
       const realFetch = globalThis.fetch;
       const calls = [];
       const run = async (body, { status = 200, uid } = {}) => {
         globalThis.fetch = async (u) => {
-          calls.push(String(typeof u === "string" ? u : u.url));
+          const url = String(typeof u === "string" ? u : u.url);
+          calls.push(url);
+          if (url.includes("/data/")) return new Response("not found", { status: 404 });
           return new Response(typeof body === "string" ? body : JSON.stringify(body), {
             status,
             headers: { "content-type": "application/json" },
@@ -4224,6 +4309,7 @@ async function main() {
           globalThis.fetch = realFetch;
         }
       };
+      const checkCalls = () => calls.filter((u) => u.includes("/check"));
       try {
         const noUid = await run({ status: "version_update" });
         const withUid = await run({ status: "version_update", update_eligible: true, reason: "" }, { uid: "1234567" });
@@ -4233,14 +4319,15 @@ async function main() {
         );
         const notVer = await run({ status: "new", update_eligible: true }, { uid: "1234567" });
         const garbage = await run({ status: "whatever", update_eligible: "yes" }, { uid: "1234567" });
+        const cc = checkCalls();
         check(
           "不传 uid 时请求里没有 uid 这一格（App 那条老路径逐字不变）",
-          !calls[0].includes("uid=") && /versionCode=7/.test(calls[0]) && noUid.updateEligible === null,
-          calls[0]
+          !cc[0].includes("uid=") && /versionCode=7/.test(cc[0]) && noUid.updateEligible === null,
+          cc[0]
         );
         check(
           "传了 uid 就带上，且三态分得开：true / false / 缺省一律 null",
-          calls[1].includes("uid=1234567") &&
+          cc[1].includes("uid=1234567") &&
             withUid.updateEligible === true &&
             denied.updateEligible === false &&
             denied.updateReason.length > 0 &&
@@ -4736,15 +4823,19 @@ async function main() {
       "只展示票数不给投票入口等于没做成；裁决后不刷新模块商店，用户会以为没生效"
     );
     check(
-      "api.js 只认规范的会话令牌，并把 from/current 透传回页面处理 stale",
+      "api.js 只认规范的会话令牌，并把 from/current 透传回页面处理 stale；Task G 起公共静态优先，登录本人视角强制 viewer=1",
       /export async function fetchModuleEdits\(moduleId, token\)/.test(apiSrc) &&
         /export async function submitModuleEdit\(\{ token, moduleId, changes, reason \}\)/.test(apiSrc) &&
         /export async function decideModuleEdit\(\{ token, id, action \}\)/.test(apiSrc) &&
         /SESSION_TOKEN_RE\.test\(t\)/.test(apiSrc) &&
         /json\.current/.test(apiSrc) &&
         /url\("\/edits"\)/.test(apiSrc) &&
-        /url\("\/edits\/decide"\)/.test(apiSrc),
-      "令牌形状不对一次请求都不该发；stale 要把服务端当前值带回来刷新表单"
+        /url\("\/edits\/decide"\)/.test(apiSrc) &&
+        /params\.set\("viewer", "1"\)/.test(apiSrc) &&
+        /fetchPub\(`edits\/\$\{encodeURIComponent\(id\)\}\.json`\)/.test(apiSrc) &&
+        /session_invalid/.test(apiSrc) &&
+        /handleEditAuthLost\(\)/.test(appSrc),
+      "令牌形状不对一次请求都不该发；stale 要把服务端当前值带回来刷新表单；登录视角必须带 viewer=1，401 不能被公共静态掩盖"
     );
     const modRowSrc = sliceBetween("function modRow(", "function modMenu(");
     check(
@@ -4927,9 +5018,13 @@ async function main() {
     );
     const refreshSessionBody = sliceBetween("async function refreshSession() {", "async function logout()");
     check(
-      "已登录访客不再每次刷新都打 /session/check 与 /mine：会话自检缓存 10 分钟，「我的模块」只在记录页拉",
+      "已登录访客不再每次刷新都打 /session/check 与 /mine：会话自检缓存 localStorage 30 分钟（多标签共享），「我的模块」只在记录页拉",
       /const SESSION_CHECK_KEY = "sukisu-session-check";/.test(appSrc) &&
-        /const SESSION_CHECK_TTL = 10 \* 60 \* 1000;/.test(appSrc) &&
+        /const SESSION_CHECK_TTL = 30 \* 60 \* 1000;/.test(appSrc) &&
+        /localStorage\.getItem\(SESSION_CHECK_KEY\)/.test(appSrc) &&
+        /localStorage\.setItem\(\s*SESSION_CHECK_KEY/.test(appSrc) &&
+        /localStorage\.removeItem\(SESSION_CHECK_KEY\)/.test(appSrc) &&
+        !/sessionStorage\.(getItem|setItem|removeItem)\(SESSION_CHECK_KEY\)/.test(appSrc) &&
         /readSessionCheck\(saved\.token\)/.test(refreshSessionBody) &&
         /writeSessionCheck\(saved\.token, res\)/.test(refreshSessionBody) &&
         !/loadMine\(\)/.test(refreshSessionBody) &&
@@ -4987,11 +5082,11 @@ async function main() {
       "同源 API 必须只接管 /api/*（否则静态资源也会进 Functions 烧额度），且服务绑定不能丢（否则真实 IP 被覆写）"
     );
     check(
-      "登录回填改走一次 GET /my-likes：5 分钟缓存按账号分桶，/my-likes 失败回落逐枚 /likes",
+      "登录回填改走一次 GET /my-likes：30 分钟缓存按账号分桶，/my-likes 失败回落逐枚 /likes",
       /export async function fetchMyLikes\(token\)/.test(apiSrc) &&
         /url\("\/my-likes"\)/.test(apiSrc) &&
         /const MY_LIKES_KEY = "sukisu-my-likes-v1";/.test(appSrc) &&
-        /const MY_LIKES_TTL = 5 \* 60 \* 1000;/.test(appSrc) &&
+        /const MY_LIKES_TTL = 30 \* 60 \* 1000;/.test(appSrc) &&
         /readMyLikesCache\(owner\)/.test(appSrc) &&
         /loadMyLikes\(token, owner\)/.test(appSrc) &&
         /patchMyLikesCache\(owner, m\.id, res\.liked\)/.test(appSrc) &&
@@ -5017,27 +5112,652 @@ async function main() {
       `INDEX_URL=${CONFIG.INDEX_URL} dispositionsUrl=${dispositionsUrl()}`
     );
     check(
-      "静态数据文件已就位，且 _headers 给它们配了短缓存与跨域头",
+      "静态数据文件已就位，且 _headers 给它们配了短缓存与跨域头（含 Task G 的 /data/pub/* 投影）",
       existsSync(resolve(repoRoot, "public/data/index.json")) &&
         existsSync(resolve(repoRoot, "public/data/dispositions.json")) &&
         /\/data\/index\.json\n\s+Cache-Control: public, max-age=60, must-revalidate\n\s+Access-Control-Allow-Origin: \*/.test(headersSrc) &&
         /\/data\/dispositions\.json\n\s+Cache-Control: public, max-age=60, must-revalidate\n\s+Access-Control-Allow-Origin: \*/.test(headersSrc) &&
-        /\/data\/evidence\/\*\n\s+Cache-Control: public, max-age=300, must-revalidate\n\s+Access-Control-Allow-Origin: \*/.test(headersSrc),
+        /\/data\/evidence\/\*\n\s+Cache-Control: public, max-age=300, must-revalidate\n\s+Access-Control-Allow-Origin: \*/.test(headersSrc) &&
+        /\/data\/pub\/\*\n\s+Cache-Control: public, max-age=300, must-revalidate/.test(headersSrc) &&
+        /\/data\/pub\/comments\/\*/.test(headersSrc) &&
+        /\/data\/pub\/edits\/\*/.test(headersSrc) &&
+        /\/data\/pub\/ownership\/\*/.test(headersSrc) &&
+        /\/data\/pub\/manifest\.json\n\s+Cache-Control: public, max-age=60, must-revalidate/.test(headersSrc),
       "public/data/index.json 或 dispositions.json 缺失，或 _headers 规则没接上"
     );
     check(
-      "sync-module-data 工作流：定时 + 索引更新触发，只向 Worker 取合并索引，公示/证据走 GitHub raw，有变化才提交并部署",
+      "sync-module-data 工作流：定时 + 索引更新触发，从 modules-repo json/pub manifest 增量同步，公示/证据走 GitHub raw，有变化才提交并部署",
       dataSyncWf.length > 0 &&
         /cron: "9,24,39,54 \* \* \* \*"/.test(dataSyncWf) &&
         /types: \[coolapk-index-updated\]/.test(dataSyncWf) &&
         /node tools\/sync-module-data\.mjs/.test(dataSyncWf) &&
-        /git add public\/data\/index\.json public\/data\/dispositions\.json public\/data\/evidence/.test(dataSyncWf) &&
+        /git add public\/data\/index\.json public\/data\/dispositions\.json public\/data\/evidence public\/data\/pub/.test(dataSyncWf) &&
         /pages deploy dist/.test(dataSyncWf) &&
-        /index\.json/.test(dataSyncSrc) &&
-        /\/json\/dispositions\.json/.test(dataSyncSrc) &&
-        /EVIDENCE_FILE_RE = \/\^evidence\\\/\[0-9a-f\]\{64\}\\\.json\$\//.test(dataSyncSrc),
+        /PUB_PREFIX = "json\/pub\/"/.test(dataSyncSrc) &&
+        /`\$\{PUB_PREFIX\}manifest\.json`/.test(dataSyncSrc) &&
+        /`\$\{PUB_PREFIX\}index\.json`/.test(dataSyncSrc) &&
+        /json\/dispositions\.json/.test(dataSyncSrc) &&
+        /EVIDENCE_FILE_RE = \/\^evidence\\\/\[0-9a-f\]\{64\}\\\.json\$\//.test(dataSyncSrc) &&
+        /sha256/.test(dataSyncSrc) &&
+        /jsdelivr/.test(dataSyncSrc) &&
+        // C4：同步脚本不得再直连 Worker（旧 Worker base 常量/环境变量读取已删；注释里的历史说明不算）。
+        !/sukisu-module-api/.test(dataSyncSrc) &&
+        !/DEFAULT_WORKER_BASE\s*=/.test(dataSyncSrc) &&
+        !/process\.env\.MODULE_DATA_WORKER_BASE/.test(dataSyncSrc) &&
+        !/MODULE_DATA_WORKER_BASE/.test(dataSyncWf),
       "工作流触发器、同步脚本或部署步骤缺了一项"
     );
+  }
+
+  /* ------------------------------------------------ Task G：全站额度优化（静态优先 + Worker 兜底） */
+  {
+    const apiG = await import("../public/scripts/api.js");
+    const {
+      fetchPub,
+      parseIndexVersionMap,
+      classifyCheckStatus,
+      parseReportQueue,
+      checkModule,
+      checkModulesBatch,
+      fetchReportQueue,
+      fetchMine,
+      fetchComments,
+      fetchModuleEdits,
+      __resetPubCachesForTest,
+    } = apiG;
+    const gRoot = resolve(dirname(fileURLToPath(import.meta.url)), "..");
+    const gAppSrc = readFileSync(resolve(gRoot, "public/scripts/app.js"), "utf8");
+    const gSyncSrc = readFileSync(resolve(gRoot, "tools/sync-module-data.mjs"), "utf8");
+    const gReadmeSrc = readFileSync(resolve(gRoot, "README.md"), "utf8");
+    const realFetch = globalThis.fetch;
+    const TOKEN64 = "a".repeat(64);
+
+    check(
+      "api.js 导出 Task G 静态优先所需函数（fetchPub / 推导纯函数 / 各消费端 / 测试缓存重置）",
+      typeof fetchPub === "function" &&
+        typeof parseIndexVersionMap === "function" &&
+        typeof classifyCheckStatus === "function" &&
+        typeof parseReportQueue === "function" &&
+        typeof checkModulesBatch === "function" &&
+        typeof fetchMine === "function" &&
+        typeof fetchComments === "function" &&
+        typeof fetchModuleEdits === "function" &&
+        typeof __resetPubCachesForTest === "function",
+      ""
+    );
+
+    // ---- mock fetch 路由：[匹配串/正则, 对象(200 JSON) | Response | 函数]，未命中 404 ----
+    function installMock(routes) {
+      const record = [];
+      globalThis.fetch = async (input, init) => {
+        const url = String(typeof input === "string" ? input : input.url);
+        record.push({
+          url,
+          method: (init && init.method) || "GET",
+          headers: (init && init.headers) || {},
+        });
+        for (const [match, body] of routes) {
+          const hit = match instanceof RegExp ? match.test(url) : url.includes(match);
+          if (!hit) continue;
+          if (body instanceof Response) return body;
+          if (typeof body === "function") return body(url, init);
+          return new Response(JSON.stringify(body), {
+            status: 200,
+            headers: { "content-type": "application/json" },
+          });
+        }
+        return new Response("not found", { status: 404 });
+      };
+      return record;
+    }
+    const jres = (status, body) =>
+      new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json" } });
+    const indexDoc = (mods) => ({ v: 1, modules: mods });
+    const idxMod = (id, vcs, extra = {}) => ({
+      id,
+      name: id,
+      versions: vcs.map((vc) => ({ versionCode: vc, version: String(vc) })),
+      ...extra,
+    });
+    const ownershipDoc = (owners, extra = {}) => ({ v: 1, owners, mine: {}, subs: {}, ...extra });
+    const restoreFetch = () => {
+      globalThis.fetch = realFetch;
+    };
+
+    // 1) fetchPub 原语：成功对象 / 404 / 坏 JSON / 空路径 → null（不抛错）
+    __resetPubCachesForTest();
+    let rec = installMock([
+      ["data/pub/ok.json", { a: 1 }],
+      [
+        "data/pub/bad.json",
+        () => new Response("{坏 JSON", { status: 200, headers: { "content-type": "application/json" } }),
+      ],
+    ]);
+    check(
+      "fetchPub：合法 JSON 返回对象；404 / 坏 JSON / 空路径一律 null 且不抛错",
+      (await fetchPub("ok.json")).a === 1 &&
+        (await fetchPub("missing.json")) === null &&
+        (await fetchPub("bad.json")) === null &&
+        (await fetchPub("")) === null,
+      ""
+    );
+    restoreFetch();
+
+    // 2) 本地推导纯函数样本（与 Worker parseIndex/classifyStatus 同规则）
+    const vmap = parseIndexVersionMap(
+      indexDoc([idxMod("a", [1, 5], { versionCode: 3 }), idxMod("b", [2]), idxMod("c", [1], { versionCode: 9 })])
+    );
+    check(
+      "parseIndexVersionMap 取 versions 最大 versionCode，并合并模块顶层 versionCode（对齐 Worker parseIndex）",
+      vmap.get("a") === 5 && vmap.get("b") === 2 && vmap.get("c") === 9,
+      JSON.stringify([...vmap])
+    );
+    const ids = new Map([
+      ["a", 5],
+      ["b", 10],
+    ]);
+    const vec = [
+      [null, "a", 1, "unknown"],
+      [ids, "", 1, "unknown"],
+      [ids, "a", NaN, "unknown"],
+      [ids, "a", undefined, "unknown"],
+      [ids, "new", 1, "new"],
+      [ids, "a", 6, "version_update"],
+      [ids, "a", 5, "recorded"],
+      [ids, "a", 4, "recorded"],
+      [ids, "a", "6", "version_update"],
+    ];
+    const got = vec.map(([m, id, vc]) => classifyCheckStatus(id, vc, m));
+    check(
+      "classifyCheckStatus 四档与 Worker classifyStatus 同规则（含非法 vc / 字符串数字 / 无索引）",
+      got.every((g, i) => g === vec[i][3]),
+      JSON.stringify(got)
+    );
+    check(
+      "parseReportQueue 严格校验 available/schema/by/非负整数，缺任一格返回 null",
+      parseReportQueue({ available: true, schema: "sukisu-report-queue-v1", by: "ledger-cron", artifacts: 3, reports: 2 }).artifacts === 3 &&
+        parseReportQueue({ available: false, schema: "sukisu-report-queue-v1", by: "ledger-cron", artifacts: 3, reports: 2 }) === null &&
+        parseReportQueue({ available: true, schema: "wrong", by: "ledger-cron", artifacts: 3, reports: 2 }) === null &&
+        parseReportQueue({ available: true, schema: "sukisu-report-queue-v1", by: "ledger-cron", artifacts: -1, reports: 2 }) === null &&
+        parseReportQueue({ available: true, schema: "sukisu-report-queue-v1", by: "ledger-cron", artifacts: 3 }) === null,
+      ""
+    );
+
+    // 3) checkModule 全本地命中：四档 + 归属三态，且不打 /check
+    __resetPubCachesForTest();
+    rec = installMock([
+      [
+        "/data/index.json",
+        indexDoc([idxMod("upd", [5]), idxMod("openupd", [5]), idxMod("rec", [10])]),
+      ],
+      [
+        "data/pub/ownership.json",
+        ownershipDoc({
+          upd: { uid: "10001", at: 1, updateJson: "https://x/u.json" },
+          openupd: { uid: "99999", at: 1 },
+        }),
+      ],
+    ]);
+    const c1 = await checkModule("brandnew", 1);
+    const c2 = await checkModule("upd", 6, "10001");
+    const c3 = await checkModule("upd", 6, "20002");
+    const c4 = await checkModule("openupd", 6, "20002");
+    const c5 = await checkModule("rec", 10);
+    const c6 = await checkModule("rec", 11);
+    const c7 = await checkModule("ghost", 1);
+    check(
+      "checkModule 静态本地推导：new/version_update/recorded 与归属（owner 放行 / 非 owner 且带 updateJson 拒绝 / 无 updateJson 放行 / 无 uid 不判归属）",
+      c1.status === "new" &&
+        c1.updateEligible === null &&
+        c2.status === "version_update" &&
+        c2.updateEligible === true &&
+        c3.status === "version_update" &&
+        c3.updateEligible === false &&
+        /updateJson/.test(c3.updateReason) &&
+        c4.updateEligible === true &&
+        c5.status === "recorded" &&
+        c6.status === "version_update" &&
+        c6.updateEligible === null &&
+        c7.status === "new",
+      JSON.stringify({ c1, c2, c3, c4, c5, c6, c7 })
+    );
+    check(
+      "本地推导命中时不请求 Worker /api/check（只拉 index/ownership 静态文件）",
+      !rec.some((r) => r.url.includes("/api/check")),
+      rec.map((r) => r.url).join(" | ")
+    );
+    restoreFetch();
+
+    // 4) ownership 缺失且需要归属 → 整问回落 GET /check
+    __resetPubCachesForTest();
+    rec = installMock([
+      ["/data/index.json", indexDoc([idxMod("upd", [5])])],
+      ["data/pub/ownership.json", () => new Response("nope", { status: 404 })],
+      [
+        "/api/check",
+        jres(200, {
+          status: "version_update",
+          update_eligible: false,
+          reason: "无法确认该模块的归属，请联系维护者",
+        }),
+      ],
+    ]);
+    const d = await checkModule("upd", 6, "10001");
+    check(
+      "索引可用但 ownership 缺失：需归属的版本更新整问回落 GET /check 并采用 Worker 结论",
+      d.status === "version_update" &&
+        d.updateEligible === false &&
+        /无法确认/.test(d.updateReason) &&
+        rec.some((r) => r.method === "GET" && r.url.includes("/api/check") && r.url.includes("uid=10001")),
+      JSON.stringify(d)
+    );
+    restoreFetch();
+
+    // 5) 批量查重本地分支
+    __resetPubCachesForTest();
+    rec = installMock([
+      [
+        "/data/index.json",
+        indexDoc([idxMod("upd", [5]), idxMod("openupd", [5])]),
+      ],
+      [
+        "data/pub/ownership.json",
+        ownershipDoc({ upd: { uid: "10001", at: 1, updateJson: "https://x/u.json" } }),
+      ],
+    ]);
+    const b1 = await checkModulesBatch([
+      { id: "upd", versionCode: 6, uid: "10001" },
+      { id: "brandnew", versionCode: 1 },
+      { id: "openupd", versionCode: 6, uid: "20002" },
+    ]);
+    check(
+      "checkModulesBatch 本地分支 via=local、Map 键带 versionCode、归属逐枚计算，且不 POST /check",
+      b1.via === "local" &&
+        b1.statuses.get("upd\u00006")?.status === "version_update" &&
+        b1.statuses.get("upd\u00006")?.updateEligible === true &&
+        b1.statuses.get("brandnew\u00001")?.status === "new" &&
+        b1.statuses.get("openupd\u00006")?.updateEligible === true &&
+        !rec.some((r) => r.method === "POST" && r.url.includes("/api/check")),
+      JSON.stringify({ via: b1.via, keys: [...b1.statuses.keys()] })
+    );
+    restoreFetch();
+
+    // 6) 批量有需归属枚但 ownership 缺失 → 回落 POST /check
+    __resetPubCachesForTest();
+    rec = installMock([
+      ["/data/index.json", indexDoc([idxMod("upd", [5])])],
+      ["data/pub/ownership.json", () => new Response("nope", { status: 404 })],
+      [
+        "/api/check",
+        (url, init) =>
+          (init && init.method) === "POST"
+            ? jres(200, {
+                results: [{ id: "upd", version_code: 6, status: "version_update", update_eligible: true }],
+              })
+            : jres(200, { status: "version_update", update_eligible: true }),
+      ],
+    ]);
+    const b2 = await checkModulesBatch([{ id: "upd", versionCode: 6, uid: "10001" }]);
+    check(
+      "批量 ownership 缺失：回落 POST /check 并按 version_code 建键",
+      b2.via === "batch" &&
+        b2.statuses.get("upd\u00006")?.updateEligible === true &&
+        rec.some((r) => r.method === "POST" && r.url.includes("/api/check")),
+      JSON.stringify({ via: b2.via, why: b2.why })
+    );
+    restoreFetch();
+
+    // 7) 评论：完整静态命中 / truncated 回落 / 翻页走 Worker
+    __resetPubCachesForTest();
+    rec = installMock([
+      [
+        "data/pub/comments/demo.json",
+        { v: 1, ok: true, total: 1, comments: [{ id: "c1", content: "你好", created_at: 1 }], next_cursor: null, truncated: false },
+      ],
+      ["/api/comments", jres(200, { ok: true, comments: [{ id: "r1", content: "远端" }], next_cursor: null })],
+    ]);
+    const cm1 = await fetchComments("demo", { limit: 20 });
+    check(
+      "评论首页完整静态快照命中：source=static 且不请求 /api/comments",
+      cm1.ok &&
+        cm1.source === "static" &&
+        cm1.comments.length === 1 &&
+        cm1.total === 1 &&
+        !rec.some((r) => r.url.includes("/api/comments")),
+      JSON.stringify(cm1).slice(0, 200)
+    );
+    restoreFetch();
+
+    __resetPubCachesForTest();
+    rec = installMock([
+      [
+        "data/pub/comments/demo.json",
+        { v: 1, ok: true, comments: [{ id: "c1" }], next_cursor: "cursor-2", truncated: true },
+      ],
+      [
+        "/api/comments",
+        jres(200, { ok: true, comments: [{ id: "r1", content: "远端" }], next_cursor: null, total: 1 }),
+      ],
+    ]);
+    const cm2 = await fetchComments("demo", { limit: 20 });
+    check(
+      "评论静态快照 truncated 或带 next_cursor 时回落 Worker 取全",
+      cm2.source === "remote" &&
+        cm2.comments[0].id === "r1" &&
+        rec.some((r) => r.url.includes("/api/comments")),
+      ""
+    );
+    restoreFetch();
+
+    __resetPubCachesForTest();
+    rec = installMock([
+      [
+        "data/pub/comments/demo.json",
+        { v: 1, ok: true, comments: [{ id: "c1" }], next_cursor: null, truncated: false },
+      ],
+      ["/api/comments", jres(200, { ok: true, comments: [{ id: "r2" }], next_cursor: null })],
+    ]);
+    const cm3 = await fetchComments("demo", { cursor: "cursor-2" });
+    check(
+      "评论翻页（带 cursor）一律走 Worker，不读静态首页",
+      cm3.source === "remote" &&
+        rec.some((r) => r.url.includes("cursor=cursor-2")) &&
+        !rec.some((r) => r.url.includes("data/pub/comments")),
+      ""
+    );
+    restoreFetch();
+
+    // 8) 共建 edits：匿名静态优先 / 登录 viewer=1 / 401 不被静态掩盖 / 匿名缺失回落
+    const editsPub = {
+      v: 1,
+      module_id: "demo",
+      ok: true,
+      current: {},
+      base: {},
+      blank_fields: {},
+      total: 0,
+      vote_rule: {},
+      edits: [],
+    };
+    __resetPubCachesForTest();
+    rec = installMock([
+      ["data/pub/edits/demo.json", editsPub],
+      ["/api/edits", jres(200, { ok: true, current: {}, base: {}, edits: [], total: 0, vote_rule: {} })],
+    ]);
+    const e1 = await fetchModuleEdits("demo", "");
+    check(
+      "共建记录匿名访问：公共静态优先，不请求 /api/edits",
+      e1.ok && e1.source === "static" && !rec.some((r) => r.url.includes("/api/edits")),
+      JSON.stringify(e1).slice(0, 160)
+    );
+    restoreFetch();
+
+    __resetPubCachesForTest();
+    rec = installMock([
+      ["data/pub/edits/demo.json", editsPub],
+      [
+        /viewer=1/,
+        jres(200, {
+          ok: true,
+          viewer_ok: true,
+          can_review: true,
+          can_vote_base: false,
+          current: {},
+          base: {},
+          edits: [],
+          total: 0,
+          vote_rule: {},
+        }),
+      ],
+      ["/api/edits", jres(200, { ok: true, current: {}, base: {}, edits: [], total: 0, vote_rule: {} })],
+    ]);
+    const e2 = await fetchModuleEdits("demo", TOKEN64);
+    const viewerCall = rec.find((r) => r.url.includes("viewer=1"));
+    check(
+      "登录共建：先带 Bearer + viewer=1 取本人视角，成功即用且不回退公共静态",
+      e2.ok &&
+        e2.source === "viewer" &&
+        !!viewerCall &&
+        viewerCall.headers.Authorization === `Bearer ${TOKEN64}` &&
+        !rec.some((r) => r.url.includes("data/pub/edits")),
+      JSON.stringify({ source: e2.source, urls: rec.map((r) => r.url) })
+    );
+    restoreFetch();
+
+    __resetPubCachesForTest();
+    rec = installMock([
+      ["data/pub/edits/demo.json", editsPub],
+      [/viewer=1/, jres(401, { ok: false, code: "session_invalid", message: "会话已失效" })],
+      ["/api/edits", jres(200, { ok: true, current: {}, base: {}, edits: [], total: 0, vote_rule: {} })],
+    ]);
+    const e3 = await fetchModuleEdits("demo", TOKEN64);
+    check(
+      "登录视角 401 session_invalid：直接返回失效错误，不用公共静态掩盖，也不发 legacy 第二枪",
+      e3.ok === false &&
+        e3.code === "session_invalid" &&
+        rec.length === 1 &&
+        rec[0].url.includes("viewer=1"),
+      JSON.stringify({ code: e3.code, n: rec.length })
+    );
+    restoreFetch();
+
+    __resetPubCachesForTest();
+    rec = installMock([
+      ["data/pub/edits/demo.json", () => new Response("nope", { status: 404 })],
+      ["/api/edits", jres(200, { ok: true, current: {}, base: {}, edits: [], total: 0, vote_rule: {} })],
+    ]);
+    const e4 = await fetchModuleEdits("demo", "");
+    check(
+      "匿名公共静态缺失：回落 Worker /edits（不带 viewer、不带令牌）",
+      e4.ok &&
+        e4.source === "remote" &&
+        rec.some(
+          (r) =>
+            r.url.includes("/api/edits") && !r.url.includes("viewer=1") && !r.headers.Authorization
+        ),
+      ""
+    );
+    restoreFetch();
+
+    // 9) 举报队列：静态合法命中 / 校验失败回落
+    __resetPubCachesForTest();
+    rec = installMock([
+      [
+        "data/pub/reports.json",
+        {
+          v: 1,
+          available: true,
+          schema: "sukisu-report-queue-v1",
+          by: "ledger-cron",
+          artifacts: 3,
+          reports: 2,
+          opened: 1,
+          at: "2026-12-26T00:00:00.000Z",
+        },
+      ],
+      [
+        "/api/reports",
+        jres(200, {
+          available: true,
+          schema: "sukisu-report-queue-v1",
+          by: "ledger-cron",
+          artifacts: 9,
+          reports: 8,
+        }),
+      ],
+    ]);
+    const rq1 = await fetchReportQueue();
+    check(
+      "举报队列静态 reports.json 合法时直接采用，不请求 /api/reports",
+      rq1 && rq1.artifacts === 3 && rq1.reports === 2 && !rec.some((r) => r.url.includes("/api/reports")),
+      JSON.stringify(rq1)
+    );
+    restoreFetch();
+
+    __resetPubCachesForTest();
+    rec = installMock([
+      [
+        "data/pub/reports.json",
+        { available: true, schema: "wrong", by: "ledger-cron", artifacts: 3, reports: 2 },
+      ],
+      [
+        "/api/reports",
+        jres(200, {
+          available: true,
+          schema: "sukisu-report-queue-v1",
+          by: "ledger-cron",
+          artifacts: 9,
+          reports: 8,
+        }),
+      ],
+    ]);
+    const rq2 = await fetchReportQueue();
+    check(
+      "举报队列静态校验不过时回落 Worker /api/reports",
+      rq2 && rq2.artifacts === 9 && rec.some((r) => r.url.includes("/api/reports")),
+      JSON.stringify(rq2)
+    );
+    restoreFetch();
+
+    // 10) 我的模块：传 uid 本地拼装 / 无 uid 走 Worker / 静态缺失回落
+    __resetPubCachesForTest();
+    rec = installMock([
+      [
+        "data/pub/mine.json",
+        {
+          v: 1,
+          mine: { "10001": ["demo"] },
+          subs: { "10001": [{ id: "demo", versionCode: 2, pr: "12", at: 1700000000000 }] },
+        },
+      ],
+      [
+        "/data/index.json",
+        indexDoc([
+          idxMod("demo", [2], { name: "演示模块", author: "作者甲", repoUrl: "https://github.com/a/b" }),
+        ]),
+      ],
+      ["/api/mine", jres(200, { ok: true, modules: [{ id: "remote", name: "远端" }] })],
+    ]);
+    const m1 = await fetchMine(TOKEN64, { uid: "10001" });
+    check(
+      "fetchMine 传 uid：mine.json + 索引本地拼装（含 subs 的 PR/版本/仓库），不请求 /api/mine",
+      m1.ok &&
+        m1.source === "static" &&
+        m1.modules.length === 1 &&
+        m1.modules[0].id === "demo" &&
+        m1.modules[0].name === "演示模块" &&
+        m1.modules[0].pr === "12" &&
+        m1.modules[0].versionCode === "2" &&
+        m1.modules[0].repoUrl === "https://github.com/a/b" &&
+        !rec.some((r) => r.url.includes("/api/mine")),
+      JSON.stringify(m1).slice(0, 240)
+    );
+    restoreFetch();
+
+    __resetPubCachesForTest();
+    rec = installMock([["/api/mine", jres(200, { ok: true, modules: [{ id: "x", name: "X" }] })]]);
+    const m2 = await fetchMine(TOKEN64);
+    check(
+      "fetchMine 未传 uid（旧调用）直接走 Worker /api/mine",
+      m2.ok && m2.modules[0].id === "x" && rec.some((r) => r.url.includes("/api/mine")),
+      ""
+    );
+    restoreFetch();
+
+    __resetPubCachesForTest();
+    rec = installMock([
+      ["data/pub/mine.json", () => new Response("nope", { status: 404 })],
+      ["/data/index.json", indexDoc([idxMod("demo", [2])])],
+      ["/api/mine", jres(200, { ok: true, modules: [{ id: "x", name: "X" }] })],
+    ]);
+    const m3 = await fetchMine(TOKEN64, { uid: "10001" });
+    check(
+      "mine.json 缺失时带 uid 也回落 Worker /api/mine",
+      m3.ok && m3.modules[0].id === "x" && rec.some((r) => r.url.includes("/api/mine")),
+      ""
+    );
+    restoreFetch();
+
+    // 11) app.js 接线静态断言
+    const uidCallCount = (gAppSrc.match(/lookupCoolapkUser\(/g) || []).length;
+    check(
+      "无有效会话不自动发 /user：lookupCoolapkUser 全文件仅旧方式函数内一个调用点，且被 uidLegacyMode 门禁",
+      uidCallCount === 1 &&
+        /if \(IS_UID_VERIFY_ON && !uidLegacyMode\)/.test(gAppSrc) &&
+        /function lookupAndApplyUid\(uid\)/.test(gAppSrc) &&
+        /核实身份（90 天）/.test(gAppSrc) &&
+        /仍使用每次修改签名的旧方式/.test(gAppSrc) &&
+        /uidLegacyMode = true/.test(gAppSrc),
+      `calls=${uidCallCount}`
+    );
+    check(
+      "Task G 其余 app.js 接线：local 批量结果放行、loadMine 传 uid、共建 401 走会话失效、TTL 调整",
+      /r\.via !== "batch" && r\.via !== "local"/.test(gAppSrc) &&
+        /fetchMine\(token,\s*\{ uid:/.test(gAppSrc) &&
+        /handleEditAuthLost\(\)/.test(gAppSrc) &&
+        /SESSION_CHECK_TTL = 30 \* 60 \* 1000/.test(gAppSrc) &&
+        /MY_LIKES_TTL = 30 \* 60 \* 1000/.test(gAppSrc) &&
+        /localStorage\.getItem\(SESSION_CHECK_KEY\)/.test(gAppSrc),
+      ""
+    );
+
+    // 12) 同步管道静态断言（行为由 tools/sync-module-data.test.mjs 7 个 node:test 覆盖）
+    check(
+      "同步管道 manifest 增量：取 json/pub/manifest.json、按 sha256 校验、jsDelivr 兜底、清单外清理、ownership 分片、pub 落盘",
+      /json\/pub\/manifest\.json/.test(gSyncSrc) &&
+        /json\/pub\/index\.json/.test(gSyncSrc) &&
+        /manifest\.files/.test(gSyncSrc) &&
+        /createHash\("sha256"\)/.test(gSyncSrc) &&
+        /cdn\.jsdelivr\.net/.test(gSyncSrc) &&
+        /export function safePubRel/.test(gSyncSrc) &&
+        /PUB_DIR_FILE_RE/.test(gSyncSrc) &&
+        /ownership\//.test(gSyncSrc) &&
+        /rmdir|rm\(/.test(gSyncSrc) &&
+        /join\(pubDir/.test(gSyncSrc) &&
+        /expectedRels/.test(gSyncSrc) &&
+        !/sukisu-module-api/.test(gSyncSrc),
+      ""
+    );
+
+    // 12b) README 端点表 / 同步章节 / 缓存与 TTL 文档同步
+    check(
+      "README 覆盖 Task G：pub manifest 增量与入库快照、viewer=1、静态优先回落、my-likes 30 分钟、UID 门禁、_headers 缓存",
+      /json\/pub\/manifest\.json/.test(gReadmeSrc) &&
+        /data\/pub/.test(gReadmeSrc) &&
+        /viewer=1/.test(gReadmeSrc) &&
+        /静态优先/.test(gReadmeSrc) &&
+        /30 分钟/.test(gReadmeSrc) &&
+        /核实身份（90 天）/.test(gReadmeSrc) &&
+        /max-age=300/.test(gReadmeSrc) &&
+        /max-age=60/.test(gReadmeSrc) &&
+        /repo-import\/submit/.test(gReadmeSrc),
+      ""
+    );
+
+    // 13) 与 Worker 源码做规则级对照（fork 无 contrib 时跳过，内嵌样本已覆盖同规则）
+    const workerCandidates = [
+      process.env.WORKER_INDEX_SRC,
+      "../../sukisu/contrib/worker/src/index.ts",
+      "../../contrib/worker/src/index.ts",
+      "../contrib/worker/src/index.ts",
+    ]
+      .filter(Boolean)
+      .map((p) => resolve(dirname(fileURLToPath(import.meta.url)), p));
+    const workerFile = workerCandidates.find((p) => existsSync(p));
+    if (workerFile) {
+      const wSrc = readFileSync(workerFile, "utf8");
+      check(
+        "本地推导与 Worker classifyStatus/parseIndex 源码同规则（version_update 比较与顶层 versionCode）",
+        /versionCode > recorded\s*\?\s*['"]version_update['"]\s*:\s*['"]recorded['"]/.test(wSrc) &&
+          /const topVc = Number\(\(m as any\)\?\.versionCode\)/.test(wSrc),
+        workerFile
+      );
+    } else {
+      skip(
+        "本地推导与 Worker classifyStatus/parseIndex 源码对照",
+        "找不到 contrib/worker/src/index.ts（fork 无后端，内嵌黄金样本已覆盖）"
+      );
+    }
   }
 
   /* ------------------------------------------------ 性能专项回归（2026-12-26） */
@@ -5143,6 +5863,204 @@ async function main() {
       "HTML 压缩把脚本引用或结构弄坏了，或省下的体积远小于预期"
     );
   }
+
+  /* =================== Task C（计划 §7.6）：网页端仓库导入 UI 静态钉 ===================
+     纯静态断言：config 常量、index.html 六个节点 id 与位置、api.js 六个导出与轮询/缓存细节、
+     app.js 事件绑定/互斥/提交分支、panel.css 样式、README 端点文档。Worker Task B 与 Actions
+     Task A 落地前，这组保证前端三处文件的契约不漂移；端到端仍需部署后用测试仓库验证（计划 §13）。 */
+  const repoHtmlIds = [
+    "repo-import",
+    "repo-url",
+    "repo-fetch",
+    "repo-hint",
+    "repo-candidates",
+    "repo-status",
+  ];
+  check(
+    "Task C §7.1：index.html 仓库导入块六个 id 齐全，位于 #drop 与 #queue 之间，且 #repo-hint 全页唯一",
+    repoHtmlIds.every((id) => appHtml.includes(`id="${id}"`)) &&
+      appHtml.indexOf('id="drop"') >= 0 &&
+      appHtml.indexOf('id="drop"') < appHtml.indexOf('id="repo-import"') &&
+      appHtml.indexOf('id="repo-import"') < appHtml.indexOf('id="queue"') &&
+      (appHtml.match(/id="repo-hint"/g) || []).length === 1 &&
+      appHtml.includes('id="repo-field-hint"'),
+    `位置 drop=${appHtml.indexOf('id="drop"')} import=${appHtml.indexOf('id="repo-import"')} queue=${appHtml.indexOf('id="queue"')}`
+  );
+
+  check(
+    "Task C §7.2：config.js 新增 REPO_IMPORT_STATUS_RAW（GitHub raw 模板，{ticket} 占位）",
+    /REPO_IMPORT_STATUS_RAW:\s*"https:\/\/raw\.githubusercontent\.com\/SukiSU-Community\/modules-repo\/import-\{ticket\}\/status\.json"/.test(
+      configSrc
+    )
+  );
+
+  const repoApiExports = [
+    "normalizeRepoInput",
+    "repoImportPrepare",
+    "repoImportChoose",
+    "repoImportSubmit",
+    "fetchRepoImportStatus",
+    "pollRepoImport",
+  ];
+  check(
+    "Task C §7.3：api.js 导出六个仓库导入函数与 REPO_IMPORT_ERROR_TEXT 码表",
+    repoApiExports.every((name) => new RegExp(`export (async )?function ${name}\\b`).test(apiSrc)) &&
+      /export const REPO_IMPORT_ERROR_TEXT = \{/.test(apiSrc) &&
+      // 仓库导入专用码一个不少（§4.1~4.3 / §7.4 + Task B 落地后的票据/候选码；
+      // asset_changed 为 Actions status.json 码，Worker 不回但前端要能映射）
+      [
+        "session_required",
+        "too_many_tickets",
+        "repo_import_disabled",
+        "dispatch_failed",
+        "ticket_mismatch",
+        "ticket_unreadable",
+        "asset_changed",
+        "plan_expired",
+        "ticket_not_found",
+        "ticket_forbidden",
+        "ticket_submitted",
+        "ticket_not_ready",
+        "ticket_status_invalid",
+        "bad_asset",
+        "bad_request",
+      ].every((code) => new RegExp(`^ {2}${code}: \\{`, "m").test(apiSrc)),
+    `缺导出=${repoApiExports.filter((n) => !new RegExp(`export (async )?function ${n}\\b`).test(apiSrc)).join(",") || "无"}`
+  );
+
+  const repoFetchBody = apiSrc.slice(
+    apiSrc.indexOf("function fetchStatusOnce"),
+    apiSrc.indexOf("export async function pollRepoImport")
+  );
+  const repoPollBody = apiSrc.slice(
+    apiSrc.indexOf("export async function pollRepoImport"),
+    apiSrc.indexOf("export async function fetchMine")
+  );
+  check(
+    "Task C §7.3：状态读取先镜像后直连、?t= 防缓存、cache:no-store、404→null、自带超时",
+    /mirrorPrefix/.test(repoFetchBody) &&
+      /\?t=\$\{stamp\}/.test(repoFetchBody) &&
+      /cache: "no-store"/.test(repoFetchBody) &&
+      /res\.status === 404/.test(repoFetchBody) &&
+      /if \(sawNotFound && !lastError\) return null;/.test(repoFetchBody) &&
+      /REPO_STATUS_FETCH_TIMEOUT_MS/.test(repoFetchBody),
+    "fetchRepoImportStatus 的镜像/防缓存/404 语义被改动"
+  );
+  check(
+    "Task C §7.3：轮询前 20s 每 1.5s、之后每 3s、默认 120s，单次错误吞掉继续，超时返回最后状态/null",
+    /timeoutMs = 120000/.test(repoPollBody) &&
+      /elapsed < 20000 \? 1500 : 3000/.test(repoPollBody) &&
+      /if \(typeof until === "function" && until\(status\)\) return status;/.test(repoPollBody) &&
+      /if \(elapsed >= timeoutMs\) return last;/.test(repoPollBody),
+    "pollRepoImport 节奏/超时/停止条件被改动"
+  );
+
+  check(
+    "Task C §7.4：app.js 绑定 #repo-fetch 点击与 #repo-url 回车，并在 init 序列注册 bindRepoImport",
+    /const fetchBtn = \$\("#repo-fetch"\);/.test(appSrc) &&
+      /fetchBtn\.addEventListener\("click", \(\) => startRepoImport\(\)\)/.test(appSrc) &&
+      /const input = \$\("#repo-url"\);/.test(appSrc) &&
+      /input\.addEventListener\("keydown"/.test(appSrc) &&
+      /e\.key === "Enter"/.test(appSrc) &&
+      /runStep\("bindRepoImport", \(\) => bindRepoImport\(\)\)/.test(appSrc)
+  );
+
+  check(
+    "Task C §7.4：prepare→轮询 choose/ready/error；choose 渲染候选并调 choose 接口；ready 复用 applyParsedCard + runBatchCheck",
+    /repoImportPrepare\(\{/.test(appSrc) &&
+      /until: \(st\) => \["choose", "ready", "error"\]\.includes\(st\.state\)/.test(appSrc) &&
+      /function renderRepoCandidates\(list\)/.test(appSrc) &&
+      /addEventListener\("click", \(\) => onPickRepoCandidate\(c\)\)/.test(appSrc) &&
+      /repoImportChoose\(\{/.test(appSrc) &&
+      /until: \(st\) => \["ready", "error"\]\.includes\(st\.state\)/.test(appSrc) &&
+      /await adoptRemoteReady\(gen, status, repoUrl\)/.test(appSrc) &&
+      /applyParsedCard\(card, prop\)/.test(appSrc) &&
+      /await runBatchCheck\(\[card\]\)/.test(appSrc),
+    "仓库导入状态机主链缺失或轮询 until 条件被改"
+  );
+
+  const remoteSubmitBody = appSrc.slice(
+    appSrc.indexOf("async function uploadRemoteBatch"),
+    appSrc.indexOf("function repoStatusToError")
+  );
+  check(
+    "Task C §7.4：提交走 /repo-import/submit → 轮询 done/failed（180s）→ 复用 showSuccess/showFailure；远程卡不 append zip",
+    /repoImportSubmit\(payload\)/.test(remoteSubmitBody) &&
+      /until: \(st\) => \["done", "failed", "error"\]\.includes\(st\.state\)/.test(remoteSubmitBody) &&
+      /timeoutMs: 180000/.test(remoteSubmitBody) &&
+      /showSuccess\(state\.batchResult\)/.test(remoteSubmitBody) &&
+      /showFailure\(err\)/.test(remoteSubmitBody) &&
+      !/FormData/.test(remoteSubmitBody) &&
+      !/append\(["']zip["']/.test(remoteSubmitBody) &&
+      /if \(res && res\.remote\) return showRemoteSuccess\(res\);/.test(appSrc) &&
+      /remoteFail/.test(appSrc) &&
+      /if \(remote\) return uploadRemoteBatch\(remote\);/.test(appSrc),
+    "远程提交分支/结果复用/无 zip part 任一被破坏"
+  );
+
+  check(
+    "Task C §7.4 首版互斥：本地包四个入口（选包 change、点击、拖拽、队列加包按钮）都过 blockLocalIntakeForRemote；仓库卡单独提交",
+    (appSrc.match(/blockLocalIntakeForRemote\(\)/g) || []).length >= 5 &&
+      /if \(remote\) return remoteGateItems\(remote\);/.test(appSrc) &&
+      /if \(remote\) return openRemoteConfirm\(remote\);/.test(appSrc) &&
+      /if \(remote\) return uploadRemoteBatch\(remote\);/.test(appSrc),
+    `blockLocalIntakeForRemote 出现次数=${(appSrc.match(/blockLocalIntakeForRemote\(\)/g) || []).length}`
+  );
+
+  // 远程卡没有本地「选文件」动作，ensureTurnstile 必须在入队时（adoptRemoteReady）主动拉起：
+  // 否则底栏「去确认」要等 turnstileOk 才启用，而 ensureTurnstile 只在确认层里调用，形成死锁。
+  check(
+    "Task C 防死锁：远程卡 ready 入队即调用 ensureTurnstile()，且 remoteGateItems 含人机校验条目",
+    /async function adoptRemoteReady\([\s\S]*?\n\}\n/.test(appSrc) &&
+      /async function adoptRemoteReady\([\s\S]*?\n\}\n/.exec(appSrc)[0].includes("ensureTurnstile();") &&
+      /function remoteGateItems\(card\) \{[\s\S]*?ok: turnstileOk\(\)[\s\S]*?shown: Boolean\(turnstileStarted\)/.test(
+        appSrc
+      ),
+    "远程卡入队后未自动加载 Turnstile，或远程门禁缺少人机校验格（提交按钮可能永久禁用）"
+  );
+
+  check(
+    "Task C §7.4：repoUrl 自动填入且不被自动推断覆盖（先写值、删 data-auto、共用回填后再次纠正）",
+    /repoEl\.value = repoUrl;/.test(appSrc) &&
+      /delete repoEl\.dataset\.auto;/.test(appSrc) &&
+      /card\.values\.repoUrl = repoUrl;/.test(appSrc) &&
+      /if \(fieldValue\("repoUrl"\) !== repoUrl && repoEl\)/.test(appSrc) &&
+      // 手填优先的纯函数判据仍在，且远程卡不打 auto 标记（继承函数看到非空值即跳过）
+      /if \(!fromIndex \|\| values\[key\]\) continue;/.test(appSrc)
+  );
+
+  check(
+    "Task C §7.5：panel.css 含 .repo-import 协调样式（同行布局、窄屏换行、候选列表、三态状态行）与仓库卡角标",
+    panelCss.includes(".repo-import {") &&
+      panelCss.includes(".repo-import__row") &&
+      panelCss.includes(".repo-import__cand") &&
+      panelCss.includes(".repo-import__status.is-busy") &&
+      panelCss.includes(".repo-import__status.is-ok") &&
+      panelCss.includes(".repo-import__status.is-error") &&
+      /@media \(max-width: 560px\) \{[\s\S]*?\.repo-import__row \{[\s\S]*?flex-direction: column/.test(panelCss) &&
+      panelCss.includes(".zipcard__repo-badge") &&
+      panelCss.includes(".zipcard__repo-name") &&
+      // 沿用现有变量，不硬编码一套新色板
+      panelCss.includes("var(--amber-wash)") &&
+      panelCss.includes("var(--mint-wash)") &&
+      panelCss.includes("var(--red-wash)"),
+    "repo-import 样式缺失或没有沿用主题变量"
+  );
+
+  const readmeSrc = readFileSync(
+    resolve(dirname(fileURLToPath(import.meta.url)), "../README.md"),
+    "utf8"
+  );
+  check(
+    "Task C §7.6：README 端点一览新增 /repo-import/prepare|choose|submit，并写明已核实身份的 90 天会话令牌与单独提交流程",
+    readmeSrc.includes("/repo-import/prepare") &&
+      readmeSrc.includes("/repo-import/choose") &&
+      readmeSrc.includes("/repo-import/submit") &&
+      readmeSrc.includes("90 天") &&
+      /单独提交|混批/.test(readmeSrc) &&
+      /repo-import/.test(readmeSrc),
+    "README 缺少仓库导入端点/鉴权/流程说明"
+  );
 
   // 总结行不许把跳过藏进后缀。fork 里没有 contrib，跨仓库那几组永远不跑，
   // 而「全部通过」四个字会让所有人以为公式被验过 —— 恰恰在钉最少的地方写得最像钉住了。

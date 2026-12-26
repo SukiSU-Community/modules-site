@@ -17,7 +17,7 @@
 
 | 待填 | 位置 | 说明 |
 |---|---|---|
-| **后端地址** | `config.js` `API_BASE` | 后端根地址，结尾不带斜杠。当前填 `https://cool-module.pages.dev/api`：本站自己的同源入口，由 `functions/api/[[path]].js` 剥掉 `/api` 前缀后经服务绑定转发给投稿 Worker（配置在根目录 `wrangler.toml`；`public/_routes.json` 只让 `/api/*` 进 Function，其余静态资源仍然免费不限量）。同源后浏览器不再为带 `Authorization` / JSON 的请求先发 `OPTIONS` 预检，每次点赞、评论、身份核实、投稿都少花一次 Functions/Worker 请求额度。前端会请求 `${API_BASE}/check`、`${API_BASE}/user`、`${API_BASE}/submit`，大小上限改读随站点部署的静态 `data/limits.json`（不再请求 `${API_BASE}/` 拿上限，省一次 Worker 请求）；`/index.json`、`/dispositions.json` 的 Worker 镜像仍保留作兜底，网页默认已改读 Pages 上的静态快照（见下文「索引/公示/证据静态同步」）。**别填 Worker 自己的 `*.workers.dev`**：那个后缀在国内被 DNS 投毒 + TLS SNI 阻断，浏览器侧会表现为查重与身份核实全部失败（见 `contrib/worker/gateway/README.md`）。**留空时投稿功能会被拦下并明确提示，不会静默失败。** |
+| **后端地址** | `config.js` `API_BASE` | 后端根地址，结尾不带斜杠。当前填 `https://cool-module.pages.dev/api`：本站自己的同源入口，由 `functions/api/[[path]].js` 剥掉 `/api` 前缀后经服务绑定转发给投稿 Worker（配置在根目录 `wrangler.toml`；`public/_routes.json` 只让 `/api/*` 进 Function，其余静态资源仍然免费不限量）。同源后浏览器不再为带 `Authorization` / JSON 的请求先发 `OPTIONS` 预检，每次点赞、评论、身份核实、投稿都少花一次 Functions/Worker 请求额度。前端会请求 `${API_BASE}/check`、`${API_BASE}/user`、`${API_BASE}/submit`，大小上限改读随站点部署的静态 `data/limits.json`（不再请求 `${API_BASE}/` 拿上限，省一次 Worker 请求）；`/index.json`、`/dispositions.json` 的 Worker 镜像仍保留作兜底，网页默认已改读 Pages 上的静态快照（见下文「索引 / 公示 / 证据 / pub 投影静态同步」）。**别填 Worker 自己的 `*.workers.dev`**：那个后缀在国内被 DNS 投毒 + TLS SNI 阻断，浏览器侧会表现为查重与身份核实全部失败（见 `contrib/worker/gateway/README.md`）。**留空时投稿功能会被拦下并明确提示，不会静默失败。** |
 | 公开索引地址 | `config.js` `INDEX_URL` | 「已收录模块」页直接 fetch 这个 MMRL JSON，同时也是**给管理器用的订阅地址**。现在指向本站 Pages 上的静态快照 `https://cool-module.pages.dev/data/index.json`（GitHub Actions 定时把 Worker 合并好的索引写成静态文件，静态请求免费且不限量、不消耗 Worker 额度；`_headers` 给它配了 `max-age=60` + ETag + 跨域头，避开 jsDelivr `@分支` 的七天缓存）。Worker 镜像端点 `https://sukisu-module-api.pages.dev/index.json` 仍保留作兜底。不填则浏览页显示「索引地址待配置」，投稿功能不受影响。 |
 | 处置公示地址 | `config.js` `DISPOSITIONS_URL` | **留空就按 `INDEX_URL` 同目录换文件名推导**（推导出 `/data/dispositions.json`，证据在 `/data/evidence/`，由同一个 Action 一起同步成静态文件）。只有把公示放去了别处才显式填。「举报与处置」页的公示那一半（`#/moderation?tab=ledger`）读它。 |
 | **反机器人校验** | `config.js` `TURNSTILE_SITEKEY` / `TURNSTILE_FIELD` | 留空 = 界面显示「待接入」说明，提交时只随表带一个空的 token 字段。填入 sitekey 后自动加载 Turnstile 脚本并渲染部件，token 用 `TURNSTILE_FIELD` 的字段名发出（后端字段名不同就只改这一行）。 |
@@ -112,27 +112,78 @@ GET ${API_BASE}/user?uid=99999999
 
 | 方法 | 路径 | 用途 | 鉴权 |
 |---|---|---|---|
-| GET | `/check?id=&versionCode=&uid=` | 单枚查重，只读 `status` | 无 |
-| POST | `/check` | 批量查重（模块数组） | 无 |
+| GET | `/check?id=&versionCode=&uid=` | 单枚查重，只读 `status`；Task G 起优先用本站静态索引 + ownership 快照本地推导，快照缺失才回落此端点 | 无 |
+| POST | `/check` | 批量查重（模块数组）；本地快照可推导时不发请求，需归属而快照缺失时回落此端点 | 无 |
 | POST | `/submit` | 投稿（multipart/form-data；Turnstile token + 投稿口令） | 无 |
-| GET | `/user?uid=` | 酷安身份核实 | 无 |
+| POST | `/repo-import/prepare` | 仓库导入：校验公开仓库与身份会话，创建 32 位票据并派发 Actions 解析 Release 资产 | 已核实身份的 90 天会话令牌（请求体 `session`） |
+| POST | `/repo-import/choose` | 多候选时提交用户选中的 release/asset，继续后台解析 | 同上 |
+| POST | `/repo-import/submit` | 提交 ready 票据与模块声明，触发 Actions 归档并创建审核 PR | 同上 |
+| GET | `/user?uid=` | 酷安身份核实（仅旧的「每次修改签名」方式显式触发；无会话默认不再自动调用，改为引导核实身份 90 天） | 无 |
 | GET | `/` | 服务信息：大小/数量上限、举报限流配置、端点清单自报 | 无 |
 | POST | `/session/issue` | 签发身份会话（带承诺 pledge） | 无 |
-| POST | `/session/check` | 校验会话令牌 | 会话令牌 |
+| POST | `/session/check` | 校验会话令牌（前端缓存 30 分钟，存 localStorage 多标签共享） | 会话令牌 |
 | POST | `/session/revoke` | 吊销会话（退出登录） | 会话令牌 |
-| GET | `/mine` | 当前账号已收录模块清单 | 会话令牌 |
-| GET | `/comments?module_id=` | 评论列表 | 无（可带令牌） |
+| GET | `/mine` | 当前账号已收录模块清单；Task G 起传 `uid` 时优先用 `data/pub/mine.json` + 静态索引本地拼装，失败回落此端点 | 会话令牌 |
+| GET | `/comments?module_id=` | 评论列表；首屏优先读 `data/pub/comments/<id>.json`（完整未截断时），`truncated`/带 `next_cursor`/翻页回落此端点 | 无（可带令牌） |
 | POST | `/comments` | 发布评论 | 会话令牌 |
 | GET | `/likes?module_id=` | 点赞态与计数 | 无（可带令牌） |
 | POST | `/likes` | 点赞 | 会话令牌 |
 | DELETE | `/likes` | 取消点赞 | 会话令牌 |
-| GET | `/my-likes` | 当前账号赞过的全部模块 ID | 会话令牌 |
-| GET | `/reports` | 待审举报队列 | 会话令牌 |
+| GET | `/my-likes` | 当前账号赞过的全部模块 ID（前端缓存 30 分钟，写操作本地 patch） | 会话令牌 |
+| GET | `/reports` | 待审举报队列；优先读 `data/pub/reports.json`，校验不过回落此端点 | 会话令牌 |
 | POST | `/report` | 提交举报 | 会话令牌 |
-| GET | `/edits?module_id=` | 资料修改记录、我的票、可否投票/评议资格、`vote_rule` | 会话令牌 |
+| GET | `/edits?module_id=&viewer=1` | 资料修改记录、我的票、可否投票/评议资格、`vote_rule`；匿名读公共静态 `data/pub/edits/<id>.json`，登录时带令牌并加 `viewer=1` 取本人视角（401 不被公共静态掩盖） | 会话令牌（`viewer=1` 必需） |
 | POST | `/edits` | 提交资料修改（带 `from` 旧值做乐观并发校验） | 会话令牌 |
 | POST | `/edits/vote` | 对一条待评议修改投票（认可 / 反对 / 撤销） | 会话令牌 |
 | POST | `/edits/decide` | 采纳 / 拒绝 / 撤销（模块归属人） | 会话令牌 |
+
+> **Task G 静态优先原则**：读路径先读 GitHub Actions 同步到 `public/data/pub/` 的公共投影
+> （同源静态资源，不消耗 Worker / Pages Functions 请求额度），任何缺失、损坏、过期不完整
+> （评论 `truncated`、ownership 分片拉取失败等）都静默回落上表的 Worker 原端点；写操作
+> （投稿、评论、点赞、投票、会话、举报、仓库导入提交）与权威闸门（归属 git 对账、会话、
+> 限流、Turnstile）仍实时走 Worker，不做静态化。
+
+### 从 GitHub 仓库导入（`/repo-import/*`，Task C）
+
+上传页「或从 GitHub 仓库获取」块：用户填公开 GitHub 仓库地址，由 GitHub Actions 从该仓库
+Release 下载模块 ZIP、读取 `module.prop`，浏览器只持有票据与状态 JSON，**ZIP 字节不经过本站
+Worker，也不经过浏览器**。
+
+1. **获取**：输入完整 `https://github.com/owner/repo` 或 `owner/repo` 简写，`POST /repo-import/prepare`
+   （8 秒超时）。服务端校验仓库，并要求**已核实身份的 90 天会话令牌**（请求体 `session`，由
+   `/session/issue` 签发；令牌 UID 必须与酷安 UID 一致；旧的签名口令方式不支持仓库导入），
+   随后创建 `import-<32 位票据>` 分支并派发 Actions。
+2. **轮询状态**：浏览器直接读 GitHub raw 上的 `status.json`
+   （`CONFIG.REPO_IMPORT_STATUS_RAW`，自动套用现有镜像前缀、追加 `?t=<时间戳>` 防缓存、
+   `cache: 'no-store'`；镜像失败再直连 raw；全部候选 404 视为状态文件尚未写出、返回 `null`）。
+   节奏为前 20 秒每 1.5 秒一次、之后每 3 秒一次，最长 120 秒；这部分请求不经过 Worker /
+   Pages Functions，不消耗 Cloudflare 额度。
+3. **选择候选**：状态为 `choose` 时列出 Release 候选资产（tag、是否预发布、资产名、大小），
+   点击后 `POST /repo-import/choose` 并继续轮询；`ready` 后把模块信息填入现有表单、自动填入
+   规范化后的源码仓库地址，并走与本地 ZIP 相同的 `/check` 查重与门禁，队列墙出现带「仓库」
+   角标的远程卡片。
+4. **首版互斥规则**：**仓库导入卡片必须单独提交，不能与本地 ZIP 混批**。已有本地包时点击
+   「从仓库获取」会被提示先清空；队列中存在仓库卡片（或后台解析进行中）时，本地选包、拖拽入队、
+   「继续加包」都会被拦截并在仓库导入状态行说明原因。
+5. **提交与归档**：确认后 `POST /repo-import/submit`（20 秒超时，JSON 含票据、会话、
+   `pledge: "pledge-v3"`、Turnstile 与模块字段），随后轮询 `archiving / done / failed`
+   （最长 180 秒）。Actions 校验 sha256 与大小、归档到 modules-repo 并创建仅含模块信息的审核 PR。
+   `done` 复用现有成功结果层展示 PR 链接与回执；`failed / error` 复用失败结果层与「重试」。
+   超时不等于失败：提交可能已被受理，可在「上传记录」或 `/progress` 查询，请勿重复提交。
+6. **票据与状态文件边界**：票据约 30 分钟有效；`status.json` 位于公开仓库 modules-repo 的
+   公开分支，属于公开数据，不得写入会话令牌等敏感信息。常见错误码：`session_required`
+   （未核实/令牌过期/UID 不一致）、`bad_repo_url`（仓库地址不合法）、`too_many_tickets`（同账号票据过多）、
+   `repo_import_disabled`（服务端未开启）、`dispatch_failed`（Actions 调度失败）、
+   `ticket_mismatch`（提交内容与解析结果不一致）、`ticket_unreadable`（状态文件暂时读不到）、
+   `ticket_not_found` / `ticket_forbidden` / `ticket_submitted`（票据不存在、不属于当前 UID、已提交或已完结）、
+   `ticket_not_ready` / `ticket_status_invalid`（后台尚未解析完 / 状态文件不完整）、
+   `bad_asset`（候选资产不合法）、`submit_in_progress`（同模块正在提交，稍候重试）、
+   `asset_changed`（Release 资产在归档时被替换，由 Actions 写入状态文件）、`plan_expired`（票据过期或已处理）。
+
+前端对应函数：`api.js` 的 `normalizeRepoInput` / `repoImportPrepare` / `repoImportChoose` /
+`repoImportSubmit` / `fetchRepoImportStatus` / `pollRepoImport`；交互状态机在 `app.js` 的
+`startRepoImport` / `watchRepoResolve` / `onPickRepoCandidate` / `adoptRemoteReady` /
+`uploadRemoteBatch`。
 
 ### 资料共建与社区评议（`/edits`）
 
@@ -298,12 +349,14 @@ App 端投稿（模块页投稿对话框、模块上传页）用同一套规则�
   源站清完边缘缓存之后，同一个页面里 `fetch(url)` 仍拿到 4 个已下架模块，
   `fetch(url, { cache: 'reload' })` 拿到 0 个。差的就是客户端那一层，而订阅地址一旦被人抄走就改不动了。
 - **站点默认地址（`INDEX_URL`）现在指向 `public/data/index.json` 的 Pages 静态快照**：
-  GitHub Actions（`sync-module-data.yml`）每 15 分钟、以及索引/公示更新后立即向 Worker 镜像取一次
-  「合并好的索引」（含点赞/评论/Star/社区共建覆盖），连同公示、证据写成静态 JSON 提交并部署。
+  GitHub Actions（`sync-module-data.yml`）每 15 分钟、以及索引/公示更新后，从 modules-repo
+  `json/pub/manifest.json` 按 sha256 增量同步导出器生成的 `pub/index.json`（含点赞/评论/Star/
+  社区共建覆盖等 Worker 合并字段），字节原样落到 `public/data/index.json`，连同公示、证据与
+  ownership/mine/reports/comments/edits 等 pub 投影一起提交并部署。
   静态请求不占 Worker 额度，网页每次打开与每台管理器轮询订阅地址都不再经过 Pages 网关 + Worker。
   响应头由 `_headers` 发 `public, max-age=60, must-revalidate` + 跨域头，新鲜度与原来的镜像一致。
 - Worker 的镜像端点（`GET /index.json`、`GET /dispositions.json`）继续保留作兜底订阅地址：
-  内容原样透传，头为 `public, max-age=60` + 弱 ETag。
+  内容原样透传，头为 `public, max-age=60` + 弱 ETag；网页端在静态快照缺失/损坏时也会回落 Worker。
 - 失败方向：**上游取不到时绝不发 200 错误体** —— MMRL 客户端会把 200 的 body 当索引进食，
   一个 `{"error":...}` 能把用户列表里的模块全冲掉。同步脚本任何一步失败都保留旧静态文件不覆盖；
   Worker 镜像有旧副本就发旧副本（`x-mirror: stale(...)` + `max-age=5` 明说它是旧的），
@@ -319,7 +372,7 @@ App 端投稿（模块页投稿对话框、模块上传页）用同一套规则�
 | 选 zip → 自动解析预填（可改） | `zipread.js` + `moduleprop.js` + `app.js:intake()/applyProp()` |
 | 填完 ID 与版本号自动查重、实时显示 | `app.js:runCheckFor()`（防抖 420ms，`scheduleCheck` 调度），结果显示在 02 面板下方 |
 | 来源 / 源码仓库二选一 + 署名必填 + 明确说明为什么要填 | 面板 03「来源与源码仓库」：来源限酷安站内链接、源码仓库限 GitHub 公开仓库（两格至少填一项）；署名与酷安 UID 双字段；说明页 D 节解释为什么必须是 UID |
-| 酷安 UID 核实（含端点未接入时的降级） | `api.js:lookupCoolapkUser()` + `app.js:runUidCheck()`，六种状态 off / invalid / unavailable / self_reported / verified / not_found，通过后自动填昵称并显示头像 |
+| 酷安 UID 核实（含端点未接入时的降级） | `api.js:lookupCoolapkUser()` + `app.js:runUidCheck()`，六种状态 off / invalid / unavailable / self_reported / verified / not_found，通过后自动填昵称并显示头像。**Task G 起无有效会话时不再自动调用 `/user`**（避免每输入一次 UID 就打一次 Worker 并触发酷安限流）：先读 24h 本地缓存，否则引导「核实身份（90 天）」，只有用户显式点击「仍使用每次修改签名的旧方式」（`uidLegacyMode`，退出登录后重置）才走旧反查 |
 | 投稿口令绑「模块 ID + 整包 sha256」 | `proof.js`（与 Worker `src/proof.ts` 同一套算法的第二份）+ `app.js:intake()` 算整包哈希、`renderProof()` 现算显示串；载荷只发 `sha256` / `pledge` / `nonce`，派生串不发 —— 见第 2 节 |
 | 承诺分两层：账号级三条 + 本次级两条 | 身份页 `#ck-pledge`（90 天验一次，随 `/session/issue` 的 `pledge` 版本存档）；提交弹窗 `#layer-confirm` 只留一枚 `#ck-confirm` 确认「公开存储 / 机审判据」两条，勾上才解锁「上传」 |
 | 成功给 PR 链接 | `app.js:showSuccess()`，含「点进去看审核进度」与后续流程说明 |
@@ -434,20 +487,47 @@ Actions 权限是 read，工作流里已显式声明 `contents: write` 用于提
 
 本地要立即生成/刷新这份数据时也可运行 `npm run sync:coolapk`（本机需能访问酷安和 GitHub raw）。
 
-### 索引 / 公示 / 证据静态同步（不消耗 Worker 额度）
+### 索引 / 公示 / 证据 / pub 投影静态同步（不消耗 Worker 额度）
 
-`.github/workflows/sync-module-data.yml` 运行 `node tools/sync-module-data.mjs`，把三类只读数据写成静态文件：
+`.github/workflows/sync-module-data.yml` 运行 `node tools/sync-module-data.mjs`，数据源是
+modules-repo `main` 分支的 `json/` 目录（GitHub raw，失败自动依次尝试 jsDelivr / fastly / gcore
+三个镜像），**脚本不再请求 Worker**（旧的 `--worker-base` / `MODULE_DATA_WORKER_BASE` 与索引
+新鲜度重试已删除）。同步内容分四类：
 
-- `public/data/index.json`：向 Worker 镜像（`GET /index.json`）取**已经合并好的索引**
-  （含 Worker 注入的点赞数、评论数、Star 数与社区共建覆盖，这些在索引仓库的 `modules.json` 里没有），
-  一轮正常只取 1 次；镜像新鲜度对不上时带缓存击穿参数重试（默认最多 2 次重试，即一轮最多 3 次 `/index.json` 请求），
-  仍对不上就保旧等下一轮 —— 总而言之，每一轮的成本由同步脚本承担，而不是每个访客/每台管理器各花一次；
-- `public/data/dispositions.json` 与 `public/data/evidence/<sha>.json`：直接从索引仓库 raw 文件读取，不碰 Worker。
+- `public/data/pub/manifest.json`：**增量同步清单**，由 Worker 导出器（`pub-export.ts`）生成，
+  形状 `{ v, at, files: { "json/pub/<相对路径>": { sha256, bytes } } }`。脚本先拉清单，逐文件比对
+  本地大小与 sha256，只下载变化文件；下载后再次校验字节数与 sha256，全部成功才落盘，
+  `manifest.json` 自身最后原子写入（失败重跑仍以旧清单为准，不会读到半套新投影）。
+- `public/data/pub/` 下的公共投影：`index.json`（与 `GET /index.json` 同形，含热度/计数/共建叠加层）、
+  `ownership.json`（或超过 8 MiB 时的 `ownership/<kind>-<prefix>.json` 分片指针与分片体，
+  脚本按清单通用同步，前端 `fetchPub` 负责合并）、`mine.json`、`progress.json`、`reports.json`、
+  `comments/<id>.json`、`edits/<id>.json`。导出器**只增不删**，脚本会清理 `public/data/pub/` 下
+  不在 `manifest.files`（外加 `manifest.json` 白名单）里的旧文件，并自底向上删除空目录。
+- `public/data/index.json`：把 `pub/index.json` **字节原样复制**一份（不重新序列化），
+  网页 `INDEX_URL` 与管理器订阅地址保持不变。
+- `public/data/dispositions.json` 与 `public/data/evidence/<sha>.json`：沿用原链路，直接从
+  `json/dispositions.json` 与 `evidence/` raw 读取，不碰 Worker。
 
-触发方式：每 15 分钟定时刷新（动态字段会变）、`coolapk-index-updated` 事件（索引/公示/证据更新后立即同步）、
-手动 `workflow_dispatch`。任何一项拉取或校验失败都会保留旧静态文件不覆盖线上；数据有变化时在同一个工作流里提交、
-构建并部署 Pages（所需 Secrets 与酷安原帖同步相同）。本地刷新运行 `npm run sync:module-data`，可用
-`--worker-base` / `--raw-base` / `--out-dir` 或对应环境变量覆盖默认地址与输出目录。
+`public/data/` 是**入库快照**（与 `index.json`、`dispositions.json`、`evidence/` 等既有文件一致）：
+工作流检测到 `public/data/`（含 `public/data/pub/`）变化后由 Actions 机器人提交进仓库并随工作流
+构建部署，生成物不手写。`public/_headers` 给 `/data/pub/*`（含 `comments/`、`edits/`、
+`ownership/` 显式子目录块，兼容 Pages 对多层通配的匹配差异）配置
+`Cache-Control: public, max-age=300, must-revalidate` + 跨域头，`/data/pub/manifest.json`
+单独配 `max-age=60`；ETag 由 Pages 自动协商，浏览器/CDN 可做条件请求。
+
+触发方式：每 15 分钟定时刷新（cron `9,24,39,54 * * * *`；动态字段会变）、`coolapk-index-updated`
+事件（索引/公示/投影更新后立即同步）、手动 `workflow_dispatch`。任何一项拉取或校验失败都会保留
+旧静态文件不覆盖线上；数据有变化时在同一个工作流里提交、构建并部署 Pages（所需 Secrets 与酷安原帖
+同步相同）。本地刷新运行 `npm run sync:module-data`，可用 `--raw-base` / `--pub-mirrors` /
+`--out-dir` 或对应环境变量（`MODULE_DATA_RAW_BASE` / `MODULE_DATA_PUB_MIRRORS` /
+`MODULE_DATA_OUT_DIR`）覆盖默认地址与输出目录；`--out-dir` 可指向仓库外临时目录做冒烟，不污染工作区。
+
+> **消费端回落约定（Task G）**：网页读 `data/pub/` 投影全部是「静态优先、失败回落 Worker 原端点」：
+> 索引与 ownership 快照缺失/损坏时 `/check` 整问回落；评论静态快照 `truncated:true` 或仍带
+> `next_cursor` 时回落翻页；共建匿名读公共静态、登录带 `viewer=1` 取本人视角（401 直接走会话失效，
+> 不用公共静态掩盖）；举报队列校验 `schema/by/available` 不过则回落；「我的模块」传 `uid` 时用
+> `mine.json` + 本地索引拼装，缺失则回落 `/mine`。`progress.json` 目前只同步留档，网页没有独立的
+> `/progress` 消费端（提交进度经 `mine.json` 的 `subs[].pr/at` 与仓库导入状态 JSON 承载）。
 
 ### README / Releases 静态同步（不消耗 Worker 额度）
 
@@ -480,8 +560,8 @@ Releases 也写成静态 JSON：
 `GET /likes?module_id=<id>`，点开 N 个模块就是 N 次 Worker 请求。现在改为：
 
 - 前端登录后调用一次 `GET /my-likes`（Worker 新增端点，Bearer 会话鉴权），一次取回当前账号赞过的全部模块 ID；
-- 结果按账号分桶缓存在 `sessionStorage` 5 分钟，同一会话里点开多个模块不再重复请求；
-- 点赞/取消成功后同步更新这份集合缓存，服务端返回的 `like_count` 仍用于校正计数；
+- 结果按账号分桶缓存在 `sessionStorage` 30 分钟，同一会话里点开多个模块不再重复请求；
+  点赞/取消成功后同步更新这份集合缓存（写操作本地 patch 即时生效），服务端返回的 `like_count` 仍用于校正计数；
 - `/my-likes` 不可用（旧 Worker 404 / 网络失败）时自动回落到原来的逐枚 `GET /likes`，功能不降级；
   App 端与其它调用方继续使用原有 `/likes` 接口，契约不变。
 
