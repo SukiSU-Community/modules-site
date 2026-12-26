@@ -1,0 +1,27 @@
+{
+  "ok": true,
+  "schema": 2,
+  "id": "tsuki-e2e-import-test",
+  "repo": "yufeng-liang/tsuki-module-import-e2e",
+  "releases": [
+    {
+      "tag_name": "v1.0.0",
+      "name": "v1.0.0",
+      "body": "E2E test release",
+      "prerelease": false,
+      "published_at": "2026-12-26T15:45:36Z",
+      "created_at": "2026-12-26T15:45:22Z",
+      "html_url": "https://github.com/yufeng-liang/tsuki-module-import-e2e/releases/tag/v1.0.0",
+      "assets": [
+        {
+          "name": "e2e-module-v1.0.0.zip",
+          "browser_download_url": "https://github.com/yufeng-liang/tsuki-module-import-e2e/releases/download/v1.0.0/e2e-module-v1.0.0.zip",
+          "size": 628,
+          "download_count": 4,
+          "digest": "sha256:c614fbee8b417f93833fe2d84b0a3d652b0af2afefbea1daa687aa939f461df1"
+        }
+      ]
+    }
+  ],
+  "syncedAt": "2026-12-26T22:22:36.603Z"
+}

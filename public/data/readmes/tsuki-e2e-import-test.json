@@ -1,0 +1,10 @@
+{
+  "ok": true,
+  "id": "tsuki-e2e-import-test",
+  "repo": "yufeng-liang/tsuki-module-import-e2e",
+  "sourceUrl": "https://raw.githubusercontent.com/yufeng-liang/tsuki-module-import-e2e/HEAD/README.md",
+  "baseUrl": "https://raw.githubusercontent.com/yufeng-liang/tsuki-module-import-e2e/HEAD/",
+  "pageBase": "https://github.com/yufeng-liang/tsuki-module-import-e2e/blob/HEAD/",
+  "text": "# tsuki-module-import-e2e\n临时 E2E 测试：仓库导入链路\n",
+  "syncedAt": "2026-12-26T22:22:36.603Z"
+}
