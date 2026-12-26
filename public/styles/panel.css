@@ -7536,6 +7536,16 @@ a.edit-hist__btn {
 .edit-mount .edit-card {
   margin: 0 0 14px;
 }
+/* 窄屏（含侧边栏）：标题行上的状态标签（开源 / 自动检查 / 已核实等）另起一行并左对齐，
+   不再被 margin-left:auto 推到右侧；宽屏仍保持原来的右侧对齐。 */
+@media (max-width: 760px) {
+  .mod__chips,
+  .detail-head__chips {
+    flex-basis: 100%;
+    margin-left: 0;
+    justify-content: flex-start;
+  }
+}
 @media (max-width: 620px) {
   .dfact {
     flex-direction: column;
