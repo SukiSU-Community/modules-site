@@ -7503,7 +7503,7 @@ function paintVersionsTab(panel, m) {
     // 两种情况都算「已归档」：静态同步保留的旧 Release 快照（archived: true），
     // 或旧数据里完全没有 Release 记录、但上游确实已清理的版本。
     const releaseCleaned =
-      !rel && Boolean(releases) && Boolean(releaseTagOfVersion(v)) && Boolean(normalizeRepoUrl(m.repoUrl));
+      !rel && Boolean(releases && releases.length) && Boolean(releaseTagOfVersion(v)) && Boolean(normalizeRepoUrl(m.repoUrl));
     const isArchived = Boolean(rel && rel.archived === true) || releaseCleaned;
     return { v, rel, isPre, isArchived };
   });
