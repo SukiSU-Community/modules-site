@@ -351,6 +351,51 @@ test("pub-export 合并瞬间 manifest 与文件跨版本：自动重拉 manifes
   await rm(dir, { recursive: true, force: true });
 });
 
+test("pub-export 合并瞬间新文件尚未全镜像可见（首次下载 404）：重拉 manifest 后成功", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "module-data-404-race-"));
+  const outDir = join(dir, "data");
+  const indexBuf = jsonBytes({ modules: [] });
+  const reportsBuf = jsonBytes({ reports: 3 });
+  const manifestBuf = jsonBytes({
+    v: 1,
+    at: "2026-12-26T00:00:00.000Z",
+    files: {
+      "json/pub/index.json": { sha256: sha256(indexBuf), bytes: indexBuf.length },
+      "json/pub/reports.json": { sha256: sha256(reportsBuf), bytes: reportsBuf.length },
+    },
+  });
+  let manifestCalls = 0;
+  let reportCalls = 0;
+  const fetchImpl = async (url) => {
+    const path = new URL(String(url)).pathname;
+    if (path.endsWith("/json/dispositions.json")) {
+      return new Response(JSON.stringify({ dispositions: [] }), { status: 200 });
+    }
+    if (path.endsWith("/json/pub/manifest.json")) {
+      manifestCalls += 1;
+      return new Response(manifestBuf, { status: 200 });
+    }
+    if (path.endsWith("/json/pub/index.json")) return new Response(indexBuf, { status: 200 });
+    if (path.endsWith("/json/pub/reports.json")) {
+      reportCalls += 1;
+      return reportCalls === 1 ? new Response("not yet", { status: 404 }) : new Response(reportsBuf, { status: 200 });
+    }
+    return new Response("not found", { status: 404 });
+  };
+  const summary = await syncModuleData({
+    rawBase: RAW_BASE,
+    mirrors: [],
+    outDir,
+    fetchImpl,
+    log: () => {},
+    pubRetryDelayMs: 0,
+  });
+  assert.equal(manifestCalls, 2);
+  assert.equal(reportCalls, 2);
+  assert.equal(summary.pubUpdated, 2);
+  await rm(dir, { recursive: true, force: true });
+});
+
 test("raw 失败时自动走 jsDelivr 镜像兜底", async () => {
   const dir = await mkdtemp(join(tmpdir(), "module-data-mirror-"));
   const outDir = join(dir, "data");

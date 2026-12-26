@@ -168,8 +168,31 @@ Worker，也不经过浏览器**。
 5. **提交与归档**：确认后 `POST /repo-import/submit`（20 秒超时，JSON 含票据、会话、
    `pledge: "pledge-v3"`、Turnstile 与模块字段），随后轮询 `archiving / done / failed`
    （最长 180 秒）。Actions 校验 sha256 与大小、归档到 modules-repo 并创建仅含模块信息的审核 PR。
-   `done` 复用现有成功结果层展示 PR 链接与回执；`failed / error` 复用失败结果层与「重试」。
-   超时不等于失败：提交可能已被受理，可在「上传记录」或 `/progress` 查询，请勿重复提交。
+   `done` 复用现有成功结果层展示 PR 链接与回执；`failed / error` 复用失败结果层。
+   失败层不再对一次性票据盲目重发 submit，而是由 `api.js:decideRepoImportRetry(err, { lastState })`
+   按错误码 / HTTP 状态 / 最后已知 `status.json` 状态决定主动作：
+   - **重新获取仓库并导入（reprepare）**：`status.json` 终态 `failed/error`（含
+     `asset_changed` / `bad_payload` / 归档失败码）、`ticket_submitted`（无在途证据）、
+     `ticket_not_found` / `plan_expired` / `ticket_status_invalid` / `ticket_mismatch` / `bad_asset`
+     等一次性票据失效场景；点击后移除旧卡、用同一仓库地址重新 `prepare`，不重发旧票据 submit。
+   - **继续查询进度（poll）**：submit 超时（`repo_import_submit_timeout`，服务端可能已落
+     `submitted/archiving`）、断网且无 HTTP 响应、已受理后的轮询超时（`repo_import_pending`）、
+     以及 `ticket_submitted` 但最后状态为 `archiving/done`；该动作只轮询 `status.json`，
+     绝不重新提交。
+   - **重试提交（resubmit）**：显式瞬时错误且票据仍可提交——HTTP 429 限流、`submit_in_progress`
+     提交锁（正常持有到归档完成，异常最长 300 秒自动过期）、`ticket_unreadable`、
+     `ticket_not_ready`、其他 5xx，以及 `dispatch_failed`（新版 Worker 派发失败时已回滚 plan、
+     票据回退到提交前快照并释放提交锁，可直接重新提交）。其中人机校验 403 的按钮是
+     「重新完成校验」；所有 resubmit 分支在站点开启人机校验且令牌已收回时，点击主按钮都会
+     关闭失败层并滚动到人机校验组件，完成后需重新打开确认层（底栏「前往确认」或页面上方的
+     「上传前确认」）手动再点「确认并从仓库提交」（不会自动重发）。
+   - **重新核实身份（reauth）**：`session_required` / `ticket_forbidden` / 401；
+     **返回修改（edit）**：4xx 表单 / 归属 / 处置闸拒绝（票据在状态变更前被拒，改完可重提）；
+     **关闭（dismiss）**：`repo_import_disabled` / `too_many_tickets` 等不可重试场景。
+   主按钮之外，`poll` 动作附「重新获取仓库」次按钮作为长时间无进展时的放弃出口；
+   `ticket_submitted` 死票主走「重新获取」，同时附「继续查询进度」次按钮，避免把可能仍在归档的票据误判为死票。
+   超时不等于失败：提交可能已被受理，除失败层「继续查询进度」外，也可在右上角头像菜单的
+   「上传记录」（`#/records`）查询；网页没有独立的 `/progress` 页面，请勿重复提交。
 6. **票据与状态文件边界**：票据约 30 分钟有效；`status.json` 位于公开仓库 modules-repo 的
    公开分支，属于公开数据，不得写入会话令牌等敏感信息。常见错误码：`session_required`
    （未核实/令牌过期/UID 不一致）、`bad_repo_url`（仓库地址不合法）、`too_many_tickets`（同账号票据过多）、
@@ -181,9 +204,11 @@ Worker，也不经过浏览器**。
    `asset_changed`（Release 资产在归档时被替换，由 Actions 写入状态文件）、`plan_expired`（票据过期或已处理）。
 
 前端对应函数：`api.js` 的 `normalizeRepoInput` / `repoImportPrepare` / `repoImportChoose` /
-`repoImportSubmit` / `fetchRepoImportStatus` / `pollRepoImport`；交互状态机在 `app.js` 的
+`repoImportSubmit` / `fetchRepoImportStatus` / `pollRepoImport` / `decideRepoImportRetry`
+（失败层动作决策纯函数，`tools/selftest.mjs` 直接 import 覆盖全分支）；交互状态机在 `app.js` 的
 `startRepoImport` / `watchRepoResolve` / `onPickRepoCandidate` / `adoptRemoteReady` /
-`uploadRemoteBatch`。
+`uploadRemoteBatch` / `waitRemoteArchive`（归档轮询，首次提交与「继续查询进度」共用）/
+`resumeRemotePoll`（只读轮询恢复）/ `restartRepoImportFromFailure`（重新 prepare）/ `showFailure`。
 
 ### 资料共建与社区评议（`/edits`）
 
@@ -376,7 +401,7 @@ App 端投稿（模块页投稿对话框、模块上传页）用同一套规则�
 | 投稿口令绑「模块 ID + 整包 sha256」 | `proof.js`（与 Worker `src/proof.ts` 同一套算法的第二份）+ `app.js:intake()` 算整包哈希、`renderProof()` 现算显示串；载荷只发 `sha256` / `pledge` / `nonce`，派生串不发 —— 见第 2 节 |
 | 承诺分两层：账号级三条 + 本次级两条 | 身份页 `#ck-pledge`（90 天验一次，随 `/session/issue` 的 `pledge` 版本存档）；提交弹窗 `#layer-confirm` 只留一枚 `#ck-confirm` 确认「公开存储 / 机审判据」两条，勾上才解锁「上传」 |
 | 成功给 PR 链接 | `app.js:showSuccess()`，含「点进去看审核进度」与后续流程说明 |
-| 失败显示中文原因且能重试 | `app.js:showFailure()`：表单内容与已选文件都留着，「重试提交」直接复用 |
+| 失败显示中文原因且能重试 | `app.js:showFailure()`：本地 ZIP 批量上传保留表单与已选文件，「重试」直接复用载荷；仓库导入远程卡由 `api.js:decideRepoImportRetry()` 按错误码/票据状态分流为「重新获取仓库并导入 / 继续查询进度（只轮询）/ 重试提交 / 重新核实身份 / 返回修改 / 关闭」，不对一次性票据盲目重发 submit（见上文第 5 点） |
 | 已收录模块浏览页（MMRL） | `#view-index` + `api.js:fetchIndex()/normalizeIndex()`，搜索按 ID/名称/作者/描述过滤并高亮 |
 | 模块商店筛选与排序 | 搜索框下方 `.filters` 筛选条（`index.html` + `app.js` + `panel.css`）：风险等级多选（OR）、排除能力特征多选（勾选「联网」= 只看不联网的，缺 `autoCheck` 的模块在风险/特征筛选启用时不显示）、只看开源（`repoUrl && repoVerified && repoCoversLatest`）、作者/上传者单选下拉（按当前索引动态去重，模块数多→少再按名称）。排序下拉：默认（索引原序）/ 热度（`likes + stars`，同分先比点赞再按名称）/ 最近更新（最新版 `publishedAt` / `time` 与 `submittedAt` 的最大值，缺时间的排最后）/ 名称 A→Z。筛选与搜索之间是 AND；口径全部在 `api.js:selectModules()/moduleFacets()`（`selftest.mjs` 逐条测），`app.js` 只传状态并渲染。状态写入地址栏参数 `q / sort / risk / feat / repo / author / uploader`（`history.replaceState` 原地替换，刷新/分享可还原）；筛选筛空时给「清除筛选」出口且不查公示，搜索本身无结果才走原有的下架公示查询 |
 | 下架 / 拉黑的公示 | `#view-moderation?tab=ledger` + `api.js:fetchDispositions()/normalizeDispositions()`，读索引仓库那份 `json/dispositions.json` 原文，按 reason 分组、时间倒序。**前端不判公示**：判据在 `contrib/repo/scripts/dispositions.mjs`（推导与 CI 用同一份），这里只负责公开。读取层故意**一条都不丢**（未知 schema / kind / reason / 坏时间都标出来继续显示）—— 公示页丢掉一条就等于公示漏一项处置，而它在 CI 那份的失效方向是「读不懂就停住」，两边反着是有意的。另外浏览页搜不到时会拿这个查询去公示里精确比一次命中条件，命中就写「它不是没被投过，是被下架了」并给跳转。`by` 指针只在形状是 GitHub 评论永久链接时才渲染成链接（`api.js:byLink`，服务的是 main 上那 5 条旧记录），机器章 `ci:audit@<40hex>` 走 `api.js:bySeal` 渲染成「钉在哪一枚提交上」的文字 + 那条可复验命令（章里不带 owner/repo，拼不出能点的地址）；其它一律文本 —— 猜出来的链接等于公示页替一条它不知道去向的证据背书；这两个形状与写入端 `revoke.mjs` 的 `MACHINE_SEAL_RE` 由 selftest 逐样本比对 |
@@ -393,7 +418,7 @@ App 端投稿（模块页投稿对话框、模块上传页）用同一套规则�
 ## 4. 本地预览 / 自检
 
 ```bash
-npm test                    # selftest.mjs + node --test 三个 .test.mjs
+npm test                    # selftest.mjs + node --test 五个 .test.mjs
 npm run test:ci             # 同上，但后端源码缺失时跨仓库契约组按失败处理
 node tools/serve.mjs        # http://127.0.0.1:4321/   （PORT=xxxx 可换端口）
 node tools/build.mjs        # 复制 public/ -> dist/ ，供静态托管商当输出目录
@@ -403,7 +428,7 @@ node tools/fetch-fonts.mjs  # 换字体时才需要：重新下载 woff2 子集
 需要 **Node ≥22.6**（CI 钉 Node 24；`package.json` 的 `engines.node` 同此下限，跨仓库自检要直接 import `worker/src/proof.ts`，靠类型擦除）。站点**运行时零依赖、零框架**，但构建期有一个 devDependency `esbuild`：先跑一次 `npm ci`（仅 `npm test` / `serve.mjs` 本身不依赖它，`node tools/build.mjs` 和 CI 需要）。
 
 **测试组成**：`npm test` = `node tools/selftest.mjs` 加 `node --test` 跑 `tools/` 下的
-`coolapk-feed.test.mjs` / `module-extras.test.mjs` / `sync-module-data.test.mjs`；
+`coolapk-feed.test.mjs` / `coedit-model.test.mjs` / `markdown.test.mjs` / `module-extras.test.mjs` / `sync-module-data.test.mjs`；
 `test:ci` 只在 selftest 上多带 `--require-backend`。selftest 里那几组「跨仓库后端契约校验」要直接读
 `contrib/worker/src/index.ts` 与 `proof.ts`（候选路径含 `../contrib/...`，也可用 `WORKER_SRC` 环境变量指定）：
 检出了 contrib 才跑；缺后端源码时默认整组 skip（总结里如实报出跳过条数），`--require-backend` 下缺源码直接判失败。
@@ -528,7 +553,8 @@ modules-repo `main` 分支的 `json/` 目录（GitHub raw，失败自动依次�
 > `next_cursor` 时回落翻页；共建匿名读公共静态、登录带 `viewer=1` 取本人视角（401 直接走会话失效，
 > 不用公共静态掩盖）；举报队列校验 `schema/by/available` 不过则回落；「我的模块」传 `uid` 时用
 > `mine.json` + 本地索引拼装，缺失则回落 `/mine`。`progress.json` 目前只同步留档，网页没有独立的
-> `/progress` 消费端（提交进度经 `mine.json` 的 `subs[].pr/at` 与仓库导入状态 JSON 承载）。
+> `/progress` 页面或消费端；用户查看进度/结果的入口是右上角头像菜单的「上传记录」（hash 路由
+> `#/records`，经 `mine.json` 的 `subs[].pr/at` 与仓库导入状态 JSON 承载）。
 
 ### README / Releases 静态同步（不消耗 Worker 额度）
 

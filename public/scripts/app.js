@@ -65,6 +65,8 @@ import {
   repoImportChoose,
   repoImportSubmit,
   pollRepoImport,
+  decideRepoImportRetry,
+  REPO_IMPORT_RETRY_ACTION,
 } from "./api.js";
 import { coolapkEmojiAsset } from "./coolapk-emoji.js";
 import {
@@ -2196,7 +2198,7 @@ async function watchRepoResolve(gen, ticket, repoUrl) {
     s.phase = "error";
     showRepoStatus(
       "error",
-      "等待后台解析状态超时（120 秒内未读到 status.json）。可能是 GitHub Actions 排队较久，或镜像暂时不可达；票据仍可能在后台处理，可稍后在上传记录 / /progress 查询，或重新获取。"
+      "等待后台解析状态超时（120 秒内未读到 status.json）。可能是 GitHub Actions 排队较久，或镜像暂时不可达；票据仍可能在后台处理，可稍后在右上角头像菜单的「上传记录」查询，或重新获取。"
     );
     return;
   }
@@ -2224,7 +2226,7 @@ async function watchRepoResolve(gen, ticket, repoUrl) {
   s.phase = "error";
   showRepoStatus(
     "error",
-    "等待后台解析超时（120 秒内未得到候选或结果）：GitHub Actions 可能仍在排队、下载或解析，票据在约 30 分钟内仍有效。可稍后在上传记录 / /progress 查询，或直接重新获取。"
+    "等待后台解析超时（120 秒内未得到候选或结果）：GitHub Actions 可能仍在排队、下载或解析，票据在约 30 分钟内仍有效。可稍后在右上角头像菜单的「上传记录」查询，或直接重新获取。"
   );
 }
 
@@ -2264,7 +2266,7 @@ async function onPickRepoCandidate(candidate) {
     if (gen !== s.gen) return;
     if (!status) {
       s.phase = "error";
-      showRepoStatus("error", "等待解析结果超时（120 秒）。后台可能仍在处理，可稍后在上传记录 / /progress 查询。");
+      showRepoStatus("error", "等待解析结果超时（120 秒）。后台可能仍在处理，可稍后在右上角头像菜单的「上传记录」查询。");
       return;
     }
     if (status.state === "error") {
@@ -3282,7 +3284,7 @@ function remoteGateItems(card) {
   items.push({
     ok: true,
     note: true,
-    text: "仓库导入单独提交：不会与本地 ZIP 混批；提交后由 GitHub Actions 从 Release 取包、校验并归档到 modules-repo，同时创建审核 PR，可在上传记录或 /progress 查询结果。",
+    text: "仓库导入单独提交：不会与本地 ZIP 混批；提交后由 GitHub Actions 从 Release 取包、校验并归档到 modules-repo，同时创建审核 PR，可在右上角头像菜单的「上传记录」查询结果。",
   });
   return items;
 }
@@ -5573,7 +5575,7 @@ function openRemoteConfirm(card) {
       "p",
       "warn__queue",
       "提交后由 GitHub Actions 从该仓库 Release 下载所选资产，校验 sha256 与大小、归档到 modules-repo，并自动创建仅含模块信息的审核 PR；" +
-        "归档期间可在上传记录或 /progress 查看。仓库导入必须单独提交，不会与本地 ZIP 混批，也不消耗签名。"
+        "归档期间可在右上角头像菜单的「上传记录」查看。仓库导入必须单独提交，不会与本地 ZIP 混批，也不消耗签名。"
     )
   );
   $("#confirm-back").focus();
@@ -5894,7 +5896,17 @@ async function uploadBatch() {
 async function uploadRemoteBatch(card) {
   if (state.uploading) return;
   const uid = fieldValue("coolapkUid");
+  const v = cardValues(card);
+  // 先落 remote 批次上下文：会话缺失的兜底 showFailure 也要走仓库导入专用决策（reauth），
+  // 而不是落到本地 ZIP 的通用「重试」。
+  state.lastBatch = {
+    remote: true,
+    modules: [{ card: card.key, id: v.id }],
+    session: state.session ? state.session.token : "",
+  };
   if (!sessionFor(uid) || !state.session || !state.session.token) {
+    // 结果层（#layer-run）必须先打开，否则 showFailure 渲染进隐藏节点，用户看不到任何出口。
+    openRun("上传失败", "请先核实酷安身份");
     showFailure(
       new BackendError(
         "rejected",
@@ -5905,7 +5917,6 @@ async function uploadRemoteBatch(card) {
     );
     return;
   }
-  const v = cardValues(card);
   const payload = {
     v: 1,
     ticket: card.remote.ticket,
@@ -5930,11 +5941,6 @@ async function uploadRemoteBatch(card) {
     },
   };
   state.attempted = true;
-  state.lastBatch = {
-    remote: true,
-    modules: [{ card: card.key, id: v.id }],
-    session: state.session.token,
-  };
   state.uploading = true;
   state.batchResult = null;
   card.ack = null;
@@ -5961,53 +5967,9 @@ async function uploadRemoteBatch(card) {
     const accepted = await repoImportSubmit(payload);
     const ticket = accepted.ticket || card.remote.ticket;
     setBar(35);
-    const status = await pollRepoImport(ticket, {
-      until: (st) => ["done", "failed", "error"].includes(st.state),
-      timeoutMs: 180000,
-      mirrorPrefix: state.mirror ? mirrorPrefix() : "",
-      useMirror: Boolean(state.mirror),
-      onState: (st) => {
-        state.repoImport.status = st.state;
-        const note = {
-          queued: "已排队，等待 GitHub Actions 开始处理…",
-          resolving: "正在下载并校验 Release 资产、解析 module.prop…",
-          choose: "等待选择候选资产…",
-          ready: "解析完成，正在提交归档…",
-          archiving: "正在归档到 modules-repo 并创建审核 PR…",
-          done: "归档完成，正在整理结果…",
-          failed: "后台处理失败，正在整理原因…",
-        };
-        if (st.state === "queued") setBar(20);
-        else if (st.state === "resolving") setBar(55);
-        else if (st.state === "ready") setBar(70);
-        else if (st.state === "archiving") setBar(85);
-        else if (st.state === "done") setBar(100);
-        setRunNote(note[st.state] || `后台状态：${st.state}`);
-      },
-    });
-    if (!status) {
-      // 超时不等于失败：提交可能已被受理，归档在 Actions 侧继续，/progress 仍可查。
-      throw new BackendError(
-        "network",
-        "后台归档仍在进行，等待状态文件超时（最长 180 秒）。提交已被服务端受理，请勿重复提交；可稍后在「上传记录」或 /progress 查看归档与审核 PR 结果。",
-        "",
-        { code: "repo_import_pending", owner: "us" }
-      );
-    }
-    if (status.state === "failed" || status.state === "error") {
-      throw repoStatusToError(status);
-    }
-    if (status.state !== "done") {
-      // 超时最后一拍仍停在 archiving/ready 等非终态：同样按「已受理、稍后查」处理，不能当成功。
-      throw new BackendError(
-        "network",
-        "后台归档仍在进行（当前状态：" +
-          (status.state || "未知") +
-          "），等待完成超时（最长 180 秒）。提交已被服务端受理，请勿重复提交；可稍后在「上传记录」或 /progress 查看归档与审核 PR 结果。",
-        "",
-        { code: "repo_import_pending", owner: "us" }
-      );
-    }
+    // 轮询与终态/超时错误统一走 waitRemoteArchive：失败层「继续查询进度」复用同一套只读逻辑，
+    // 不会再发一次 submit。
+    const status = await waitRemoteArchive(ticket, { setBar, setRunNote });
     setBar(100);
     card.ack = { id: v.id, sha256: status.sha256 || card.zipSha, assetName: card.remote.assetName };
     state.batchResult = {
@@ -6053,13 +6015,71 @@ function repoStatusToError(status) {
   const known = repoImportErrorText(code);
   const message = known
     ? `${known.text}${status.message ? ` 后台说明：「${status.message}」` : ""}`
-    : (status && status.message) || "仓库导入在后台处理失败，请稍后重试，或在 /progress 查看详情。";
+    : (status && status.message) || "仓库导入在后台处理失败，请稍后重试，或在右上角头像菜单的「上传记录」查看详情。";
   return new BackendError(
     "rejected",
     message,
     JSON.stringify({ state: status.state, code, message: status.message || "" }),
     { code, owner: known ? known.owner : "us" }
   );
+}
+
+/** 归档段轮询的进度文案与进度条档位（首次提交与失败层「继续查询进度」共用一份）。 */
+const REMOTE_POLL_NOTES = {
+  queued: "已排队，等待 GitHub Actions 开始处理…",
+  resolving: "正在下载并校验 Release 资产、解析 module.prop…",
+  choose: "等待选择候选资产…",
+  ready: "解析完成，正在提交归档…",
+  archiving: "正在归档到 modules-repo 并创建审核 PR…",
+  done: "归档完成，正在整理结果…",
+  failed: "后台处理失败，正在整理原因…",
+};
+const REMOTE_POLL_BARS = { queued: 20, resolving: 55, ready: 70, archiving: 85, done: 100 };
+
+/**
+ * 轮询归档终态（done/failed/error），最长 180 秒。
+ * - done：返回归一化 status；
+ * - failed/error：抛 repoStatusToError 构造的 BackendError（detail 里带 state/code，供决策函数判终态）；
+ * - 超时未读到 / 最后一拍仍是非终态：抛 code=repo_import_pending 的 network 错误——
+ *   提交可能已受理，调用方（失败层决策）据此只恢复轮询，不重发 submit。
+ * 纯读取 status.json（GitHub raw / 镜像），不经过 Worker，也不会产生新的 submit。
+ */
+async function waitRemoteArchive(ticket, { setBar = () => {}, setRunNote = () => {} } = {}) {
+  const status = await pollRepoImport(ticket, {
+    until: (st) => ["done", "failed", "error"].includes(st.state),
+    timeoutMs: 180000,
+    mirrorPrefix: state.mirror ? mirrorPrefix() : "",
+    useMirror: Boolean(state.mirror),
+    onState: (st) => {
+      state.repoImport.status = st.state;
+      if (REMOTE_POLL_BARS[st.state]) setBar(REMOTE_POLL_BARS[st.state]);
+      setRunNote(REMOTE_POLL_NOTES[st.state] || `后台状态：${st.state}`);
+    },
+  });
+  if (!status) {
+    // 超时不等于失败：提交可能已被受理，归档在 Actions 侧继续，上传记录（#/records）仍可查。
+    throw new BackendError(
+      "network",
+      "后台归档仍在进行，等待状态文件超时（最长 180 秒）。提交已被服务端受理，请勿重复提交；可点「继续查询进度」再次读取，或稍后在右上角头像菜单的「上传记录」查看归档与审核 PR 结果。",
+      "",
+      { code: "repo_import_pending", owner: "us" }
+    );
+  }
+  if (status.state === "failed" || status.state === "error") {
+    throw repoStatusToError(status);
+  }
+  if (status.state !== "done") {
+    // 超时最后一拍仍停在 archiving/ready 等非终态：同样按「已受理、稍后查」处理，不能当成功。
+    throw new BackendError(
+      "network",
+      "后台归档仍在进行（当前状态：" +
+        (status.state || "未知") +
+        "），等待完成超时（最长 180 秒）。提交已被服务端受理，请勿重复提交；可点「继续查询进度」再次读取，或稍后在右上角头像菜单的「上传记录」查看归档与审核 PR 结果。",
+      "",
+      { code: "repo_import_pending", owner: "us" }
+    );
+  }
+  return status;
 }
 
 /** 失败原因一律用服务端原话（api.js 已经把 error/message/reason/detail 都捞出来了）。 */
@@ -6117,6 +6137,103 @@ function retryBatch() {
   }
   if (remote) return uploadRemoteBatch(remote);
   uploadBatch();
+}
+
+/**
+ * 失败层「继续查询进度」（决策 action=poll）：只轮询现有票据的 status.json，
+ * 绝不重新调用 /repo-import/submit。用于 submit 超时/网络中断（可能已落 submitted/archiving）、
+ * repo_import_pending、ticket_submitted 但最后状态显示在途等场景。
+ * 轮询到终态后复用同一套成功/失败结果层；失败时重新走 decideRepoImportRetry 决定下一步。
+ */
+async function resumeRemotePoll(card) {
+  if (state.uploading) return;
+  const ticket = (card && card.remote && card.remote.ticket) || state.repoImport.ticket || "";
+  if (!/^[0-9a-f]{32}$/.test(ticket)) {
+    // 连有效票据都没有（卡片异常/已被移除）：只能重新 prepare。
+    restartRepoImportFromFailure(card);
+    return;
+  }
+  state.uploading = true;
+  state.batchResult = null;
+  renderQueue();
+  openRun("正在查询仓库导入进度", "正在读取后台归档状态（不会重新提交）…");
+
+  const helpP = $("#run-progress .field__help");
+  const helpOld = helpP ? helpP.textContent : "";
+  const setRunNote = (text) => {
+    if (helpP) helpP.textContent = text;
+    const bytes = $("#run-bytes");
+    if (bytes) bytes.textContent = text;
+  };
+  const setBar = (pct) => {
+    const fill = $("#run-fill");
+    const pctEl = $("#run-pct");
+    if (fill) fill.style.width = `${pct}%`;
+    if (pctEl) pctEl.textContent = `${pct}%`;
+  };
+
+  try {
+    const status = await waitRemoteArchive(ticket, { setBar, setRunNote });
+    setBar(100);
+    const v = cardValues(card);
+    card.ack = { id: v.id, sha256: status.sha256 || card.zipSha, assetName: card.remote.assetName };
+    state.batchResult = {
+      ok: true,
+      remote: true,
+      pr: (status.result && status.result.pr) || "",
+      modules: [
+        {
+          id: v.id,
+          versionCode: v.versionCode,
+          sha256: status.sha256 || card.zipSha,
+          assetName: card.remote.assetName,
+        },
+      ],
+      at: Date.now(),
+    };
+    dropTurnstileToken();
+    resetTurnstileWidget();
+    showSuccess(state.batchResult);
+  } catch (err) {
+    state.batchResult = {
+      ok: false,
+      reason: failReason(err),
+      code: errCode(err),
+      owner: errOwner(err),
+      remote: true,
+    };
+    dropTurnstileToken();
+    resetTurnstileWidget();
+    showFailure(err);
+  } finally {
+    if (helpP) helpP.textContent = helpOld;
+    state.uploading = false;
+    renderQueue();
+    renderProof();
+    refreshGate();
+  }
+}
+
+/**
+ * 失败层「重新获取仓库并导入」（决策 action=reprepare）：一次性票据已终态/失效时，
+ * 移除旧远程卡、复位仓库导入状态，用同一仓库地址重新走 prepare → 选包 → ready 入队。
+ * 绝不重发旧票据的 submit；旧票据若仍在后台收尾，其结果仍可在右上角头像菜单的「上传记录」（#/records）查看。
+ */
+function restartRepoImportFromFailure(card) {
+  const repoUrl =
+    (card && card.remote && card.remote.repoUrl) || state.repoImport.repoUrl || "";
+  closeRun();
+  if (card && state.cards.includes(card)) dropCard(card);
+  // dropCard 在「仍有远程卡」时不会复位；这里显式再复位一次，确保 gen/票据/候选/状态行干净。
+  resetRepoImportState({ clearUrl: false });
+  const input = $("#repo-url");
+  if (input) input.value = repoUrl;
+  if (repoUrl) {
+    // 身份仍有效时会直接重新 prepare；会话失效则 startRepoImport 自己弹身份核实引导。
+    startRepoImport();
+  } else if (input) {
+    input.focus();
+  }
 }
 
 function resultBody() {
@@ -6235,7 +6352,7 @@ function showRemoteSuccess(res) {
 
   const ul = node("ul", "next");
   for (const text of [
-    "审核 PR 合并后，模块才会进入模块商店；审核进度可在「上传记录」或 /progress 查询。",
+    "审核 PR 合并后，模块才会进入模块商店；审核进度可在右上角头像菜单的「上传记录」查询。",
     "新模块与更新使用同一套自动检查，通过后自动收录。更新额外校验发布者身份：仅原作者可发布。",
     "本次使用已核实身份的 90 天会话令牌，酷安签名未被修改；仓库导入不会在本机留下 ZIP 文件。",
     "若归档后又替换了 Release 资产，服务端会在提交阶段按校验值拦截（asset_changed），需重新获取候选。",
@@ -6346,7 +6463,16 @@ function showFailure(err) {
     proofRotated = true;
   }
 
-  if (err instanceof BackendError && (err.kind === "network" || err.kind === "not-configured")) {
+  // 仓库导入失败层按「错误码 + HTTP 状态 + 最后已知 status.json 状态」决定主动作：
+  // 一次性票据终态/失效 → 重新 prepare；超时/可能已受理 → 只轮询；瞬时错误 → 才允许重发 submit。
+  // 本地 ZIP 批量上传不走这套，仍用下面的通用归属提示与「重试」。
+  const remoteDecision = remoteFail
+    ? decideRepoImportRetry(err, { lastState: state.repoImport.status })
+    : null;
+
+  if (remoteDecision) {
+    box.append(node("p", null, remoteDecision.hint));
+  } else if (err instanceof BackendError && (err.kind === "network" || err.kind === "not-configured")) {
     const hint = node("p");
     hint.append(
       "此类失败通常无需修改内容：需要本站处理（服务端未正常响应）。"
@@ -6357,9 +6483,7 @@ function showFailure(err) {
       node(
         "p",
         null,
-        remoteFail
-          ? "此错误无需修改仓库地址或模块信息：请稍后重试；若仍失败，请将本页信息与票据号反馈给站点。仓库卡片会保留，可直接点「重试」。"
-          : "此错误无需修改安装包：包、字段与签名均无需改动。请稍后重试；若仍失败，请将本页信息反馈给站点。表单与已选安装包会保留。"
+        "此错误无需修改安装包：包、字段与签名均无需改动。请稍后重试；若仍失败，请将本页信息反馈给站点。表单与已选安装包会保留。"
       )
     );
   } else {
@@ -6367,9 +6491,7 @@ function showFailure(err) {
       node(
         "p",
         null,
-        remoteFail
-          ? "仓库导入卡片与已填信息会保留，修改后可直接重试；若提示票据过期或 Release 资产已变更，请移除该卡片后重新「从仓库获取」。"
-          : "表单与已选安装包会保留，修改后可直接重试本次上传，无需重新填写或选择文件。"
+        "表单与已选安装包会保留，修改后可直接重试本次上传，无需重新填写或选择文件。"
       )
     );
   }
@@ -6387,6 +6509,80 @@ function showFailure(err) {
     );
 
   const ft = $("#run-ft");
+  // 失败层可能在同一次打开内被「继续查询进度」再次触发（openRun 已清过一次）；
+  // 这里渲染前再清一次，保证任何调用路径下按钮都不会堆叠。
+  ft.textContent = "";
+  if (remoteDecision) {
+    // —— 仓库导入：主动作随决策变化，绝不再无条件重发一次性票据的 submit ——
+    const action = remoteDecision.action;
+    const remote = remoteCard();
+    const closeAndFocusForm = () => {
+      closeRun();
+      $("#f-id").focus();
+    };
+    if (action === REPO_IMPORT_RETRY_ACTION.DISMISS) {
+      // 功能未开启 / 票据数达上限：没有可重试动作，只给关闭。
+      const close = node("button", "btn btn--go", remoteDecision.button);
+      close.type = "button";
+      close.addEventListener("click", closeRun);
+      ft.append(close);
+      return;
+    }
+    const primary = node("button", "btn btn--go", remoteDecision.button);
+    primary.type = "button";
+    primary.addEventListener("click", () => {
+      if (action === REPO_IMPORT_RETRY_ACTION.RESUBMIT) {
+        // 仍走 retryBatch：那里保留 Turnstile 令牌检查与 uploadRemoteBatch 重发逻辑。
+        retryBatch();
+      } else if (action === REPO_IMPORT_RETRY_ACTION.POLL) {
+        if (remote) resumeRemotePoll(remote);
+        else restartRepoImportFromFailure(null);
+      } else if (action === REPO_IMPORT_RETRY_ACTION.REPREPARE) {
+        restartRepoImportFromFailure(remote);
+      } else if (action === REPO_IMPORT_RETRY_ACTION.REAUTH) {
+        closeRun();
+        if (typeof openAuthPrompt === "function") openAuthPrompt();
+      } else if (action === REPO_IMPORT_RETRY_ACTION.EDIT) {
+        // EDIT：返回表单修改。
+        closeAndFocusForm();
+      } else {
+        // 未知动作兜底：关闭弹层，避免出现点了没反应的主按钮。
+        closeRun();
+      }
+    });
+    ft.append(primary);
+    // 次按钮：决策可显式给 secondary（poll↔reprepare 互为退路）；否则 EDIT 给「关闭」，
+    // 其余动作保留「返回修改」退路。
+    const secondary = remoteDecision.secondary;
+    const ghostLabel = secondary
+      ? secondary.button
+      : action === REPO_IMPORT_RETRY_ACTION.EDIT
+        ? "关闭"
+        : "返回修改";
+    const ghost = node("button", "btn btn--ghost", ghostLabel);
+    ghost.type = "button";
+    ghost.addEventListener("click", () => {
+      if (secondary) {
+        if (secondary.action === REPO_IMPORT_RETRY_ACTION.POLL) {
+          if (remote) resumeRemotePoll(remote);
+          else restartRepoImportFromFailure(null);
+        } else if (secondary.action === REPO_IMPORT_RETRY_ACTION.REPREPARE) {
+          restartRepoImportFromFailure(remote);
+        } else if (secondary.action === REPO_IMPORT_RETRY_ACTION.REAUTH) {
+          closeRun();
+          if (typeof openAuthPrompt === "function") openAuthPrompt();
+        } else {
+          closeRun();
+        }
+        return;
+      }
+      if (action === REPO_IMPORT_RETRY_ACTION.EDIT) closeRun();
+      else closeAndFocusForm();
+    });
+    ft.append(ghost);
+    return;
+  }
+
   const retry = node("button", "btn btn--go", n > 1 ? `重试本次上传（${n} 个）` : "重试");
   retry.type = "button";
   retry.addEventListener("click", () => retryBatch());

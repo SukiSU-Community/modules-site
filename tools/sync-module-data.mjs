@@ -332,7 +332,16 @@ export async function syncModuleData({
         attemptUnchanged += 1;
         continue;
       }
-      const { buf } = await fetchRepoBytes(fetchImpl, rBase, mirrors, key, `公共投影 ${rel}`);
+      let { buf } = { buf: null };
+      try {
+        ({ buf } = await fetchRepoBytes(fetchImpl, rBase, mirrors, key, `公共投影 ${rel}`));
+      } catch (e) {
+        // 合并瞬间新清单已可见、文件还没在所有镜像落地（全源 404/超时）也属于同一类快照竞态：
+        // 不吞错，只是交给外层重拉清单再试；连续失败到上限仍抛原错误（旧快照保持不动）。
+        const msg = e instanceof Error ? e.message : String(e);
+        mismatch = `公共投影文件拉取失败：${rel}（${msg}）`;
+        break;
+      }
       if (buf.length !== entry.bytes || sha256Hex(buf) !== entry.sha256) {
         mismatch = `公共投影校验失败（sha256/bytes 与 manifest 不符）：${rel}`;
         break;

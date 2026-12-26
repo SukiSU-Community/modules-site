@@ -17,6 +17,9 @@ export class BackendError extends Error {
     // 放这儿是因为 app.js 的失败格要说清「这一句该谁去修」，而不是因为它好取。
     this.code = extra && typeof extra.code === "string" ? extra.code : "";
     this.owner = (extra && extra.owner) || "unknown";
+    // 实际 HTTP 状态码（网络层失败为 0）：仓库导入失败层要区分 429/409/5xx 与一次性票据错误，
+    // 不能只凭文案猜。backendFailure 统一透传；其余构造点缺省 0。
+    this.status = extra && Number.isFinite(Number(extra.status)) ? Number(extra.status) : 0;
   }
 }
 
@@ -723,7 +726,7 @@ export const REPO_IMPORT_ERROR_TEXT = {
   },
   dispatch_failed: {
     owner: "us",
-    text: "后台任务调度失败：服务端没能启动 GitHub Actions 解析任务（GitHub 限流或网络抖动都可能导致）。请稍后重试；若反复出现，请把本提示发给站点维护者。",
+    text: "后台任务调度失败：服务端没能启动 GitHub Actions 解析任务（GitHub 限流或网络抖动都可能导致）。服务端已回滚本次提交并释放提交锁，票据仍可提交；请点「重试提交」重新发起，若反复出现，请把本提示发给站点维护者。",
   },
   ticket_mismatch: {
     owner: "you",
@@ -791,7 +794,7 @@ function backendFailure(status, json, body, scene = "upload") {
     "rejected",
     `${detail}${reason ? `。服务端原话：「${reason}」` : `（HTTP ${status}，服务端未提供原因）`}`,
     body,
-    { code, owner: known ? known.owner : status >= 500 ? "us" : "unknown" }
+    { code, owner: known ? known.owner : status >= 500 ? "us" : "unknown", status }
   );
 }
 
@@ -1987,11 +1990,324 @@ export function repoImportErrorText(code) {
   return REPO_IMPORT_ERROR_TEXT[c] || SUBMIT_ERROR_TEXT[c] || null;
 }
 
+/* ─────────────────────────────────────────────────────────────────────────────
+ * 仓库导入失败层「下一步动作」决策（P3：禁止对一次性票据盲目重发 submit）
+ *
+ * 背景：/repo-import/submit 的票据是一次性的——Worker 在 submit 末尾把票据置为 submitted，
+ * 重复 submit 一律 409 ticket_submitted；status.json 的 failed/error 也是终态；票据约 30 分钟
+ * 过期（ticket_not_found / plan_expired）。失败层原来只有一个「重试」按钮，无条件重发 submit，
+ * 对终态/失效票据只会反复撞同一面墙。这里把「按错误码 + HTTP 状态 + 最后已知 status.json 状态
+ * 决定动作」抽成纯函数，app.js 的失败层只负责渲染与执行；tools/selftest.mjs 直接 import 本函数
+ * 覆盖全部分支。
+ *
+ * 动作语义：
+ *   poll      只恢复轮询 status.json（GET，只读），绝不重发 submit：submit 超时/网络中断但服务端
+ *             可能已落 submitted/archiving、已受理后的轮询超时、ticket_submitted 且最后状态是
+ *             archiving/done。
+ *   resubmit  票据仍可提交的显式瞬时错误：429 限流、submit_in_progress 短锁、ticket_unreadable、
+ *             ticket_not_ready、人机校验 403、其他 5xx（Worker 在票据置 submitted 前的失败），
+ *             以及 dispatch_failed（新版 Worker 派发失败已回滚 plan/票据并释锁，票据可直接重提）。
+ *   reprepare 一次性票据已死/失效：status.json failed/error 终态（asset_changed/bad_payload/
+ *             归档失败等）、ticket_submitted（无在途证据）、ticket_not_found、plan_expired、
+ *             ticket_status_invalid、ticket_mismatch、bad_asset。
+ *   reauth    会话缺失/过期/UID 不符（session_required / ticket_forbidden / 401）：先重新核实身份。
+ *   edit      票据在状态变更前被业务/表单/归属/处置闸拒绝（4xx 无终态码）：返回修改后可重提。
+ *   dismiss   不适合重试（repo_import_disabled / too_many_tickets）：只给关闭出口。
+ * ───────────────────────────────────────────────────────────────────────────── */
+export const REPO_IMPORT_RETRY_ACTION = Object.freeze({
+  POLL: "poll",
+  RESUBMIT: "resubmit",
+  REPREPARE: "reprepare",
+  REAUTH: "reauth",
+  EDIT: "edit",
+  DISMISS: "dismiss",
+});
+
+/** status.json 的两个终态（resolve 段 error 与 archive 段 failed）。 */
+const REPO_TERMINAL_STATUS_STATES = new Set(["failed", "error"]);
+
+/**
+ * @param {object|Error} err BackendError 或同形状普通对象（code/kind/status/detail/message）。
+ * @param {object} [context] 额外上下文：lastState 为最后一次轮询到的 status.json state；
+ *   statusState/statusCode 可直接传入；也兼容把它们放在 err 上。
+ * @returns {{action:string, code:string, status:number, statusState:string, statusCode:string,
+ *   lastState:string, reason:string, button:string, hint:string,
+ *   secondary:{action:string, button:string}|null}}
+ */
+export function decideRepoImportRetry(err, context = {}) {
+  // 注意：不能用 { ...err } 展开——Error 的 message 是不可枚举自有属性，展开会丢掉，
+  // 而人机校验等分支要靠 message/detail 文案识别。这里直接读属性，context 覆盖 err 同名字段。
+  const e = err && typeof err === "object" ? err : {};
+  const ctx = context && typeof context === "object" ? context : {};
+  const pick = (key) => (ctx[key] !== undefined ? ctx[key] : e[key]);
+  const code = repoAsStr(pick("code")).trim();
+  const kind = repoAsStr(pick("kind")).trim();
+  const status = Number(pick("status")) || 0;
+  const message = repoAsStr(pick("message"));
+  const detail = pick("detail");
+  const lastState = repoAsStr(pick("lastState")).trim().toLowerCase();
+  let statusState = repoAsStr(pick("statusState") || pick("state")).trim().toLowerCase();
+  let statusCode = repoAsStr(pick("statusCode")).trim();
+  // repoStatusToError 把 {state, code, message} 序列化进 detail，这里统一捞出来，
+  // 这样调用方只传一个 BackendError 也能判终态。
+  if ((!statusState || !statusCode) && typeof detail === "string" && detail.trim().startsWith("{")) {
+    try {
+      const d = JSON.parse(detail);
+      statusState = statusState || repoAsStr(d.state).trim().toLowerCase();
+      statusCode = statusCode || repoAsStr(d.code).trim();
+    } catch {
+      /* detail 不是 JSON（网关 HTML 等）：忽略，走状态码/兜底分支 */
+    }
+  }
+  const haystack = `${code} ${statusCode} ${kind} ${message} ${typeof detail === "string" ? detail : ""}`;
+
+  const answer = (action, button, hint, reason, secondary = null) => {
+    // 次动作（失败层第二个按钮）：
+    // - poll 主动作时给「重新获取仓库」作为放弃轮询的出口（轮询长时间卡在 ready 时用）；
+    // - ticket_submitted 死票主动作是 reprepare，但归档可能其实还在跑，补一个「继续查询进度」。
+    let sec = secondary;
+    if (!sec && action === REPO_IMPORT_RETRY_ACTION.POLL) {
+      sec = { action: REPO_IMPORT_RETRY_ACTION.REPREPARE, button: "重新获取仓库" };
+    }
+    if (!sec && action === REPO_IMPORT_RETRY_ACTION.REPREPARE && reason === "ticket_submitted_dead") {
+      sec = { action: REPO_IMPORT_RETRY_ACTION.POLL, button: "继续查询进度" };
+    }
+    // 所有 resubmit 失败（403 人机校验分支自己已写明）都走 retryBatch：若站点开启 Turnstile，
+    // 上传失败时令牌已被收回，点击主按钮会 closeRun + 滚动到校验组件并 return，不会自动重发；
+    // 校验通过后需用户回确认层手动再点「确认并上传」。统一补这句，避免按钮/hint 暗示自动续跑。
+    const finalHint =
+      action === REPO_IMPORT_RETRY_ACTION.RESUBMIT && reason !== "turnstile"
+        ? `${hint}若站点已开启人机校验，点击后会先关闭本层并滚动到人机校验组件；完成校验后请重新打开确认层（点底栏「前往确认」或页面上方的「上传前确认」），再点「确认并从仓库提交」（票据仍有效，不会自动重发）。`
+        : hint;
+    return {
+      action,
+      code,
+      status,
+      statusState,
+      statusCode,
+      lastState,
+      reason,
+      button,
+      hint: finalHint,
+      secondary: sec,
+    };
+  };
+
+  // 1) status.json 明确终态 failed/error：票据生命周期已结束，任何 submit 重发都无意义。
+  if (REPO_TERMINAL_STATUS_STATES.has(statusState)) {
+    const assetChanged = statusCode === "asset_changed";
+    return answer(
+      REPO_IMPORT_RETRY_ACTION.REPREPARE,
+      "重新获取仓库并导入",
+      assetChanged
+        ? "归档时发现 Release 资产在你选择之后被重新上传或替换（asset_changed），本次已中止且不会创建 PR。请重新获取该仓库，确认选到最新资产后再提交。"
+        : `后台已给出终态失败（${statusCode || statusState}）：这张一次性票据不能再提交，重试只会被拒绝。请重新获取该仓库的候选包，模块信息会在解析后自动回填；旧票据若仍有后台收尾，可在上传记录查看。`,
+      "terminal_status"
+    );
+  }
+
+  // 2) 已受理后的轮询超时 / submit 请求超时 / 无 HTTP 响应的网络中断：
+  //    服务端可能已经把票据置为 submitted 并派发归档，先只读轮询，绝不盲目重发 submit。
+  if (kind === "not-configured") {
+    return answer(
+      REPO_IMPORT_RETRY_ACTION.DISMISS,
+      "关闭",
+      "站点后端地址尚未配置（config.js 的 API_BASE 为空），仓库导入无法发起。这不是票据问题，配置好后端并刷新页面后再试。",
+      "not_configured"
+    );
+  }
+  if (
+    code === "repo_import_pending" ||
+    code === "repo_import_submit_timeout" ||
+    (kind === "network" && status === 0)
+  ) {
+    if (code === "repo_import_pending" || lastState === "archiving" || lastState === "done") {
+      return answer(
+        REPO_IMPORT_RETRY_ACTION.POLL,
+        "继续查询进度",
+        "提交已被服务端受理，后台归档可能仍在进行。此操作只读取 status.json 查询进度，不会重新提交；查到 done / failed 后会自动给出结果。",
+        "accepted_pending"
+      );
+    }
+    return answer(
+      REPO_IMPORT_RETRY_ACTION.POLL,
+      "继续查询进度",
+      "提交请求超时或网络中断，但服务端可能已经受理并开始归档。请先点「继续查询进度」读取后台状态，不要重复提交；若后台始终停在 ready，再重新获取。",
+      "ambiguous_submit"
+    );
+  }
+
+  // 3) Worker 票据生命周期码（repo-import.ts）。
+  if (code === "ticket_submitted") {
+    // 有在途证据（轮询见过 archiving/done）时先查进度，避免把正在归档的票据误判成死票。
+    if (lastState === "archiving" || lastState === "done") {
+      return answer(
+        REPO_IMPORT_RETRY_ACTION.POLL,
+        "继续查询进度",
+        "这张票据已经提交，后台可能正在归档。请直接查询进度；重复提交会被服务端以 ticket_submitted 拒绝。",
+        "ticket_submitted_inflight"
+      );
+    }
+    return answer(
+      REPO_IMPORT_RETRY_ACTION.REPREPARE,
+      "重新获取仓库并导入",
+      "这张票据已经提交过或已完结（ticket_submitted），不能重复 submit。请重新获取一张新票据；若你确认后台归档其实仍在进行，请点「继续查询进度」。",
+      "ticket_submitted_dead"
+    );
+  }
+  if (code === "dispatch_failed") {
+    // 新版 Worker 在派发 archive 失败时会回滚本次提交：删 plan、票据回退到提交前快照并释放提交锁，
+    // 因此票据仍可重新提交（不是 submitted 状态，不需要先轮询）。
+    return answer(
+      REPO_IMPORT_RETRY_ACTION.RESUBMIT,
+      "重试提交",
+      "归档任务调度失败（dispatch_failed）。服务端已回滚本次提交并释放票据提交锁，票据仍处于可提交状态；请点「重试提交」重新发起。若反复失败，稍后再试或重新获取仓库。",
+      "dispatch_rolled_back"
+    );
+  }
+  if (code === "ticket_not_found") {
+    return answer(
+      REPO_IMPORT_RETRY_ACTION.REPREPARE,
+      "重新获取仓库并导入",
+      "服务端找不到这张票据：它可能已过期（约 30 分钟）、被清理，或页面停留太久（ticket_not_found）。请重新从仓库获取。",
+      "ticket_not_found"
+    );
+  }
+  if (code === "plan_expired") {
+    return answer(
+      REPO_IMPORT_RETRY_ACTION.REPREPARE,
+      "重新获取仓库并导入",
+      "这张票据的导入计划已过期或已被处理（plan_expired），不能再提交。请重新从仓库获取并选择候选包。",
+      "plan_expired"
+    );
+  }
+  if (code === "ticket_status_invalid") {
+    return answer(
+      REPO_IMPORT_RETRY_ACTION.REPREPARE,
+      "重新获取仓库并导入",
+      "后台写出的状态文件内容不完整或格式不正确（ticket_status_invalid）。请重新获取仓库；若反复出现，请把票据号反馈给站点维护者。",
+      "ticket_status_invalid"
+    );
+  }
+  if (code === "ticket_mismatch") {
+    return answer(
+      REPO_IMPORT_RETRY_ACTION.REPREPARE,
+      "重新获取仓库并导入",
+      "提交的模块 ID / 版本代号 / 校验值与后台解析结果不一致（ticket_mismatch）。请不要手改只读字段，重新获取候选后再提交。",
+      "ticket_mismatch"
+    );
+  }
+  if (code === "bad_asset") {
+    return answer(
+      REPO_IMPORT_RETRY_ACTION.REPREPARE,
+      "重新获取仓库并导入",
+      "所选 Release 候选资产不合法（bad_asset，需要带 releaseId / assetId 的 .zip 资产）。请重新获取并在候选列表里选择一个模块 ZIP。",
+      "bad_asset"
+    );
+  }
+  if (code === "ticket_forbidden" || code === "session_required" || status === 401) {
+    return answer(
+      REPO_IMPORT_RETRY_ACTION.REAUTH,
+      "重新核实身份",
+      "仓库导入要求使用与当前酷安 UID 一致的 90 天会话令牌；当前令牌缺失、已过期，或酷安 UID 与发起时不一致。请先完成身份核实，再重新获取仓库。",
+      "session_or_forbidden"
+    );
+  }
+  if (code === "repo_import_disabled") {
+    return answer(
+      REPO_IMPORT_RETRY_ACTION.DISMISS,
+      "关闭",
+      "服务端暂时没有开启仓库导入（缺少归档所需配置，repo_import_disabled）。这不是票据问题，重试或重新获取都不会成功，请稍后再试或反馈站点维护者。",
+      "disabled"
+    );
+  }
+  if (code === "too_many_tickets") {
+    return answer(
+      REPO_IMPORT_RETRY_ACTION.DISMISS,
+      "关闭",
+      "同一酷安账号 30 分钟内的仓库导入票据已达上限（最多 5 张，含已完成/失败的票据）。请先完成或等待旧票据过期，再发起新的获取。",
+      "ticket_cap"
+    );
+  }
+
+  // 4) 显式瞬时错误：请求在票据状态变更前被拒，票据仍可提交。
+  if (code === "submit_in_progress") {
+    return answer(
+      REPO_IMPORT_RETRY_ACTION.RESUBMIT,
+      "重试提交",
+      "同一模块的上一次提交还在服务端提交锁中（submit_in_progress）。正常情况下锁会一直持有到后台归档完成并由 complete 回调释放；若中途异常，最多 300 秒（5 分钟）自动过期。请稍等片刻再点「重试提交」，不要连续点击。",
+      "lock_busy"
+    );
+  }
+  if (code === "ticket_unreadable") {
+    return answer(
+      REPO_IMPORT_RETRY_ACTION.RESUBMIT,
+      "重试提交",
+      "服务端暂时读不到后台状态文件（GitHub raw 或加速镜像抖动，ticket_unreadable）。票据仍然有效，稍后重试提交即可。",
+      "status_unreadable"
+    );
+  }
+  if (code === "ticket_not_ready") {
+    return answer(
+      REPO_IMPORT_RETRY_ACTION.RESUBMIT,
+      "重试提交",
+      "后台解析还没完成（状态尚未到 ready，ticket_not_ready），票据仍有效。可稍等几秒后重试提交；若长时间不就绪，请重新获取候选。",
+      "not_ready"
+    );
+  }
+  // Worker 的 Turnstile 失败响应只有 {ok:false,error}，没有 code；按 403 + 文案识别。
+  if (status === 403 && /人机校验|turnstile/i.test(haystack)) {
+    return answer(
+      REPO_IMPORT_RETRY_ACTION.RESUBMIT,
+      "重新完成校验",
+      "人机校验未通过，或校验令牌已被一次性消费。点击后会关闭本层并滚动到人机校验组件；请重新完成校验，通过后请重新打开确认层（点底栏「前往确认」或页面上方的「上传前确认」），再点「确认并从仓库提交」（票据仍有效，不会自动重发）。",
+      "turnstile"
+    );
+  }
+  if (status === 429 || code === "rate_limited") {
+    return answer(
+      REPO_IMPORT_RETRY_ACTION.RESUBMIT,
+      "重试提交",
+      "服务端限流（HTTP 429）：请稍等一两分钟再点「重试提交」，不要连续点击；限流通常按 IP 每小时计数。",
+      "rate_limited"
+    );
+  }
+  if (status >= 500) {
+    return answer(
+      REPO_IMPORT_RETRY_ACTION.RESUBMIT,
+      "重试提交",
+      "服务端临时错误（HTTP 5xx）。除「归档调度失败」等已单独识别的情况外，这类错误发生在票据置为 submitted 之前，票据仍可提交；稍后重试即可，反复出现请把票据号反馈给站点。",
+      "server_5xx"
+    );
+  }
+
+  // 5) 其余 4xx：表单字段、来源/仓库、归属、处置台账等业务闸拒绝，票据在变更前被拒，
+  //    返回修改后用同一张票据重新提交即可；不盲目重发原 payload。
+  if (status >= 400) {
+    return answer(
+      REPO_IMPORT_RETRY_ACTION.EDIT,
+      "返回修改",
+      "服务端在票据进入归档前拒绝了本次提交（表单字段、来源/源码仓库、归属或处置校验等），票据仍然有效。请点「返回修改」按服务端说明调整后重新提交，无需重新获取仓库。",
+      "client_validation"
+    );
+  }
+
+  // 6) 没有任何状态码的未知错误：不替用户猜，也不盲目重发 submit，先回表单/关闭。
+  return answer(
+    REPO_IMPORT_RETRY_ACTION.EDIT,
+    "返回修改",
+    "暂无法判断该错误是否允许直接重试。为避免对一次性票据重复提交，请先返回检查表单与票据状态；若确认后台仍在处理，可关闭本层后在上传记录中查询。",
+    "unknown"
+  );
+}
+
 /**
  * 仓库导入三个 JSON POST 的共用通道：
  * 超时 / 断网 / 非 2xx（统一 backendFailure 映射，含仓库导入码表）/ 200 但 ok!==true。
+ * timeoutOptions.code 会挂到超时错误上（submit 用它区分「POST 超时、可能已落库」，
+ * 失败层据此只恢复轮询，而不是盲目重发 submit）；timeoutOptions.message 可定制超时文案。
  */
-async function postRepoImport(path, payload, timeoutMs) {
+async function postRepoImport(path, payload, timeoutMs, timeoutOptions = {}) {
   if (!IS_API_CONFIGURED) {
     throw new BackendError(
       "not-configured",
@@ -2013,7 +2329,10 @@ async function postRepoImport(path, payload, timeoutMs) {
     if (err && err.name === "AbortError") {
       throw new BackendError(
         "network",
-        "请求超时：服务端暂未响应。仓库导入不会在后台重复发起，请稍后在原页面重试（已创建的票据仍可能在处理中）。"
+        timeoutOptions.message ||
+          "请求超时：服务端暂未响应。仓库导入不会在后台重复发起，请稍后在原页面重试（已创建的票据仍可能在处理中）。",
+        "",
+        { code: timeoutOptions.code || "", owner: "us" }
       );
     }
     throw new BackendError("network", NETWORK_HINT);
@@ -2114,7 +2433,14 @@ export async function repoImportSubmit(payload = {}) {
   const json = await postRepoImport(
     "/repo-import/submit",
     { ...payload, ticket: t },
-    REPO_IMPORT_SUBMIT_TIMEOUT_MS
+    REPO_IMPORT_SUBMIT_TIMEOUT_MS,
+    {
+      // submit 超时不能等同于「没提交」：Worker 可能已保存 submitted 票据并派发 archive。
+      // 打专用码让失败层走「只恢复轮询」分支，绝不盲目重发 submit。
+      code: "repo_import_submit_timeout",
+      message:
+        "提交请求超时（20 秒内未收到服务端响应）：服务端可能已经受理，后台归档也许正在进行。请先点「继续查询进度」读取 status.json，不要重复提交；若确认未受理，再重新获取。",
+    }
   );
   return {
     ticket: t,
@@ -2247,7 +2573,7 @@ export async function fetchRepoImportStatus(ticket, options = {}) {
  * 直到 `until(status)` 命中、外部 signal 中止，或超过 timeoutMs（默认 120s；归档段传 180s）。
  *
  * 单次读取失败（网络抖动 / 镜像不可达 / 解析失败）不中断轮询，下一拍继续；
- * 超时返回最后一次有效状态，一次都没读到时返回 null（调用方给中文超时提示，票据仍可在 /progress 查）。
+ * 超时返回最后一次有效状态，一次都没读到时返回 null（调用方给中文超时提示；提交被受理后可在网页「上传记录」#/records 查看，提交前/回滚后可能暂无记录；Worker GET /progress 是会话 UID 维度的收录进度台账，不按票据查询）。
  * onState 在每次拿到有效状态时回调（界面可据此刷新进度文案）。
  */
 export async function pollRepoImport(ticket, options = {}) {
@@ -2349,17 +2675,24 @@ async function assembleMineFromPub(uid) {
       const hit = (m.versions || []).find((v) => Number(v && v.versionCode) === Number(vc));
       version = hit ? String(hit.version || "") : m.latest ? String(m.latest.version || "") : "";
     }
-    modules.push({
-      id,
-      name: m ? m.name : id,
-      author: m ? m.author : "",
-      source: m ? m.source : "",
-      version,
-      versionCode: vc === "" ? "" : String(vc),
-      // 静态快照不含整包 sha256（记录页/预填不依赖它；一键更新会重新选包计算）。
-      sha256: "",
-      pr: sub && typeof sub.pr === "string" ? sub.pr : "",
-      time: sub && Number.isFinite(Number(sub.at)) ? Math.floor(Number(sub.at)) : 0,
+    // subs[].pr 在公开投影里是数字（pub-export 直出 PR 号）；Worker /mine 则已经转成完整 URL。
+  // 两种形状都统一成可渲染的链接；数字必须拼仓库 PR 地址，不能丢给 safeUrl(row.pr) 当相对路径。
+  const prRaw = sub ? sub.pr : "";
+  const prNum = typeof prRaw === "number" ? prRaw : /^\d+$/.test(String(prRaw || "")) ? Number(prRaw) : NaN;
+  const pr = Number.isInteger(prNum) && prNum > 0
+    ? `https://github.com/SukiSU-Community/modules-repo/pull/${prNum}`
+    : typeof prRaw === "string" ? prRaw : "";
+  modules.push({
+    id,
+    name: m ? m.name : id,
+    author: m ? m.author : "",
+    source: m ? m.source : "",
+    version,
+    versionCode: vc === "" ? "" : String(vc),
+    // 静态快照不含整包 sha256（记录页/预填不依赖它；一键更新会重新选包计算）。
+    sha256: "",
+    pr,
+    time: sub && Number.isFinite(Number(sub.at)) ? Math.floor(Number(sub.at)) : 0,
       submittedAt: "",
       repoUrl: m ? m.repoUrl || "" : "",
       versions: m && Array.isArray(m.versions)

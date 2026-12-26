@@ -34,6 +34,11 @@ import {
   IDENTITY_COMMIT_LEN,
   PROOF_PREFIX_LEN_V2,
 } from "../public/scripts/proof.js";
+import {
+  decideRepoImportRetry,
+  REPO_IMPORT_RETRY_ACTION,
+  BackendError,
+} from "../public/scripts/api.js";
 
 const REQUIRE_BACKEND = process.argv.includes("--require-backend");
 
@@ -5627,7 +5632,7 @@ async function main() {
         {
           v: 1,
           mine: { "10001": ["demo"] },
-          subs: { "10001": [{ id: "demo", versionCode: 2, pr: "12", at: 1700000000000 }] },
+          subs: { "10001": [{ id: "demo", versionCode: 2, pr: 12, at: 1700000000000 }] },
         },
       ],
       [
@@ -5646,7 +5651,7 @@ async function main() {
         m1.modules.length === 1 &&
         m1.modules[0].id === "demo" &&
         m1.modules[0].name === "演示模块" &&
-        m1.modules[0].pr === "12" &&
+        m1.modules[0].pr === "https://github.com/SukiSU-Community/modules-repo/pull/12" &&
         m1.modules[0].versionCode === "2" &&
         m1.modules[0].repoUrl === "https://github.com/a/b" &&
         !rec.some((r) => r.url.includes("/api/mine")),
@@ -5983,11 +5988,19 @@ async function main() {
     appSrc.indexOf("async function uploadRemoteBatch"),
     appSrc.indexOf("function repoStatusToError")
   );
+  // P3：轮询段抽到 waitRemoteArchive，首次提交与失败层「继续查询进度」共用，until/180s 断言改看 helper。
+  const waitRemoteBody = appSrc.slice(
+    appSrc.indexOf("async function waitRemoteArchive"),
+    appSrc.indexOf("async function resumeRemotePoll")
+  );
   check(
     "Task C §7.4：提交走 /repo-import/submit → 轮询 done/failed（180s）→ 复用 showSuccess/showFailure；远程卡不 append zip",
     /repoImportSubmit\(payload\)/.test(remoteSubmitBody) &&
-      /until: \(st\) => \["done", "failed", "error"\]\.includes\(st\.state\)/.test(remoteSubmitBody) &&
-      /timeoutMs: 180000/.test(remoteSubmitBody) &&
+      /await waitRemoteArchive\(ticket, \{ setBar, setRunNote \}\)/.test(remoteSubmitBody) &&
+      /until: \(st\) => \["done", "failed", "error"\]\.includes\(st\.state\)/.test(waitRemoteBody) &&
+      /timeoutMs: 180000/.test(waitRemoteBody) &&
+      /repo_import_pending/.test(waitRemoteBody) &&
+      /repoStatusToError\(status\)/.test(waitRemoteBody) &&
       /showSuccess\(state\.batchResult\)/.test(remoteSubmitBody) &&
       /showFailure\(err\)/.test(remoteSubmitBody) &&
       !/FormData/.test(remoteSubmitBody) &&
@@ -6045,6 +6058,311 @@ async function main() {
       panelCss.includes("var(--mint-wash)") &&
       panelCss.includes("var(--red-wash)"),
     "repo-import 样式缺失或没有沿用主题变量"
+  );
+
+  /* ───────────────────────── P3：仓库导入失败层「重试」决策 ─────────────────────────
+     背景：submit 票据一次性，终态/失效票据盲目重发 submit 只会反复撞 409/404。
+     decideRepoImportRetry 是从 api.js 导出的纯函数，这里直接 import 跑全分支，
+     再用源码静态检查钉住 app.js 失败层确实按动作接线（poll 不得调 submit 等）。 */
+  const P3_ACTIONS = REPO_IMPORT_RETRY_ACTION;
+  const p3Cases = [
+    // —— status.json 终态 failed/error：一律重新 prepare（detail JSON 携带 state/code）——
+    ["终态 failed + asset_changed（归档时资产被替换）→ reprepare",
+      { code: "asset_changed", status: 200, detail: JSON.stringify({ state: "failed", code: "asset_changed" }) },
+      P3_ACTIONS.REPREPARE, "terminal_status"],
+    ["终态 failed + bad_payload（归档参数损坏）→ reprepare",
+      { code: "bad_payload", detail: JSON.stringify({ state: "failed", code: "bad_payload" }) },
+      P3_ACTIONS.REPREPARE, "terminal_status"],
+    ["终态 failed + download_failed（归档段下载失败）→ reprepare",
+      { code: "download_failed", detail: JSON.stringify({ state: "failed", code: "download_failed" }) },
+      P3_ACTIONS.REPREPARE, "terminal_status"],
+    ["终态 failed + worker_rejected（complete 被 Worker 拒，含 plan_expired 包装）→ reprepare",
+      { code: "worker_rejected", detail: JSON.stringify({ state: "failed", code: "worker_rejected" }) },
+      P3_ACTIONS.REPREPARE, "terminal_status"],
+    ["终态 failed + archive_finalize_failed → reprepare",
+      { code: "archive_finalize_failed", detail: JSON.stringify({ state: "failed", code: "archive_finalize_failed" }) },
+      P3_ACTIONS.REPREPARE, "terminal_status"],
+    ["终态 failed + action_failed（Actions 兜底码）→ reprepare",
+      { code: "action_failed", detail: JSON.stringify({ state: "failed", code: "action_failed" }) },
+      P3_ACTIONS.REPREPARE, "terminal_status"],
+    ["终态 error + no_zip_asset（resolve 段失败，直接传 statusState/statusCode）→ reprepare",
+      { statusState: "error", statusCode: "no_zip_asset" },
+      P3_ACTIONS.REPREPARE, "terminal_status"],
+    ["终态 error + missing_module_prop（module.prop 缺失）→ reprepare",
+      { statusState: "error", statusCode: "missing_module_prop" },
+      P3_ACTIONS.REPREPARE, "terminal_status"],
+    ["终态 failed 但没有 code（repo_import_failed 兜底）→ reprepare",
+      { statusState: "failed" },
+      P3_ACTIONS.REPREPARE, "terminal_status"],
+    ["status.json 终态可由 err.state 别名传入 → reprepare",
+      { state: "error", code: "bad_zip" },
+      P3_ACTIONS.REPREPARE, "terminal_status"],
+
+    // —— 已受理/超时/网络中断：只轮询，不重发 submit ——
+    ["轮询超时 repo_import_pending（已受理）→ poll",
+      { code: "repo_import_pending", kind: "network", status: 0 },
+      P3_ACTIONS.POLL, "accepted_pending"],
+    ["submit POST 超时标记 repo_import_submit_timeout → poll（可能已落 submitted/archiving）",
+      { code: "repo_import_submit_timeout", kind: "network", status: 0 },
+      P3_ACTIONS.POLL, "ambiguous_submit"],
+    ["submit 阶段断网（kind=network 无 HTTP 状态）→ poll（受理状态不明，先只读确认）",
+      { kind: "network", status: 0, message: "Failed to fetch" },
+      P3_ACTIONS.POLL, "ambiguous_submit"],
+    ["dispatch_failed 502（新版 Worker 已回滚票据/plan/释锁）→ resubmit",
+      { code: "dispatch_failed", status: 502 },
+      P3_ACTIONS.RESUBMIT, "dispatch_rolled_back"],
+    ["ticket_submitted 且最后状态 archiving（在途）→ poll",
+      { code: "ticket_submitted", status: 409, lastState: "archiving" },
+      P3_ACTIONS.POLL, "ticket_submitted_inflight"],
+    ["ticket_submitted 且最后状态 done → poll",
+      { code: "ticket_submitted", status: 409, lastState: "done" },
+      P3_ACTIONS.POLL, "ticket_submitted_inflight"],
+
+    // —— 一次性票据失效：重新 prepare ——
+    ["ticket_submitted 无在途证据（默认死票）→ reprepare",
+      { code: "ticket_submitted", status: 409 },
+      P3_ACTIONS.REPREPARE, "ticket_submitted_dead"],
+    ["ticket_not_found 404（过期/清理）→ reprepare",
+      { code: "ticket_not_found", status: 404 },
+      P3_ACTIONS.REPREPARE, "ticket_not_found"],
+    ["plan_expired 410（导入计划过期）→ reprepare",
+      { code: "plan_expired", status: 410 },
+      P3_ACTIONS.REPREPARE, "plan_expired"],
+    ["ticket_status_invalid 502（状态文件不完整）→ reprepare",
+      { code: "ticket_status_invalid", status: 502 },
+      P3_ACTIONS.REPREPARE, "ticket_status_invalid"],
+    ["ticket_mismatch 400（id/vc/sha 不一致）→ reprepare",
+      { code: "ticket_mismatch", status: 400 },
+      P3_ACTIONS.REPREPARE, "ticket_mismatch"],
+    ["bad_asset 400（候选资产非法）→ reprepare",
+      { code: "bad_asset", status: 400 },
+      P3_ACTIONS.REPREPARE, "bad_asset"],
+
+    // —— 身份/会话：先重新核实 ——
+    ["session_required 401 → reauth",
+      { code: "session_required", status: 401 },
+      P3_ACTIONS.REAUTH, "session_or_forbidden"],
+    ["ticket_forbidden 403（UID 不一致）→ reauth",
+      { code: "ticket_forbidden", status: 403 },
+      P3_ACTIONS.REAUTH, "session_or_forbidden"],
+    ["裸 401（无 code）→ reauth",
+      { status: 401 },
+      P3_ACTIONS.REAUTH, "session_or_forbidden"],
+
+    // —— 显式瞬时错误：票据仍可提交 → resubmit ——
+    ["429 IP 限流（Worker 该响应无 code）→ resubmit",
+      { status: 429, message: "上传太频繁了，请稍后再试" },
+      P3_ACTIONS.RESUBMIT, "rate_limited"],
+    ["rate_limited code + 429 → resubmit",
+      { code: "rate_limited", status: 429 },
+      P3_ACTIONS.RESUBMIT, "rate_limited"],
+    ["submit_in_progress 409（短锁）→ resubmit",
+      { code: "submit_in_progress", status: 409 },
+      P3_ACTIONS.RESUBMIT, "lock_busy"],
+    ["ticket_unreadable 503（状态文件暂时读不到）→ resubmit",
+      { code: "ticket_unreadable", status: 503 },
+      P3_ACTIONS.RESUBMIT, "status_unreadable"],
+    ["ticket_not_ready 409（后台还在解析）→ resubmit",
+      { code: "ticket_not_ready", status: 409 },
+      P3_ACTIONS.RESUBMIT, "not_ready"],
+    ["裸 502（无 code，票据置 submitted 前的服务端错误）→ resubmit",
+      { status: 502 },
+      P3_ACTIONS.RESUBMIT, "server_5xx"],
+    ["裸 500 → resubmit",
+      { status: 500 },
+      P3_ACTIONS.RESUBMIT, "server_5xx"],
+    ["人机校验 403（无 code，文案识别）→ resubmit（先过校验）",
+      { status: 403, message: "人机校验未通过" },
+      P3_ACTIONS.RESUBMIT, "turnstile"],
+
+    // —— 4xx 业务/表单/归属闸：返回修改，票据仍有效 ——
+    ["裸 400 表单校验（如缺来源/仓库）→ edit",
+      { status: 400, message: "请至少填写「来源」或「源码仓库」之一" },
+      P3_ACTIONS.EDIT, "client_validation"],
+    ["not_owner 403（归属闸）→ edit",
+      { code: "not_owner", status: 403 },
+      P3_ACTIONS.EDIT, "client_validation"],
+    ["处置台账 403（无 code、非人机校验文案）→ edit，不误判 turnstile",
+      { status: 403, message: "该模块因处置记录被拒绝：" },
+      P3_ACTIONS.EDIT, "client_validation"],
+
+    // —— 不可重试：只给关闭 ——
+    ["repo_import_disabled 503 → dismiss",
+      { code: "repo_import_disabled", status: 503 },
+      P3_ACTIONS.DISMISS, "disabled"],
+    ["too_many_tickets 429（票据数上限，显式码优先于通用 429）→ dismiss",
+      { code: "too_many_tickets", status: 429 },
+      P3_ACTIONS.DISMISS, "ticket_cap"],
+    ["后端未配置 not-configured → dismiss（不是票据问题）",
+      { kind: "not-configured", status: 0 },
+      P3_ACTIONS.DISMISS, "not_configured"],
+
+    // —— 兜底：未知错误绝不盲目重发 submit ——
+    ["空对象（无任何上下文）→ edit 兜底",
+      {}, P3_ACTIONS.EDIT, "unknown"],
+    ["null 入参不抛错且给动作 → edit 兜底",
+      null, P3_ACTIONS.EDIT, "unknown"],
+  ];
+  for (const [name, input, wantAction, wantReason] of p3Cases) {
+    let got;
+    let threw = null;
+    try {
+      got = decideRepoImportRetry(input);
+    } catch (err) {
+      threw = err;
+    }
+    check(
+      `P3 决策：${name}`,
+      !threw &&
+        got.action === wantAction &&
+        (!wantReason || got.reason === wantReason) &&
+        typeof got.button === "string" &&
+        got.button.trim().length > 0 &&
+        typeof got.hint === "string" &&
+        got.hint.trim().length > 0 &&
+        Object.values(P3_ACTIONS).includes(got.action) &&
+        (got.secondary === null ||
+          (Object.values(P3_ACTIONS).includes(got.secondary.action) &&
+            typeof got.secondary.button === "string" &&
+            got.secondary.button.trim().length > 0)),
+      threw ? `抛错：${threw.message}` : `action=${got && got.action} reason=${got && got.reason}，期望 ${wantAction}/${wantReason || "*"}`
+    );
+  }
+
+  // 次动作（失败层第二个按钮）：主/次动作必须互为合理退路，且文案与按钮一致。
+  const p3SecDead = decideRepoImportRetry({ code: "ticket_submitted", status: 409 });
+  check(
+    "P3 次动作：ticket_submitted 死票主动作 reprepare，次按钮给「继续查询进度」（归档可能其实在途）",
+    p3SecDead.action === P3_ACTIONS.REPREPARE &&
+      p3SecDead.secondary &&
+      p3SecDead.secondary.action === P3_ACTIONS.POLL &&
+      p3SecDead.secondary.button === "继续查询进度",
+    JSON.stringify(p3SecDead.secondary)
+  );
+  const p3SecPoll = decideRepoImportRetry({
+    code: "repo_import_submit_timeout",
+    kind: "network",
+    status: 0,
+  });
+  check(
+    "P3 次动作：poll 主动作附 reprepare 退路（长时间卡 ready 时可放弃并重新获取）",
+    p3SecPoll.action === P3_ACTIONS.POLL &&
+      p3SecPoll.secondary &&
+      p3SecPoll.secondary.action === P3_ACTIONS.REPREPARE &&
+      p3SecPoll.secondary.button === "重新获取仓库",
+    JSON.stringify(p3SecPoll.secondary)
+  );
+  check(
+    "P3 次动作：resubmit/edit/dismiss 不强行加 secondary（沿用「返回修改/关闭」）",
+    decideRepoImportRetry({ status: 429 }).secondary === null &&
+      decideRepoImportRetry({ status: 400 }).secondary === null &&
+      decideRepoImportRetry({ code: "repo_import_disabled", status: 503 }).secondary === null
+  );
+  const p3Dispatch = decideRepoImportRetry({ code: "dispatch_failed", status: 502 });
+  check(
+    "P3 文案：dispatch_failed 说明已回滚可直接重提，并提示 Turnstile 绕行不自动重发；原因码表不再说稍后重试",
+    p3Dispatch.action === P3_ACTIONS.RESUBMIT &&
+      p3Dispatch.reason === "dispatch_rolled_back" &&
+      /已回滚/.test(p3Dispatch.hint) &&
+      /人机校验/.test(p3Dispatch.hint) &&
+      /确认并从仓库提交/.test(p3Dispatch.hint) &&
+      /不会自动重发/.test(p3Dispatch.hint) &&
+      /dispatch_failed:\s*\{[\s\S]{0,400}?已回滚本次提交并释放提交锁/.test(apiSrc) &&
+      !/dispatch_failed:\s*\{[\s\S]{0,400}?请稍后重试/.test(apiSrc),
+    `action=${p3Dispatch.action} hint=${p3Dispatch.hint}`
+  );
+
+  // BackendError 必须把 HTTP 状态带到决策层（backendFailure 透传，构造点缺省 0）。
+  // 注意必须用真实 BackendError 实例：Error.message 不可枚举，若决策函数用展开拷贝会丢掉文案，
+  // 人机校验（无 code、靠 403+message/detail 识别）就会误落到 edit。
+  const p3Err = new BackendError("rejected", "x", "", { code: "submit_in_progress", status: 409 });
+  const p3TurnstileErr = new BackendError(
+    "rejected",
+    "人机校验未通过，请完成校验后再提交。服务端原话：「人机校验未通过」",
+    JSON.stringify({ ok: false, error: "人机校验未通过" }),
+    { code: "", owner: "unknown", status: 403 }
+  );
+  const p3RateErr = new BackendError(
+    "rejected",
+    "上传太频繁了，请稍后再试。服务端原话：「上传太频繁了，请稍后再试」",
+    JSON.stringify({ ok: false, error: "上传太频繁了，请稍后再试" }),
+    { code: "", owner: "unknown", status: 429 }
+  );
+  check(
+    "P3 决策输入：BackendError 携带 status，且可直接被 decideRepoImportRetry 消费",
+    p3Err.status === 409 &&
+      decideRepoImportRetry(p3Err).action === P3_ACTIONS.RESUBMIT &&
+      decideRepoImportRetry(new BackendError("network", "断网")).action === P3_ACTIONS.POLL &&
+      decideRepoImportRetry(p3TurnstileErr).action === P3_ACTIONS.RESUBMIT &&
+      decideRepoImportRetry(p3RateErr).action === P3_ACTIONS.RESUBMIT,
+    `status=${p3Err.status} turnstile=${decideRepoImportRetry(p3TurnstileErr).action} rate=${decideRepoImportRetry(p3RateErr).action}`
+  );
+
+  // —— app.js 接线静态检查：按钮动作与函数调用必须对得上，poll 路径禁止出现 submit ——
+  const p3ShowBody = appSrc.slice(appSrc.indexOf("function showFailure"), appSrc.indexOf("function uidLine"));
+  const p3ResumeBody = appSrc.slice(
+    appSrc.indexOf("async function resumeRemotePoll"),
+    appSrc.indexOf("function restartRepoImportFromFailure")
+  );
+  const p3RestartBody = appSrc.slice(
+    appSrc.indexOf("function restartRepoImportFromFailure"),
+    appSrc.indexOf("function resultBody")
+  );
+  check(
+    "P3 接线：app.js 导入决策函数与动作枚举，showFailure 对 remoteFail 调用决策并渲染其按钮/提示",
+    /import \{[^}]*decideRepoImportRetry[^}]*REPO_IMPORT_RETRY_ACTION[^}]*\} from "\.\/api\.js";/s.test(appSrc) &&
+      /const remoteDecision = remoteFail\s*\?\s*decideRepoImportRetry\(err, \{ lastState: state\.repoImport\.status \}\)\s*:\s*null;/.test(appSrc) &&
+      p3ShowBody.includes("remoteDecision.button") &&
+      p3ShowBody.includes("remoteDecision.hint"),
+    "导入/决策调用/按钮文案任一缺失"
+  );
+  check(
+    "P3 接线：POLL 主动作走 resumeRemotePoll，且该函数只轮询、绝不调用 repoImportSubmit",
+    /action === REPO_IMPORT_RETRY_ACTION\.POLL[\s\S]{0,260}resumeRemotePoll\(remote\)/.test(p3ShowBody) &&
+      /async function resumeRemotePoll\(card\)/.test(appSrc) &&
+      /waitRemoteArchive\(ticket/.test(p3ResumeBody) &&
+      /pollRepoImport\(ticket/.test(p3ResumeBody) === false && // 轮询封装在 waitRemoteArchive 内
+      !/repoImportSubmit\(/.test(p3ResumeBody),
+    "poll 恢复路径必须是只读轮询"
+  );
+  check(
+    "P3 接线：REPREPARE 主动作走 restartRepoImportFromFailure（删旧卡→复位→startRepoImport），不重发 submit",
+    /action === REPO_IMPORT_RETRY_ACTION\.REPREPARE[\s\S]{0,200}restartRepoImportFromFailure\(remote\)/.test(p3ShowBody) &&
+      /dropCard\(card\)/.test(p3RestartBody) &&
+      /resetRepoImportState\(\{ clearUrl: false \}\)/.test(p3RestartBody) &&
+      /startRepoImport\(\)/.test(p3RestartBody) &&
+      !/repoImportSubmit\(/.test(p3RestartBody),
+    "reprepare 必须重新 prepare 而不是重发 submit"
+  );
+  check(
+    "P3 接线：RESUBMIT 主动作仍走 retryBatch（保留 Turnstile 门禁）；REAUTH 打开身份核实；EDIT 返回表单",
+    /action === REPO_IMPORT_RETRY_ACTION\.RESUBMIT[\s\S]{0,160}retryBatch\(\)/.test(p3ShowBody) &&
+      /action === REPO_IMPORT_RETRY_ACTION\.REAUTH[\s\S]{0,200}openAuthPrompt\(\)/.test(p3ShowBody) &&
+      /action === REPO_IMPORT_RETRY_ACTION\.EDIT[\s\S]{0,120}closeAndFocusForm\(\)/.test(p3ShowBody) &&
+      /if \(remote\) return uploadRemoteBatch\(remote\);/.test(appSrc),
+    "resubmit/reauth/edit 三个分支接线缺失"
+  );
+  check(
+    "P3 接线：submit 超时在 api.js 打 repo_import_submit_timeout 码，BackendError 透传 HTTP status",
+    /this\.status = extra && Number\.isFinite\(Number\(extra\.status\)\)/.test(apiSrc) &&
+      /\{ code, owner: known \? known\.owner : status >= 500 \? "us" : "unknown", status \}/.test(apiSrc) &&
+      /code: "repo_import_submit_timeout"/.test(apiSrc) &&
+      /REPO_IMPORT_SUBMIT_TIMEOUT_MS,[\s\S]{0,220}code: "repo_import_submit_timeout"/.test(apiSrc),
+    "status 透传或 submit 超时标记缺失"
+  );
+  check(
+    "P3 接线：失败层渲染 decision.secondary 次按钮，POLL/REPREPARE 次动作分别接 resume/restart",
+    p3ShowBody.includes("remoteDecision.secondary") &&
+      /secondary\.action === REPO_IMPORT_RETRY_ACTION\.POLL[\s\S]{0,180}resumeRemotePoll\(remote\)/.test(p3ShowBody) &&
+      /secondary\.action === REPO_IMPORT_RETRY_ACTION\.REPREPARE[\s\S]{0,140}restartRepoImportFromFailure\(remote\)/.test(p3ShowBody),
+    "次按钮渲染/分流缺失"
+  );
+  check(
+    "P3 回归：旧的远程失败层无条件「可直接点重试」文案已移除，且决策函数从 api.js 导出",
+    !appSrc.includes("仓库卡片会保留，可直接点「重试」") &&
+      /export function decideRepoImportRetry\(/.test(apiSrc) &&
+      /export const REPO_IMPORT_RETRY_ACTION = Object\.freeze\(/.test(apiSrc),
+    "旧盲目重试文案残留或导出丢失"
   );
 
   const readmeSrc = readFileSync(
