@@ -17,14 +17,14 @@
           "name": "HMA-OSS-ZYGISK-oss-179-debug.zip",
           "browser_download_url": "https://github.com/frknkrc44/HMA-OSS/releases/download/oss-179/HMA-OSS-ZYGISK-oss-179-debug.zip",
           "size": 10571154,
-          "download_count": 21306,
+          "download_count": 21630,
           "digest": "sha256:eb5b034f6b0c743625d616f73169f703ec59f978cc43132af74cb3f927bcf775"
         },
         {
           "name": "HMA-OSS-ZYGISK-oss-179-release.zip",
           "browser_download_url": "https://github.com/frknkrc44/HMA-OSS/releases/download/oss-179/HMA-OSS-ZYGISK-oss-179-release.zip",
           "size": 2631968,
-          "download_count": 130341,
+          "download_count": 132497,
           "digest": "sha256:c7b99d668db58bb0acb51cbb01859b8c7736b978957d4dcad83bd177edb65e4d"
         }
       ]
@@ -42,14 +42,14 @@
           "name": "HMA-OSS-ZYGISK-oss-177-debug.zip",
           "browser_download_url": "https://github.com/frknkrc44/HMA-OSS/releases/download/oss-177/HMA-OSS-ZYGISK-oss-177-debug.zip",
           "size": 10425736,
-          "download_count": 24361,
+          "download_count": 24364,
           "digest": "sha256:0303d37a7cd02dcbe18e90e72843851a885f9ac9a1bd470434957c03df839120"
         },
         {
           "name": "HMA-OSS-ZYGISK-oss-177-release.zip",
           "browser_download_url": "https://github.com/frknkrc44/HMA-OSS/releases/download/oss-177/HMA-OSS-ZYGISK-oss-177-release.zip",
           "size": 2597526,
-          "download_count": 168922,
+          "download_count": 168977,
           "digest": "sha256:fad6d3224398f09ad2fbbd52ee5328b9b38fc6ad65d751cb6a8e8acfec1fd770"
         }
       ]
@@ -67,14 +67,14 @@
           "name": "HMA-OSS-ZYGISK-oss-175-debug.zip",
           "browser_download_url": "https://github.com/frknkrc44/HMA-OSS/releases/download/oss-175/HMA-OSS-ZYGISK-oss-175-debug.zip",
           "size": 10439858,
-          "download_count": 11825,
+          "download_count": 11826,
           "digest": "sha256:87d1a685bf068fe3cfce919c407ba511a74dbefdd445524f3011eceabf8fc9e7"
         },
         {
           "name": "HMA-OSS-ZYGISK-oss-175-release.zip",
           "browser_download_url": "https://github.com/frknkrc44/HMA-OSS/releases/download/oss-175/HMA-OSS-ZYGISK-oss-175-release.zip",
           "size": 2582384,
-          "download_count": 106600,
+          "download_count": 106605,
           "digest": "sha256:772517a459915de1b0c68e23dfb2aeb259c33c02e2fe057875b24aa31ebf66da"
         }
       ]
@@ -117,14 +117,14 @@
           "name": "HMA-OSS-ZYGISK-oss-173-debug.zip",
           "browser_download_url": "https://github.com/frknkrc44/HMA-OSS/releases/download/oss-173/HMA-OSS-ZYGISK-oss-173-debug.zip",
           "size": 11542899,
-          "download_count": 28602,
+          "download_count": 28603,
           "digest": "sha256:b9041642adefb248ea9f2f9e2ab778bbb8db0eff0533979d944216ffbb537d80"
         },
         {
           "name": "HMA-OSS-ZYGISK-oss-173-release.zip",
           "browser_download_url": "https://github.com/frknkrc44/HMA-OSS/releases/download/oss-173/HMA-OSS-ZYGISK-oss-173-release.zip",
           "size": 2743824,
-          "download_count": 140411,
+          "download_count": 140420,
           "digest": "sha256:be364502b3d34510c856a742bbb67d91560ec033dcaef06e431991a1ba3a98ec"
         }
       ]
@@ -149,7 +149,7 @@
           "name": "HMA-OSS-ZYGISK-oss-168-release.zip",
           "browser_download_url": "https://github.com/frknkrc44/HMA-OSS/releases/download/oss-168/HMA-OSS-ZYGISK-oss-168-release.zip",
           "size": 2584181,
-          "download_count": 67740,
+          "download_count": 67741,
           "digest": "sha256:08e2e6b4c87e5ba2f8bfc66cb4f383817484dcc279403dfa842c8d8499b7bbf9"
         }
       ]
@@ -174,7 +174,7 @@
           "name": "HMA-OSS-ZYGISK-oss-166-release.zip",
           "browser_download_url": "https://github.com/frknkrc44/HMA-OSS/releases/download/oss-166/HMA-OSS-ZYGISK-oss-166-release.zip",
           "size": 2588471,
-          "download_count": 61295,
+          "download_count": 61300,
           "digest": "sha256:fb4f845688c2a1d2a8880c6c68b40903e1aa1319dc8c2dd275e0f3162a9ce605"
         }
       ]
@@ -199,7 +199,7 @@
           "name": "HMA-OSS-ZYGISK-oss-164-release.zip",
           "browser_download_url": "https://github.com/frknkrc44/HMA-OSS/releases/download/oss-164/HMA-OSS-ZYGISK-oss-164-release.zip",
           "size": 2573721,
-          "download_count": 48570,
+          "download_count": 48573,
           "digest": "sha256:4bf157db64f0daa59137436fef8eafeb3180d0fd545ca2e1196b47aa8abef9fa"
         }
       ]
@@ -423,7 +423,107 @@
       "created_at": "2025-10-03T00:20:09Z",
       "html_url": "https://github.com/frknkrc44/HMA-OSS/releases/tag/oss-116",
       "assets": []
+    },
+    {
+      "tag_name": "oss-112",
+      "name": "oss-112",
+      "body": "New Crowdin updates (#22) with code updates\n\n* Try to improve getPackagesHoldingPermissions performance, fix logging\n\n* Redesign about screen (#23)",
+      "prerelease": false,
+      "published_at": "2025-09-28T14:42:33Z",
+      "created_at": "2025-09-28T14:38:23Z",
+      "html_url": "https://github.com/frknkrc44/HMA-OSS/releases/tag/oss-112",
+      "assets": []
+    },
+    {
+      "tag_name": "oss-109",
+      "name": "oss-109",
+      "body": "Some optimizations and fixes\n\n- Avoid HMA wake up at background due to uid listener\n- Add appUid checker for register to detect mismatching package name changes\n- Remove signature verifier codes\n- Other fixes and improvements",
+      "prerelease": false,
+      "published_at": "2025-09-26T19:00:47Z",
+      "created_at": "2025-09-26T18:50:31Z",
+      "html_url": "https://github.com/frknkrc44/HMA-OSS/releases/tag/oss-109",
+      "assets": []
+    },
+    {
+      "tag_name": "oss-107",
+      "name": "oss-107",
+      "body": "New Crowdin updates (#20) with code updates\n\n* Simplify Xposed module detection, add new suspicious and root apps",
+      "prerelease": false,
+      "published_at": "2025-09-22T17:22:46Z",
+      "created_at": "2025-09-22T17:18:23Z",
+      "html_url": "https://github.com/frknkrc44/HMA-OSS/releases/tag/oss-107",
+      "assets": []
+    },
+    {
+      "tag_name": "oss-105",
+      "name": "oss-105",
+      "body": "Add suspicious apps preset, move ~all file managers into the suspicious apps preset",
+      "prerelease": false,
+      "published_at": "2025-09-21T01:13:09Z",
+      "created_at": "2025-09-21T01:07:45Z",
+      "html_url": "https://github.com/frknkrc44/HMA-OSS/releases/tag/oss-105",
+      "assets": []
+    },
+    {
+      "tag_name": "oss-104",
+      "name": "oss-104",
+      "body": "Add more secure method of vold app data isolation (needs testing - enabled as default), try to fix the corrupted config issue",
+      "prerelease": false,
+      "published_at": "2025-09-19T18:34:17Z",
+      "created_at": "2025-09-19T18:28:43Z",
+      "html_url": "https://github.com/frknkrc44/HMA-OSS/releases/tag/oss-104",
+      "assets": []
+    },
+    {
+      "tag_name": "oss-101.r533.e694f30",
+      "name": "oss-101.r533.e694f30",
+      "body": "New Crowdin updates (#17) with other updates\n\n* Avoid crashes due to risky package hiding (but it can add cost for boot time)\n\n* Add alternative (vold/non-vold) app data isolation method without using props (#16)",
+      "prerelease": false,
+      "published_at": "2025-09-19T00:37:37Z",
+      "created_at": "2025-09-19T00:33:48Z",
+      "html_url": "https://github.com/frknkrc44/HMA-OSS/releases/tag/oss-101.r533.e694f30",
+      "assets": []
+    },
+    {
+      "tag_name": "oss-98.r530.6183b01",
+      "name": "oss-98.r530.6183b01",
+      "body": "Fix Xposed module detection, add more packages to presets (thanks to ShirkNeko)\n\nThis version also contains translation updates",
+      "prerelease": false,
+      "published_at": "2025-09-15T13:48:17Z",
+      "created_at": "2025-09-15T13:43:08Z",
+      "html_url": "https://github.com/frknkrc44/HMA-OSS/releases/tag/oss-98.r530.6183b01",
+      "assets": []
+    },
+    {
+      "tag_name": "oss-96.r528.066c08c",
+      "name": "oss-96.r528.066c08c",
+      "body": "New Crowdin updates (#12)\n\nThis commit completes 'Add \"Disable Activity launch protection\" and \"Invert Activity launch protection\" toggles' with translations.",
+      "prerelease": false,
+      "published_at": "2025-09-13T10:29:32Z",
+      "created_at": "2025-09-13T10:25:01Z",
+      "html_url": "https://github.com/frknkrc44/HMA-OSS/releases/tag/oss-96.r528.066c08c",
+      "assets": []
+    },
+    {
+      "tag_name": "oss-94.r526.cd48034",
+      "name": "oss-94.r526.cd48034",
+      "body": "Fix a few crashes on search functions, remove useless permissions, update translations",
+      "prerelease": false,
+      "published_at": "2025-09-12T14:39:28Z",
+      "created_at": "2025-09-12T14:34:45Z",
+      "html_url": "https://github.com/frknkrc44/HMA-OSS/releases/tag/oss-94.r526.cd48034",
+      "assets": []
+    },
+    {
+      "tag_name": "oss-92.r524.17bec86",
+      "name": "oss-92.r524.17bec86",
+      "body": "Optimize imports, try to add GitHub release support\n\nThis is not a code change release, so you can continue to use the previous version.",
+      "prerelease": false,
+      "published_at": "2025-09-11T20:22:48Z",
+      "created_at": "2025-09-11T20:18:26Z",
+      "html_url": "https://github.com/frknkrc44/HMA-OSS/releases/tag/oss-92.r524.17bec86",
+      "assets": []
     }
   ],
-  "syncedAt": "2026-12-25T18:57:50.885Z"
+  "syncedAt": "2026-12-26T06:34:43.451Z"
 }

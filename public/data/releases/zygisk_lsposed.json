@@ -17,7 +17,7 @@
           "name": "LSPosed-v2.2.3-7982-release.zip",
           "browser_download_url": "https://github.com/LSPosed/LSPosed/releases/download/v2.2.3/LSPosed-v2.2.3-7982-release.zip",
           "size": 6155062,
-          "download_count": 45449,
+          "download_count": 47762,
           "digest": "sha256:1851c6e7a7decdb08620ee51377c2afc7051facfcd9a31d385bc7f8097190d31"
         }
       ]
@@ -35,27 +35,17 @@
           "name": "LSPosed-v2.2.3-7986-release-log.zip",
           "browser_download_url": "https://github.com/LSPosed/LSPosed/releases/download/ci-7986/LSPosed-v2.2.3-7986-release-log.zip",
           "size": 6419176,
-          "download_count": 46,
+          "download_count": 57,
           "digest": "sha256:7dd5fb3b4c8fbb05926bd6258402f248aa322d1344b365e3f6741f6d0717c538"
         },
         {
           "name": "LSPosed-v2.2.3-7986-release.zip",
           "browser_download_url": "https://github.com/LSPosed/LSPosed/releases/download/ci-7986/LSPosed-v2.2.3-7986-release.zip",
           "size": 6162277,
-          "download_count": 172,
+          "download_count": 214,
           "digest": "sha256:a956ee81098f9b7e3173b9fedc1072b6e732ff0833c7daf1b5ff56f2c1763fff"
         }
       ]
-    },
-    {
-      "tag_name": "ci-7984",
-      "name": "CI Pre-Release — v2.2.3 (7984)",
-      "body": "Rolling automated CI pre-release of LSPosed. Historical CI builds are archived on [@LSPosedArchives](https://t.me/LSPosedArchives).\n\n| Field | Value |\n| --- | --- |\n| **Version** | `v2.2.3` |\n| **Build Number** | `7984` |\n| **Published (UTC)** | 2026-12-21 08:42 UTC |\n\n## Packages & SHA-256 Checksums\n\n| File | Size | SHA-256 |\n| --- | --- | --- |\n| `LSPosed-v2.2.3-7984-release.zip` | 5.88 MiB | `4954aeda23dcdb8cec5e8bf73fa15f15b4e28a3e0fcf6b16e88447507ebc798d` |\n| `LSPosed-v2.2.3-7984-release-log.zip` | 6.12 MiB | `cd77cfd377d55ba85b8ca652ceeef3d203dc09c67e18bbb0355ebd30a5ff417c` |",
-      "prerelease": true,
-      "published_at": "2026-12-21T08:42:20Z",
-      "created_at": "2026-12-18T15:09:57Z",
-      "html_url": "https://github.com/LSPosed/LSPosed/releases/tag/ci-7984",
-      "archived": true
     },
     {
       "tag_name": "v2.2.2",
@@ -70,7 +60,7 @@
           "name": "LSPosed-v2.2.2-7954-release.zip",
           "browser_download_url": "https://github.com/LSPosed/LSPosed/releases/download/v2.2.2/LSPosed-v2.2.2-7954-release.zip",
           "size": 5942906,
-          "download_count": 9848,
+          "download_count": 9898,
           "digest": "sha256:ecbb8070ef7e8cf3b4fda7fdb0d9c514407bec2edbaa24dde984a3d61ed7e935"
         }
       ]
@@ -88,14 +78,14 @@
           "name": "LSPosed-v1.9.2-7024-riru-release.zip",
           "browser_download_url": "https://github.com/LSPosed/LSPosed/releases/download/v1.9.2/LSPosed-v1.9.2-7024-riru-release.zip",
           "size": 2456753,
-          "download_count": 3618629,
+          "download_count": 3618648,
           "digest": ""
         },
         {
           "name": "LSPosed-v1.9.2-7024-zygisk-release.zip",
           "browser_download_url": "https://github.com/LSPosed/LSPosed/releases/download/v1.9.2/LSPosed-v1.9.2-7024-zygisk-release.zip",
           "size": 2462055,
-          "download_count": 12996803,
+          "download_count": 12997003,
           "digest": ""
         }
       ]
@@ -113,14 +103,14 @@
           "name": "LSPosed-v1.9.1-6990-riru-release.zip",
           "browser_download_url": "https://github.com/LSPosed/LSPosed/releases/download/v1.9.1/LSPosed-v1.9.1-6990-riru-release.zip",
           "size": 2461422,
-          "download_count": 190240,
+          "download_count": 190241,
           "digest": ""
         },
         {
           "name": "LSPosed-v1.9.1-6990-zygisk-release.zip",
           "browser_download_url": "https://github.com/LSPosed/LSPosed/releases/download/v1.9.1/LSPosed-v1.9.1-6990-zygisk-release.zip",
           "size": 2466485,
-          "download_count": 515114,
+          "download_count": 515118,
           "digest": ""
         }
       ]
@@ -148,14 +138,14 @@
           "name": "LSPosed-v1.8.6-6712-riru-release.zip",
           "browser_download_url": "https://github.com/LSPosed/LSPosed/releases/download/v1.8.6/LSPosed-v1.8.6-6712-riru-release.zip",
           "size": 2358618,
-          "download_count": 920941,
+          "download_count": 920945,
           "digest": ""
         },
         {
           "name": "LSPosed-v1.8.6-6712-zygisk-release.zip",
           "browser_download_url": "https://github.com/LSPosed/LSPosed/releases/download/v1.8.6/LSPosed-v1.8.6-6712-zygisk-release.zip",
           "size": 2362560,
-          "download_count": 2037664,
+          "download_count": 2037668,
           "digest": ""
         }
       ]
@@ -180,7 +170,7 @@
           "name": "LSPosed-v1.8.5-6649-zygisk-release.zip",
           "browser_download_url": "https://github.com/LSPosed/LSPosed/releases/download/v1.8.5/LSPosed-v1.8.5-6649-zygisk-release.zip",
           "size": 2379381,
-          "download_count": 697516,
+          "download_count": 697518,
           "digest": ""
         }
       ]
@@ -198,7 +188,7 @@
           "name": "LSPosed-v1.8.4-6609-riru-release.zip",
           "browser_download_url": "https://github.com/LSPosed/LSPosed/releases/download/v1.8.4/LSPosed-v1.8.4-6609-riru-release.zip",
           "size": 2365260,
-          "download_count": 244393,
+          "download_count": 244394,
           "digest": ""
         },
         {
@@ -230,7 +220,7 @@
           "name": "LSPosed-v1.8.3-6552-zygisk-release.zip",
           "browser_download_url": "https://github.com/LSPosed/LSPosed/releases/download/v1.8.3/LSPosed-v1.8.3-6552-zygisk-release.zip",
           "size": 2357751,
-          "download_count": 676588,
+          "download_count": 676592,
           "digest": ""
         }
       ]
@@ -380,7 +370,7 @@
           "name": "LSPosed-v1.7.0-6353-zygisk-release.zip",
           "browser_download_url": "https://github.com/LSPosed/LSPosed/releases/download/v1.7.0/LSPosed-v1.7.0-6353-zygisk-release.zip",
           "size": 2154796,
-          "download_count": 13832,
+          "download_count": 13833,
           "digest": ""
         }
       ]
@@ -398,7 +388,7 @@
           "name": "LSPosed-v1.6.5-6272-riru-release.zip",
           "browser_download_url": "https://github.com/LSPosed/LSPosed/releases/download/v1.6.5/LSPosed-v1.6.5-6272-riru-release.zip",
           "size": 2073642,
-          "download_count": 188674,
+          "download_count": 188675,
           "digest": ""
         }
       ]
@@ -488,7 +478,7 @@
           "name": "LSPosed-v1.5.3-5984-release.zip",
           "browser_download_url": "https://github.com/LSPosed/LSPosed/releases/download/v1.5.3/LSPosed-v1.5.3-5984-release.zip",
           "size": 1739477,
-          "download_count": 37028,
+          "download_count": 37029,
           "digest": ""
         }
       ]
@@ -636,7 +626,234 @@
           "digest": ""
         }
       ]
+    },
+    {
+      "tag_name": "v1.4.2",
+      "name": "1.4.2",
+      "body": "### Changelog\n- Fix module scope can only be set on one user\n- Fix in some devices users are not fully listed\n\n### 更新日志\n- 修复模块只用于只能在一个用户上设置\n- 修复某些设备上不能列出所有用户",
+      "prerelease": false,
+      "published_at": "2021-05-23T13:27:35Z",
+      "created_at": "2021-05-23T09:05:24Z",
+      "html_url": "https://github.com/LSPosed/LSPosed/releases/tag/v1.4.2",
+      "assets": [
+        {
+          "name": "LSPosed-v1.4.2-5711-release.zip",
+          "browser_download_url": "https://github.com/LSPosed/LSPosed/releases/download/v1.4.2/LSPosed-v1.4.2-5711-release.zip",
+          "size": 1843766,
+          "download_count": 4061,
+          "digest": ""
+        }
+      ]
+    },
+    {
+      "tag_name": "v1.4.1",
+      "name": "1.4.1",
+      "body": "### Changelog\n\n- Fix in MIUI dual modules added by manager will be deleted by reboot\n- Automatically switch user when launching apps or modules of secondary users.\n- Support launching modules with `android:showForAllUsers=\"true\"` without switching user\n- Fix Riru installation check\n- Fix activation of modules from non-primary users\n\n\n\n### 更新日志\n- 修复 MIUI 下管理器添加的双开模块重启被自动移除\n- 启动次用户模块或者应用时自动切换用户\n- 支持不切换用户下启动带 `android:showForAllUsers=\"true\"` 的模块\n- 修复检查 Riru 安装\n- 修复非主用户下模块的激活",
+      "prerelease": false,
+      "published_at": "2021-05-22T11:24:37Z",
+      "created_at": "2021-05-22T13:04:41Z",
+      "html_url": "https://github.com/LSPosed/LSPosed/releases/tag/v1.4.1",
+      "assets": [
+        {
+          "name": "LSPosed-v1.4.1-5698-release.zip",
+          "browser_download_url": "https://github.com/LSPosed/LSPosed/releases/download/v1.4.1/LSPosed-v1.4.1-5698-release.zip",
+          "size": 1844105,
+          "download_count": 2158,
+          "digest": ""
+        }
+      ]
+    },
+    {
+      "tag_name": "v1.4.0",
+      "name": "1.4.0",
+      "body": "### Changelog\n- Fix in a rare case system modules not working\n- Workaround for that some low-quality modules stick `post-fs-data.sh`\n- Update native hook API\n- Follow some changes on Android S (support S Beta 1 now)\n- Restrict hidden API bypass to modules' classloader only\n- Add an option to help modules to hide their icons on Android Q+\n- New way to better support dual apps/multi-users<sup>1</sup>\n\n### 更新日志\n- 修复极小概率的系统模块无法生效\n- 解决某些低质模块卡死 `post-fs-data.sh` 的情况\n- 更新 native hook 的 API\n- 跟进一些 Android S 上的修改（兼容 Android S Beta 1）\n- 限制仅模块类加载器允许绕过隐藏 API\n- 添加选项帮助模块在 Android Q+ 上隐藏图标\n- 支持双开、多开应用的新策略<sup>1</sup>\n\n1. Previously LSPosed only recognize modules from the primary user. However, this strategy is not good and leads to some problems: some modules require getting installed app lists for configuration but they cannot do so across users; some require reading themselves from the hooked apps but they cannot do so from non-primary users; some users want to configure modules differently on different users which is not feasible previously. Thus LSPosed now requires every module to be installed to the user on which the apps they want to hook are installed. Some devices restrict modules from installing onto some users. In such a case, you can install them from the manager (but it's not recommended). Notice that the module won't take extra space if you install it on different users: there will only be *one* apk.\n之前 LSPosed 仅识别安装在主用户的模块，该策略并非完美且导致诸多问题：一些模块需要获取安装应用列表以进行配置，但是该列表无法跨用户获取；一些模块需要从被注入应用获取本身，这样会在非主用户无法正常工作；一些用户希望分用户对模块进行配置，这也无法实现。于是，LSPosed 现在要求模块必须安装到对应用户上以注入到该用户上的应用。某些设备不允许模块安装到某些用户上，此时可以利用管理器安装（非万不得已时不推荐）。注意，安装在其他用户的模块不会占用额外空间：永远只有*一个* apk。",
+      "prerelease": false,
+      "published_at": "2021-05-19T06:42:47Z",
+      "created_at": "2021-05-19T06:24:31Z",
+      "html_url": "https://github.com/LSPosed/LSPosed/releases/tag/v1.4.0",
+      "assets": [
+        {
+          "name": "LSPosed-v1.4.0-5666-release.zip",
+          "browser_download_url": "https://github.com/LSPosed/LSPosed/releases/download/v1.4.0/LSPosed-v1.4.0-5666-release.zip",
+          "size": 1834698,
+          "download_count": 4479,
+          "digest": ""
+        }
+      ]
+    },
+    {
+      "tag_name": "v1.3.5",
+      "name": "1.3.5",
+      "body": "### Changelog\n- Reduce size by using self-build libcxx\n- Fix crash when a repo does not have any release\n- Support hooking default methods of interfaces (a feature of Java 8)\n- Replace DobbySymbolResolver with AndroidELF\n- Fix in some rare case, LSPosed cannot be activated\n- Higher optimization level of compiling\n- Refine installation scripts\n- Minimum Magisk requirement updated to 21+ (even so, 22.1+ is strongly recommended)\n\n### 更新日志\n- 通过自编译 libcxx 优化大小\n- 修复当仓库有模块没有发行版本时候管理器会崩溃\n- 支持 hook 接口的默认方法（这是个 Java 8 的新特性）\n- 使用 AndroidELF 代替 DobbySymbolResolver\n- 修复一个罕见的 LSPosed 不能激活的问题\n- 更高的编译优化等级\n- 优化安装脚本\n- 要求 Magisk 版本至少为 21+（请尽量使用 22.1 或以上版本）",
+      "prerelease": false,
+      "published_at": "2021-04-11T16:25:38Z",
+      "created_at": "2021-04-11T16:12:35Z",
+      "html_url": "https://github.com/LSPosed/LSPosed/releases/tag/v1.3.5",
+      "assets": [
+        {
+          "name": "LSPosed-v1.3.5-5551-release.zip",
+          "browser_download_url": "https://github.com/LSPosed/LSPosed/releases/download/v1.3.5/LSPosed-v1.3.5-5551-release.zip",
+          "size": 1863749,
+          "download_count": 21986,
+          "digest": ""
+        }
+      ]
+    },
+    {
+      "tag_name": "v1.3.4",
+      "name": "v1.3.4",
+      "body": "### Changelog\n- Enforce Riru v25 which provides better hide support, [ref][0]\n- Show warnings in the manager when SEPolicy isn't properly loaded (Please try updating Magisk to the latest canary and reinstalling LSPosed if you see the warnings)\n- Change package name to `org.lsposed.manager`\n- Improve hook compatibility for Android R and S\n- Continue reducing binary size\n- Misc bug fixes\n- Deprecate SandHook (4/4): Completely remove SandHook together with multi-variant support codes from the backend\n\n### 更新日志\n- 强制要求 Riru v25 以上版本以增强隐藏能力，[参考][0]\n- 在 SEPolicy 未被正确加载时显示警告（如果看到此警告，请尝试将 Magisk 升级至最新 canary 版本并重新安装 LSPosed）\n- 将包名改为`org.lsposed.manager`\n- 增强与 Android R 和 S 的兼容性\n- 继续减小体积\n- 其他问题修复\n- 弃用 SandHook (4/4)：完全从后端移除 SandHook 与多变体支持代码\n\n[0]: https://github.com/LSPosed/RiruDetector",
+      "prerelease": false,
+      "published_at": "2021-03-22T10:48:03Z",
+      "created_at": "2021-03-22T10:28:53Z",
+      "html_url": "https://github.com/LSPosed/LSPosed/releases/tag/v1.3.4",
+      "assets": [
+        {
+          "name": "LSPosed-v1.3.4-5501-release.zip",
+          "browser_download_url": "https://github.com/LSPosed/LSPosed/releases/download/v1.3.4/LSPosed-v1.3.4-5501-release.zip",
+          "size": 2189720,
+          "download_count": 13257,
+          "digest": ""
+        }
+      ]
+    },
+    {
+      "tag_name": "v1.2.2",
+      "name": "v1.2.2",
+      "body": "### Changelog\n- Magisk zip now contains a manager\n- Properly handle hidden apps\n- Optimize core size\n- Make hook functions' names more reasonable for debugging\n- Fix DoH\n- Swipe to refresh the app list\n- Fix hooks on non-ASCII named methods\n- Optimize logging on the release build\n- Fix pending hook on Android S\n- Deprecate SandHook (2/4): You cannot switch to SandHook in regular ways\n\n### 更新日志\n- Magisk 模块 zip 现在自带一个管理器了\n- 正确处理隐藏应用\n- 优化 core 大小\n- 使 hook 函数的名字在 debug 时候更加合理\n- 修复 DoH\n- 添加下拉刷新应用列表\n- 修复非 ASCII 名字的函数的 hook\n- 优化日志\n- 修复 Android S 上的延迟 hook\n- 弃用 SandHook (2/4)：已经无法以通常方法切换到 SandHook\n\n*Notes: manager will automatically upgrade after the first reboot. Please wait patiently until the new manager is installed.\n*注意：管理器会在第一次重启后自动更新，请耐心等待。",
+      "prerelease": false,
+      "published_at": "2021-03-08T05:57:59Z",
+      "created_at": "2021-03-08T05:37:27Z",
+      "html_url": "https://github.com/LSPosed/LSPosed/releases/tag/v1.2.2",
+      "assets": [
+        {
+          "name": "LSPosed-v1.2.2-5420-release.zip",
+          "browser_download_url": "https://github.com/LSPosed/LSPosed/releases/download/v1.2.2/LSPosed-v1.2.2-5420-release.zip",
+          "size": 2434628,
+          "download_count": 10272,
+          "digest": ""
+        }
+      ]
+    },
+    {
+      "tag_name": "v1.1.0",
+      "name": "v1.1.0",
+      "body": "### Changelog\n- Drop support for API 26 (Android 8) (please at least use 8.1 because Android 8 is buggy)\n- Fix YAHFA may fail on some system modules (like GravityBox and XPrivacyLua)\n- Replace dexmaker in Java with dexbuilder in C++ to optimize speed with much faster hook speed (in the meantime YAHFA no longer uses caches)\n- Add blur effect to the manager (depends on system support)\n- Optimize modules and installed apps loading\n- Optimize configuration toggle\n- Fix app list cannot load on some devices\n- Fix logic to wait for zygote when booting\n- Deprecate SandHook (1/4): mark SandHook as deprecated when installing and in manager\n\n### 更新日志\n- 移除对 API 26 (Android 8.0) 的支持 （请至少使用 8.1，8 太多 bug 了）\n- 修复 YAHFA 有时无法作用于系统组件的问题 （如重力工具箱和 XPrivacyLua 等模块）\n- 用 C++ 的 dexbuilder 替换掉 Java 的 dexmaker，带了来更快的 hook 速度（同时 YAHFA 无需再使用缓存）\n- 在管理器中加入模糊效果（依赖于系统支持）\n- 优化模块列表和作用域列表加载速度\n- 优化配置修改速度\n- 修复某些设备下加载应用列表失败\n- 修复启动时等待 zygote 的逻辑\n- 弃用 SandHook (1/4)：在安装时与管理器中标明 SandHook 已被弃用",
+      "prerelease": false,
+      "published_at": "2021-02-28T07:39:05Z",
+      "created_at": "2021-02-28T07:22:38Z",
+      "html_url": "https://github.com/LSPosed/LSPosed/releases/tag/v1.1.0",
+      "assets": [
+        {
+          "name": "LSPosed-v1.1.0-5368-release.zip",
+          "browser_download_url": "https://github.com/LSPosed/LSPosed/releases/download/v1.1.0/LSPosed-v1.1.0-5368-release.zip",
+          "size": 2337318,
+          "download_count": 6521,
+          "digest": ""
+        }
+      ]
+    },
+    {
+      "tag_name": "v1.0.2",
+      "name": "v1.0.2",
+      "body": "## Milestone update!!1\n- Completely new backend core via binder\n- Full dual app (multi-user) support\n- Migrated configurations to `/data/adb/lspd/config` with a database\n- Support for shared process\n- **Android S support (YAHFA)** (SandHook is deprecating)\n- Truncate modules log automatically (limit log file size)\n- Refined YAHFA cache strategy\n\n## 里程碑更新！！1\n- 船新的基于 binder 的后端\n- 完整的双开（多开，多用户）兼容\n- 迁移配置到 `/data/adb/lspd/config` 和数据库上\n- 支持共享进程\n- **Android S 支持 (YAHFA)** （SandHook 即将被弃用）\n- 自动裁剪模块日志 (限制日志大小)\n- 优化 YAHFA 缓存逻辑\n\n\n#### Notes\n- Only modules  and manager on the main userspace will be recognized now  \n- A few modules might need to be added to Dual App (for example, modules that will be awakened for showing dialogs)\n- SandHook is deprecating now. If you encounter any situation that only works on SandHook please fire an issue with detailed debug logs\n\n#### 备注\n- 只有主用户的管理器与模块才会被识别，现已无须多开管理器\n- 少量模块依然需要多开才能正常工作，比如有的模块需要唤醒自己显示对话框，这时候不能跨用户使用\n- SandHook 即将被弃用，如果你遇到只有 SandHook 才能使用的情况，请带上详细 debug 日志开 issue\n\n\n\n#### Prospect\n- Replace `dexmaker` in Java with `dexbuilder` in C++\n- Completely remove SandHook\n- Integrate manager into zip\n- Randomize manager package name\n- API that allows modules to add apps to scope actively (and more functions)\n- Drop supports for API 26\n- Use `SharedMemory` to speedup modules loading\n- Enable optimization and obfuscation for backend\n\n#### 未来展望\n- 用 C++ 的 `dexbuilder` 替换掉 Java 的 `dexmaker`\n- 完全移除 SandHook\n- zip 内置管理器\n- 支持管理器随机包名\n- 让模块主动添加作用域（以及更多功能）的 API\n- 移除 API 26 的兼容\n- 使用 `SharedMemory` 加快模块加载速度\n- 后端启用优化和混淆",
+      "prerelease": false,
+      "published_at": "2021-02-26T09:45:12Z",
+      "created_at": "2021-02-26T08:22:56Z",
+      "html_url": "https://github.com/LSPosed/LSPosed/releases/tag/v1.0.2",
+      "assets": [
+        {
+          "name": "LSPosed-v1.0.2-5367-release.zip",
+          "browser_download_url": "https://github.com/LSPosed/LSPosed/releases/download/v1.0.2/LSPosed-v1.0.2-5367-release.zip",
+          "size": 2337297,
+          "download_count": 4950,
+          "digest": ""
+        }
+      ]
+    },
+    {
+      "tag_name": "v0.5.4.1",
+      "name": "v0.5.4.1",
+      "body": "### Changelog\n- Remove xhook\n- Real-time variant switch without reboot\n- Add native hook (see [Demo](https://github.com/LSPosed/XposedUnitTest))\n- Optimize steps of installation\n- New module repository\n- Fix rare crash or ANR in R\n\n### 更新日志\n- 移除 xhook\n- 无需重启实时切换变体\n- 添加 native hook （详见 [Demo](https://github.com/LSPosed/XposedUnitTest)）\n- 优化安装流程\n- 添加新模块仓库\n- 修复 R 上小概率发生的闪退或无响应",
+      "prerelease": false,
+      "published_at": "2021-02-14T16:41:20Z",
+      "created_at": "2021-02-14T10:17:47Z",
+      "html_url": "https://github.com/LSPosed/LSPosed/releases/tag/v0.5.4.1",
+      "assets": [
+        {
+          "name": "LSPosed-v0.5.4.1-5175-release.zip",
+          "browser_download_url": "https://github.com/LSPosed/LSPosed/releases/download/v0.5.4.1/LSPosed-v0.5.4.1-5175-release.zip",
+          "size": 2301151,
+          "download_count": 10368,
+          "digest": ""
+        }
+      ]
+    },
+    {
+      "tag_name": "v0.5.4.0",
+      "name": "v0.5.4.0",
+      "body": "### Changelog\n- Fix conflict of dexmaker of YAHFA\n- Add configuration backup & restore \n- Fix resource hook in Android R\n- Optimize log for better performance\n- Preparation for native hook interface\n\n### 更新日志\n- 修复 YAHFA 下 dexmaker 的冲突\n- 添加配置备份和恢复\n- 修复 Android R 上的资源钩子\n- 优化日志以提升性能，默认关闭详细日志\n- 为 native hook 作准备",
+      "prerelease": false,
+      "published_at": "2021-02-06T11:04:00Z",
+      "created_at": "2021-02-06T10:43:13Z",
+      "html_url": "https://github.com/LSPosed/LSPosed/releases/tag/v0.5.4.0",
+      "assets": [
+        {
+          "name": "LSPosed-v0.5.4.0-5135-release.zip",
+          "browser_download_url": "https://github.com/LSPosed/LSPosed/releases/download/v0.5.4.0/LSPosed-v0.5.4.0-5135-release.zip",
+          "size": 2305259,
+          "download_count": 7946,
+          "digest": ""
+        }
+      ]
+    },
+    {
+      "tag_name": "v0.5.3.0",
+      "name": "v0.5.3.0",
+      "body": "- Fix a crash caused by race condition in method hook checks\n- Add check if Manager version differs from Core",
+      "prerelease": false,
+      "published_at": "2021-02-02T18:48:17Z",
+      "created_at": "2021-02-02T18:21:02Z",
+      "html_url": "https://github.com/LSPosed/LSPosed/releases/tag/v0.5.3.0",
+      "assets": [
+        {
+          "name": "LSPosed-v0.5.3.0-5109-release.zip",
+          "browser_download_url": "https://github.com/LSPosed/LSPosed/releases/download/v0.5.3.0/LSPosed-v0.5.3.0-5109-release.zip",
+          "size": 2292343,
+          "download_count": 5085,
+          "digest": ""
+        }
+      ]
+    },
+    {
+      "tag_name": "v0.5.2.0",
+      "name": "v0.5.2.0",
+      "body": "Initial release",
+      "prerelease": false,
+      "published_at": "2021-02-02T08:30:53Z",
+      "created_at": "2021-02-02T08:20:30Z",
+      "html_url": "https://github.com/LSPosed/LSPosed/releases/tag/v0.5.2.0",
+      "assets": [
+        {
+          "name": "LSPosed-v0.5.2.0-5105-release.zip",
+          "browser_download_url": "https://github.com/LSPosed/LSPosed/releases/download/v0.5.2.0/LSPosed-v0.5.2.0-5105-release.zip",
+          "size": 2287006,
+          "download_count": 4432,
+          "digest": ""
+        }
+      ]
+    },
+    {
+      "tag_name": "ci-7984",
+      "name": "CI Pre-Release — v2.2.3 (7984)",
+      "body": "Rolling automated CI pre-release of LSPosed. Historical CI builds are archived on [@LSPosedArchives](https://t.me/LSPosedArchives).\n\n| Field | Value |\n| --- | --- |\n| **Version** | `v2.2.3` |\n| **Build Number** | `7984` |\n| **Published (UTC)** | 2026-12-21 08:42 UTC |\n\n## Packages & SHA-256 Checksums\n\n| File | Size | SHA-256 |\n| --- | --- | --- |\n| `LSPosed-v2.2.3-7984-release.zip` | 5.88 MiB | `4954aeda23dcdb8cec5e8bf73fa15f15b4e28a3e0fcf6b16e88447507ebc798d` |\n| `LSPosed-v2.2.3-7984-release-log.zip` | 6.12 MiB | `cd77cfd377d55ba85b8ca652ceeef3d203dc09c67e18bbb0355ebd30a5ff417c` |",
+      "prerelease": true,
+      "published_at": "2026-12-21T08:42:20Z",
+      "created_at": "2026-12-18T15:09:57Z",
+      "html_url": "https://github.com/LSPosed/LSPosed/releases/tag/ci-7984",
+      "archived": true,
+      "assets": []
     }
   ],
-  "syncedAt": "2026-12-25T18:57:50.885Z"
+  "syncedAt": "2026-12-26T06:34:43.451Z"
 }
