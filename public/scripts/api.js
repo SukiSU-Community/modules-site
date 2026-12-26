@@ -65,7 +65,7 @@ export const CHECK_STATUS = {
 const NETWORK_HINT =
   "无法连接服务端：可能是网络异常，也可能是服务端暂时不可用。请稍后重试。";
 
-// 只读 GET / JSON 请求的统一超时：后台读取与互动请求分档，这里给 10 秒。
+// 只读 GET JSON 请求的统一超时：后台读取与互动请求分档，这里给 10 秒。
 // 上传走 XHR，单独在 submitContribution 里设超时。
 const READ_TIMEOUT_MS = 10000;
 
@@ -1565,38 +1565,52 @@ export async function fetchMine(token) {
   return { ok: true, modules, degraded: json.degraded === true };
 }
 
+/** 静态上限文件的同源地址：相对当前页面解析，本地预览与线上 Pages 都指向同一份 data/limits.json。 */
+function limitsUrl() {
+  const rel = "data/limits.json";
+  try {
+    if (typeof location !== "undefined" && location.href) return new URL(rel, location.href).href;
+  } catch {
+    /* 解析不了就退回相对路径 */
+  }
+  return rel;
+}
+
 /**
- * 问后端要它自己的三个上限（§17.6）：
- *   `maxBytes` = **单枚**上限（键名不动，今天的前端在读）、`maxTotalBytes` = 整套、`maxModules` = 枚数。
+ * 读本站静态文件 `data/limits.json` 里的服务上限：
+ *   `maxBytes` = **单枚**上限（键名沿用旧接口）、`maxTotalBytes` = 整套、`maxModules` = 枚数，
+ *   另有 `reportLimits`（举报判定门槛）与 `commentLimits`（评论限制）。
  *
- * 为什么要问而不是在 config.js 里抄一份：抄出来的那一份一定会有人对不上 ——
- * 前端写过 8MB、Worker 实际 2MB，于是用户按 8MB 传，传到一半被 400 拒掉，而页面上明明还写着
- * 「允许 8MB」。这一轮把那个兜底值也删了：三个数**只有后端一个定义处**，问到几个算几个。
+ * 为什么不每次请求 Worker `GET ${API_BASE}/`：
+ *   - 以前每次进上传页 / 说明页 / 举报页都要打一次 Worker（24 小时内按浏览器缓存），
+ *     而这些数字几乎不变。改为随站点部署的静态 JSON 后，静态资源请求不消耗 Worker / Functions 额度。
+ *   - 修改上限：直接改 `public/data/limits.json` 再部署（记得同步 Worker 里的常量）。
  *
- * 问不到就是问不到，不许拿一个好看的数字顶上去：`fields` 逐条记着哪一条自报了、哪一条没有。
- * 没自报的那一条前端**不拦**（拦就是替服务端编一个上限），页面上写「后端没自报这一条，
- * 由服务端拒」—— 这一句是真话，而「按 8MB 兜底」不是。
- *
- * 失败不抛错：这个站要能在后端没接的时候照常浏览与填表。
- * from 字段给说明页的「这个站自己的状态」用，让人看得出接线到哪一档。
+ * 读不到就是读不到，不许拿一个好看的数字顶上去：`fields` 逐条记着哪一条有值、哪一条没有。
+ * 没有的那一条前端**不拦**（拦就是替服务端编一个上限），页面上写「未提供这一条，由服务端拒」。
+ * 失败不抛错：静态文件缺失或网络失败时页面照常浏览与填表。
+ * from 字段：success 用 "static"，缺文件 / 读取失败是 "unreachable"，文件里三条全空是 "no-field"。
  */
 export async function fetchServiceLimits() {
-  const empty = { maxBytes: null, maxTotalBytes: null, maxModules: null, fields: {}, from: "not-configured" };
-  if (!IS_API_CONFIGURED) return empty;
+  const empty = { maxBytes: null, maxTotalBytes: null, maxModules: null, fields: {}, from: "unreachable" };
   let res;
   try {
-    res = await fetchWithTimeout(url("/"), { method: "GET", headers: { Accept: "application/json" } }, READ_TIMEOUT_MS);
+    res = await fetchWithTimeout(
+      limitsUrl(),
+      { method: "GET", headers: { Accept: "application/json" }, cache: "no-cache" },
+      READ_TIMEOUT_MS
+    );
   } catch {
-    return { ...empty, from: "unreachable" };
+    return empty;
   }
-  if (!res.ok) return { ...empty, from: "unreachable" };
+  if (!res.ok) return empty;
   let json;
   try {
     json = await res.json();
   } catch {
-    return { ...empty, from: "unreachable" };
+    return empty;
   }
-  // 只收「正整数」那一种值：NaN、字符串、0、负数都算没自报，不算「上限 0」。
+  // 只收「正整数」那一种值：NaN、字符串、0、负数都算没提供，不算「上限 0」。
   const pick = (key) => {
     const n = Number(json?.[key]);
     return Number.isFinite(n) && n > 0 ? Math.floor(n) : null;
@@ -1605,11 +1619,11 @@ export async function fetchServiceLimits() {
     maxBytes: pick("maxBytes"),
     maxTotalBytes: pick("maxTotalBytes"),
     maxModules: pick("maxModules"),
-    from: "backend",
+    from: "static",
   };
-  /* 举报那一格的限制由同一个 GET / 自报（`reportLimits`）。前端不许抄第二份：
+  /* 举报那一格的限制跟着同一份静态文件走（`reportLimits`）。前端不许抄第二份：
      后端把「一次几条引用」「单条至少几字节」改一个数，页面还在教用户按旧的门槛填材料，
-     而那些填法会一条条撞上「不算逐字」—— 这是把自家改动写成用户的错。 */
+     而那些填法会一条条撞上「不成立」—— 这是把自家改动写成用户的错。 */
   const rl = json && typeof json.reportLimits === "object" ? json.reportLimits : null;
   const pickIn = (src, key) => {
     const n = Number(src?.[key]);
@@ -1626,8 +1640,8 @@ export async function fetchServiceLimits() {
         perUidPerHour: pickIn(rl, "perUidPerHour"),
       }
     : null;
-  /* 评论口径同样由 GET / 自报（commentLimits）：前端只在后端没自报时沿用默认占位值，
-     拿到后立刻写进 COMMENT_LIMITS，页面按最新数字渲染与校验（不再各处硬编码 500 / 60 / 50）。 */
+  /* 评论口径同样来自这份静态文件（commentLimits）：拿到后立刻写进 COMMENT_LIMITS，
+     页面按最新数字渲染与校验。 */
   const cl = json && typeof json.commentLimits === "object" ? json.commentLimits : null;
   if (cl) {
     const mc = pickIn(cl, "maxChars");
@@ -1652,8 +1666,7 @@ export async function fetchServiceLimits() {
     maxTotalBytes: out.maxTotalBytes !== null,
     maxModules: out.maxModules !== null,
   };
-  // 三条一条都没有 == 后端根本没自报上限（旧部署），from 要说成 no-field 而不是 backend，
-  // 否则说明页会写「与后端一致」而其实什么都没一致。
+  // 三条一条都没有 == 静态文件里没写上限，from 要说成 no-field 而不是 static。
   if (!Object.values(out.fields).some(Boolean)) return { ...empty, from: "no-field" };
   return out;
 }
@@ -2237,9 +2250,9 @@ export async function fetchDispositions() {
 /* ------------------------------------------------------ 模块评论与点赞 */
 
 /**
- * 评论口径（默认值只是「后端还没自报」时的占位，不是唯一口径）：
- * fetchServiceLimits 拿到 GET / 的 commentLimits 后原地覆盖下面这四个数，
- * 页面的计数、占位文案、校验与 429 兜底句都从这一个对象现读 —— 后端改口径这里自动跟上。
+ * 评论口径（默认值只是「静态上限文件还没读到」时的占位，不是唯一口径）：
+ * fetchServiceLimits 拿到 data/limits.json 的 commentLimits 后原地覆盖下面这四个数，
+ * 页面的计数、占位文案、校验与 429 兜底句都从这一个对象现读 —— 改上限后这里自动跟上。
  * 真正的裁决仍在服务端（它回 429/403 就照它说的显示）。
  */
 export const COMMENT_LIMITS = {

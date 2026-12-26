@@ -17,14 +17,13 @@
 
 | 待填 | 位置 | 说明 |
 |---|---|---|
-| **后端地址** | `config.js` `API_BASE` | 后端根地址，结尾不带斜杠。当前填 `https://cool-module.pages.dev/api`：本站自己的同源入口，由 `functions/api/[[path]].js` 剥掉 `/api` 前缀后经服务绑定转发给投稿 Worker（配置在根目录 `wrangler.toml`；`public/_routes.json` 只让 `/api/*` 进 Function，其余静态资源仍然免费不限量）。同源后浏览器不再为带 `Authorization` / JSON 的请求先发 `OPTIONS` 预检，每次点赞、评论、身份核实、投稿都少花一次 Functions/Worker 请求额度。前端会请求 `${API_BASE}/check`、`/user`、`/submit`，并在需要时问一次 `${API_BASE}/` 拿真实上限；`/index.json`、`/dispositions.json` 的 Worker 镜像仍保留作兜底，网页默认已改读 Pages 上的静态快照（见下文「索引/公示/证据静态同步」）。**别填 Worker 自己的 `*.workers.dev`**：那个后缀在国内被 DNS 投毒 + TLS SNI 阻断，浏览器侧会表现为查重与身份核实全部失败（见 `contrib/worker/gateway/README.md`）。**留空时投稿功能会被拦下并明确提示，不会静默失败。** |
+| **后端地址** | `config.js` `API_BASE` | 后端根地址，结尾不带斜杠。当前填 `https://cool-module.pages.dev/api`：本站自己的同源入口，由 `functions/api/[[path]].js` 剥掉 `/api` 前缀后经服务绑定转发给投稿 Worker（配置在根目录 `wrangler.toml`；`public/_routes.json` 只让 `/api/*` 进 Function，其余静态资源仍然免费不限量）。同源后浏览器不再为带 `Authorization` / JSON 的请求先发 `OPTIONS` 预检，每次点赞、评论、身份核实、投稿都少花一次 Functions/Worker 请求额度。前端会请求 `${API_BASE}/check`、`${API_BASE}/user`、`${API_BASE}/submit`，大小上限改读随站点部署的静态 `data/limits.json`（不再请求 `${API_BASE}/` 拿上限，省一次 Worker 请求）；`/index.json`、`/dispositions.json` 的 Worker 镜像仍保留作兜底，网页默认已改读 Pages 上的静态快照（见下文「索引/公示/证据静态同步」）。**别填 Worker 自己的 `*.workers.dev`**：那个后缀在国内被 DNS 投毒 + TLS SNI 阻断，浏览器侧会表现为查重与身份核实全部失败（见 `contrib/worker/gateway/README.md`）。**留空时投稿功能会被拦下并明确提示，不会静默失败。** |
 | 公开索引地址 | `config.js` `INDEX_URL` | 「已收录模块」页直接 fetch 这个 MMRL JSON，同时也是**给管理器用的订阅地址**。现在指向本站 Pages 上的静态快照 `https://cool-module.pages.dev/data/index.json`（GitHub Actions 定时把 Worker 合并好的索引写成静态文件，静态请求免费且不限量、不消耗 Worker 额度；`_headers` 给它配了 `max-age=60` + ETag + 跨域头，避开 jsDelivr `@分支` 的七天缓存）。Worker 镜像端点 `https://sukisu-module-api.pages.dev/index.json` 仍保留作兜底。不填则浏览页显示「索引地址待配置」，投稿功能不受影响。 |
 | 处置公示地址 | `config.js` `DISPOSITIONS_URL` | **留空就按 `INDEX_URL` 同目录换文件名推导**（推导出 `/data/dispositions.json`，证据在 `/data/evidence/`，由同一个 Action 一起同步成静态文件）。只有把公示放去了别处才显式填。「举报与处置」页的公示那一半（`#/moderation?tab=ledger`）读它。 |
 | **反机器人校验** | `config.js` `TURNSTILE_SITEKEY` / `TURNSTILE_FIELD` | 留空 = 界面显示「待接入」说明，提交时只随表带一个空的 token 字段。填入 sitekey 后自动加载 Turnstile 脚本并渲染部件，token 用 `TURNSTILE_FIELD` 的字段名发出（后端字段名不同就只改这一行）。 |
 | **酷安 UID 字段名** | `config.js` `COOLAPK_UID_FIELD` | 投稿人身份发两个字段：`uploader` = 昵称（索引里公开显示），`coolapkUid` = 酷安 UID 数字。后端约定的名字不同就改这一行。 |
 | **酷安核实端点** | `config.js` `COOLAPK_USER_PATH` | 见下面第 2 节。路径留空 = 不核实，界面显示「未经核实」，**投稿口令也就生成不了** —— 口令是清单里硬拦的一条，于是「上传前确认」按钮一直按死：这条端点没接上之前投稿通道是不开放的（口令是这套流程的硬要求，不是可关的旁路）。核实这条**没有前端开关**：能在浏览器里改到的开关就能被绕过，判定在 Worker。前端一共认六种状态：`off`（核实端点未配置，前端不发请求）/ `invalid`（UID 形状不对，本地拦截，不发请求）/ `self_reported`（后端非 2xx、只回显，本次没有核实能力）/ `unavailable`（想核实但酷安不可达/超时/回包读不懂；这一条本身只提示，可口令同样不会生成，按钮也就不会亮）/ `not_found`（查无此人，拦住提交）/ `verified`（真反查到昵称，口令到这一步才生成）。各状态界面文案不同，不许混。 |
-| 一键加源 scheme | `config.js` `SCHEME_ADD_SOURCE` | 值是 scheme 前缀，如 `kernelsu://mmrl?url=`；说明页渲染时把编码后的 `INDEX_URL` 拼在后面生成加源按钮。⚠️ 这条**没在真机管理器上验过**（编码形式是按惯例写的），所以别照着它宣传「一键加源」。 |
-| **大小上限** | 无前端配置项 | **前端不抄任何上限数字。** 真实上限由 Worker 通过 `GET ${API_BASE}/` 的 `maxBytes` / `maxTotalBytes` / `maxModules` 字段自报，页面启动时问一次（`api.js` 的 `fetchServiceLimits()`），问到就重画拖放区提示、投稿规格与说明页状态。以前在这里抄一份兜底值的结果是抄出 8MB、后端实际 2MB：用户按页面写的数字传到一半被 400 拒，而页面还写着允许 8MB。 |
+| **大小上限** | `public/data/limits.json`（静态文件） | **前端脚本里不写死任何上限数字。** 单枚 `maxBytes`、整套 `maxTotalBytes`、一次最多 `maxModules`（以及举报判定门槛 `reportLimits`、评论限制 `commentLimits`）统一放在随站点部署的静态文件 `data/limits.json`，进入上传页 / 说明页 / 举报页时读一次同源静态资源（`api.js` 的 `fetchServiceLimits()`），不请求 Worker、不消耗额度。要改上限：改 `public/data/limits.json` 重新部署，同时同步改 Worker（`contrib/worker/src/index.ts`）里对应的常量与规则，页面刷新即可看到新值。以前前端抄一份兜底值抄出过 8MB、后端实际 2MB：用户按页面写的数字传到一半被 400 拒；所以页面只认这一份文件，读不到就如实说未获取，不猜数字。 |
 | 站名 | `config.js` `SITE_NAME` / `SITE_SUBTITLE` | 只影响标题、导航铭牌与 `<title>`。 |
 
 > 这张表以前还带 `config.js:22` 这样的行号，已经去掉：每改一次 config.js 就要重数一遍，
@@ -40,8 +39,9 @@
 Worker 侧保留了一套 CORS 响应头（`contrib/worker/src/index.ts`）：所有响应统一带
 `Access-Control-Allow-Origin: *`（含 400 与 404，否则错误也会被 CORS 掩盖成看不懂的浏览器报错），
 `OPTIONS` 预检回 204 并带 `Allow-Methods` / `Allow-Headers`。这套头**只服务公网镜像与兜底订阅等跨域直连方**，
-不是浏览器主线；`GET /` 除状态外还自报 `maxBytes` / `maxTotalBytes` / `maxModules` 等上限，
-前端启动时读它，上限因此只有后端一个定义处。
+不是浏览器主线；`GET /` 除状态外还自报 `maxBytes` / `maxTotalBytes` / `maxModules` 等上限
+（保留给外部调试与其他客户端使用；网页端已不再向它请求上限，改读本站静态 `data/limits.json`，
+ 这样每次打开上传页不再消耗一次 Worker 请求额度）。
 
 我**没有**在前端做任何绕过（没改 `no-cors`、没上 JSONP、没加代理）。联调时若还看到 CORS 报错，
 先确认请求是不是被指回了跨域网关；那是部署配置的问题。
@@ -160,7 +160,7 @@ GET ${API_BASE}/user?uid=99999999
 
 前端只做字数计数与发送前提示，真正的裁决仍在服务端；超限回 429，前端按服务端返回的文案显示。
 
-上面这四个数前端只在**服务端还没自报时**当作默认占位（`api.js` 的 `COMMENT_LIMITS`），启动时读 `GET /` 自报的
+上面这四个数前端只在**静态上限文件还没读到或没写时**当作默认占位（`api.js` 的 `COMMENT_LIMITS`），读取 `data/limits.json` 的 `commentLimits` 后覆盖
 `commentLimits`（`minChars / maxChars / moduleIntervalSec / dailyLimit`，由 `hotness.ts` 的 `commentLimits()` 导出）
 原地覆盖；字数按 Unicode 码点计（`Array.from(str).length` / `codePointLength`，emoji 算 1 个字），与后端 `[...str].length` 同口径。
 
@@ -556,7 +556,7 @@ Node 版本在 workflow 里钉的是 **24**，别照着别的仓库改成 20：`
    不配对应环境变量就自动跳过）。其余限流都是按小时 / 按天的 KV 窗口，不存在「每人每天 5 次」这类日配额：
    `/session/check` 与 `/session/revoke` 每 IP 30 次/小时，`/session/issue` 每 IP 10 次/小时；
    评论同模块同人 60 秒 1 条、每用户每 UTC 日 50 条；资料修改每 uid 10 次/小时、最多 10 条待审，投票 60 次/小时；
-   举报限流按 `GET /` 自报的 `reportLimits`（每 IP / 每 uid 各一小时窗口）。原先写的「无鉴权限流、第一个被刷的会是 PR 队列」已经不成立。
+   举报限流按静态 `data/limits.json` 里的 `reportLimits`（每 IP / 每 uid 各一小时窗口，与 Worker 同口径）。原先写的「无鉴权限流、第一个被刷的会是 PR 队列」已经不成立。
    两处仍要注意：① Turnstile 在 Cloudflare 自身故障时是 **fail-open**（放行，让限流兜底），
    ② 限流的 IP 只认 `cf-connecting-ip` —— 以前会回退读 `x-forwarded-for` 的第一段，
    而那个头是客户端自己写的，每次换一个伪造值就是一个新桶，限流形同虚设。

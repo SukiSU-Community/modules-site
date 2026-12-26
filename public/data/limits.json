@@ -1,0 +1,24 @@
+{
+  "_note": "前端展示与拦截用的服务上限（静态唯一来源）。要改上限时改这里并重新部署；同时必须同步修改 Worker（contrib/worker/src/index.ts）里对应的常量与规则，否则页面上的数字会与实际拒收口径不一致。",
+  "maxBytes": 16777216,
+  "maxModules": 8,
+  "maxTotalBytes": 67108864,
+  "reportLimits": {
+    "maxBodyBytes": 65536,
+    "maxEvidenceItems": 8,
+    "maxQuoteChars": 2000,
+    "minQuoteBytes": 16,
+    "maxReasonChars": 2000,
+    "perIpPerHour": 10,
+    "perUidPerHour": 5,
+    "maxPackageBytes": 16777216,
+    "maxInflatedBytes": 33554432,
+    "schema": "sukisu-report-todo-v1"
+  },
+  "commentLimits": {
+    "minChars": 1,
+    "maxChars": 500,
+    "moduleIntervalSec": 60,
+    "dailyLimit": 50
+  }
+}

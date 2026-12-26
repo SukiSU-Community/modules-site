@@ -201,9 +201,10 @@ const state = {
   // 签名的两个来源是「这一整套的 (id, 整包 sha256) 集合」与 state.nonce 这**一个值**；
   // 那串文本永远由 buildProofStringV2(items, nonce) 现算，缓存它就等于让展示串和来源脱钩。
   zipSha: "",
-  /* 三个上限全部来自后端 `GET /`（§17.6）：maxBytes = 单枚、maxTotalBytes = 整套、maxModules = 枚数。
-     config.js 里不再有第二份拷贝（这个站漂过一次「前端 8MB、后端 2MB」）。问到几个算几个：
-     没自报的那一条前端**不拦**，页面上明说「后端没自报这一条」，而不是拿一个猜出来的数顶上去。 */
+  /* 服务上限来自本站静态文件 data/limits.json（不请求 Worker，不耗额度）：
+     maxBytes = 单枚、maxTotalBytes = 整套、maxModules = 枚数。
+     config.js 与页面脚本里不写死任何上限数字（这个站漂过一次「前端 8MB、后端 2MB」）。
+     静态文件里缺哪条或读失败，那一条就是 null、前端不拦，页面如实说明由服务端判定。 */
   limits: { maxBytes: null, maxTotalBytes: null, maxModules: null, fields: {}, from: "pending" },
   // 解析链最近一次失败的原因（空串 = 没有失败）。它只服务于一件事：让「拖进去没反应」变成一句看得见的真话。
   intakeError: "",
@@ -313,17 +314,6 @@ function safeUrl(href) {
   } catch {
     return "";
   }
-}
-
-/**
- * 自定义 scheme 加源链接的窄白名单出口：safeUrl 只放行 http/https，这里单独给
- * `kernelsu://` 一类管理器 scheme 开一条缝。前缀必须是 `kernelsu://<主机>?url=` 形状，
- * 订阅地址本身再按 http/https 校验；任一不满足就返回空串，不画按钮。
- */
-function safeSchemeAddSource(base, indexUrl) {
-  if (typeof base !== "string" || !/^kernelsu:\/\/[^/?#]+\/?\?url=$/.test(base)) return "";
-  if (!/^https?:\/\//.test(indexUrl)) return "";
-  return base + encodeURIComponent(indexUrl);
 }
 
 /**
@@ -788,8 +778,8 @@ function renderRoute() {
   // 离开 02 列表就收起展开的评论区：下一次回列表是「再看一遍列表」，
   // 不该由上一次的路由替用户把一个面板打开（也避免详情页评论 tab 查到隐藏的旧面板）。
   if (name !== "index") closeComments();
-  // 上限只在真正用得到它的几屏（上传页 / 说明页 / 举报）问后端；缓存 24 小时内直接复显，
-  // 不再让每个只是打开模块商店、详情或公示页的访客替这一问买单。
+  // 上限只在真正用得到它的几屏（上传页 / 说明页 / 举报）读一次本站静态 data/limits.json
+// （不请求 Worker、不耗额度）；不再让每个只是打开模块商店或详情页的访客替这一读买单。
   if (name === "submit" || name === "about" || (name === "moderation" && tab === "report")) syncLimits();
   // 状态表里有「实测状态」这种会随时间变的内容，进 about 时重画一次，别让人看到过期值
   if (name === "about") renderAbout();
@@ -832,7 +822,7 @@ function renderRoute() {
 // 而 Tab 键仍然只是「从切换器走进这一半的内容」，不参与左右横跳。
 function renderModerationTabs(tab) {
   const keepFocus = $("#mod-tabs")?.contains(document.activeElement);
-  $$("#mod-tabs .seg__btn").forEach((btn) => {
+  $$("#mod-tabs .dtabs__btn").forEach((btn) => {
     const isNow = btn.dataset.tab === tab;
     btn.setAttribute("aria-selected", isNow ? "true" : "false");
     btn.tabIndex = isNow ? 0 : -1;
@@ -867,7 +857,7 @@ function switchModerationTab(tab) {
 }
 
 function wireModerationTabs() {
-  const tabs = $$("#mod-tabs .seg__btn");
+  const tabs = $$("#mod-tabs .dtabs__btn");
   if (!tabs.length) return;
   tabs.forEach((btn, i) => {
     btn.addEventListener("click", () => switchModerationTab(btn.dataset.tab));
@@ -1088,7 +1078,7 @@ async function intake(file) {
   renderProof();
   refreshGate();
 
-  const limit = state.limits.maxBytes; // 单枚上限，后端自报的那一个（问不到就是 null）
+  const limit = state.limits.maxBytes; // 单枚上限，来自静态 data/limits.json（读不到就是 null）
   out.push([null, `正在读取 ${file.name}（${fmtBytes(file.size)}）`]);
 
   if (!/\.zip$/i.test(file.name)) {
@@ -1098,7 +1088,7 @@ async function intake(file) {
     ]);
     return;
   }
-  // 「问到了才拦」：上限没自报时这里不拦，交给服务端（它会回 zip_too_large）。
+  // 「拿到了才拦」：上限没拿到时这里不拦，交给服务端（它会回 zip_too_large）。
   // 拿一个猜出来的数字当闸，就是这条站里被钉子盯过的那种假动作。
   if (limit !== null && file.size > limit) {
     rejectCard(card, [
@@ -2522,7 +2512,7 @@ function gateItems() {
       text: label,
     });
   }
-  // 三条上限全部来自后端自报（§17.6）：问到才拦，问不到就不假装拦 —— 前端猜一个数字当闸，
+  // 三条上限全部来自本站静态 data/limits.json：拿到了才拦，拿不到就不假装拦 —— 前端猜一个数字当闸，
   // 就是这个站漂过「前端 8MB、后端 2MB」那一类的形状。
   if (overCount !== null) {
     items.push({
@@ -2674,13 +2664,13 @@ function totalBytes(cards) {
   return cards.reduce((n, c) => n + (c.file ? Number(c.file.size) || 0 : 0), 0);
 }
 
-/** 超出后端自报的枚数上限时返回那个上限，否则 null（没自报 == 不判，而不是判成一个猜的数）。 */
+/** 超出静态上限文件给的枚数上限时返回那个上限，否则 null（没拿到 == 不判，而不是判成一个猜的数）。 */
 function overModuleCount(n) {
   const max = state.limits.maxModules;
   return max !== null && n > max ? max : null;
 }
 
-/** 超出后端自报的整套上限时返回那个上限，否则 null。 */
+/** 超出静态上限文件给的整套上限时返回那个上限，否则 null。 */
 function overTotalBytes(cards) {
   const max = state.limits.maxTotalBytes;
   if (max === null) return null;
@@ -4483,8 +4473,7 @@ async function submitIdentity() {
 async function copyIdentityCommit(btn) {
   const code = $("#identity-commit");
   const text = code ? code.textContent.trim() : "";
-  if (!text) return;
-  const label = btn ? btn.textContent : "";
+  if (!text || !btn) return;
   let ok = false;
   try {
     if (navigator.clipboard && navigator.clipboard.writeText) {
@@ -4505,10 +4494,9 @@ async function copyIdentityCommit(btn) {
       // 选不中也算了：24 位字就在屏幕上，手抄一条不算什么。
     }
   }
-  if (btn) {
-    btn.textContent = ok ? "已复制" : "请按 Ctrl+C";
-    setTimeout(() => (btn.textContent = label), 1500);
-  }
+  // 按钮里现在是「图标 + 文字」两段：只换文字节点和 svg，别用 textContent 把图标冲掉。
+  // 反馈与 1.5 秒恢复走与订阅地址共用的 flashCopyButton。
+  flashCopyButton(btn, ok, "复制签名串");
 }
 
 /**
@@ -10984,6 +10972,34 @@ const ICON_COPY =
 const ICON_CHECK =
   '<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 6 9 17l-5-5"></path></svg>';
 
+/**
+ * 复制按钮的统一反馈（身份页签名串与说明页订阅地址共用）：
+ * 图标切对勾/复制、文字切「已复制」/「请按 Ctrl+C」，绿色成功态/红色失败态 1.5 秒后
+ * 恢复成 idleText（同时切 title 与 aria-label，读屏也能听到状态变化）。
+ */
+function flashCopyButton(btn, ok, idleText) {
+  const txt = btn.querySelector(".commit__copy-txt");
+  const setIcon = (markup) => {
+    const cur = btn.querySelector("svg");
+    if (cur) cur.outerHTML = markup;
+  };
+  const stateLabel = ok ? "已复制" : "请按 Ctrl+C";
+  if (txt) txt.textContent = stateLabel;
+  setIcon(ok ? ICON_CHECK : ICON_COPY);
+  btn.classList.toggle("is-copied", ok);
+  btn.classList.toggle("is-failed", !ok);
+  btn.title = stateLabel;
+  btn.setAttribute("aria-label", stateLabel);
+  clearTimeout(btn._copyTimer);
+  btn._copyTimer = setTimeout(() => {
+    if (txt) txt.textContent = "复制";
+    setIcon(ICON_COPY);
+    btn.classList.remove("is-copied", "is-failed");
+    btn.title = idleText;
+    btn.setAttribute("aria-label", idleText);
+  }, 1500);
+}
+
 function renderAbout() {
   const add = $("#addsrc");
   if (!add) return;
@@ -10996,34 +11012,30 @@ function renderAbout() {
     brand.href = `https://github.com/${String(CONFIG.MANAGER_REPO || "yufeng-liang/TsukiSU").trim()}`;
     brand.target = "_blank";
     brand.rel = "noopener noreferrer";
-    intro.append(brand, "）已预置这条订阅地址，无需手动添加；其他支持自定义模块仓库地址的 App，可在其「模块仓库 -自定义地址」中手动添加：");
+    intro.append(brand, "）已预置这条商店订阅地址，无需手动添加；其他支持自定义模块仓库地址的管理器App，可在其「模块仓库 -自定义地址」中手动添加：");
     add.append(intro);
-    // 订阅地址一行显示：地址占满剩余宽度且不换行；复制按钮做成剪贴板图标贴在右侧。
-    const row = node("div", "srcrow");
-    row.append(node("code", "srcrow__url", CONFIG.INDEX_URL));
-    // 复制结果提示（悬在图标左侧，短暂显示，兼作无障碍播报）
-    const tip = node("span", "srcrow__tip");
-    tip.setAttribute("role", "status");
-    tip.setAttribute("aria-live", "polite");
-    const copy = node("button", "srcrow__copy");
+    // 订阅地址一行显示：外框、地址灰条与复制按钮和身份页签名串同一套
+    // （.commit / .commit__val / .commit__copy），地址占满剩余宽度、多了横向滚字。
+    const row = node("div", "commit srcrow");
+    row.append(node("code", "commit__val srcrow__url", CONFIG.INDEX_URL));
+    const copy = node("button", "commit__copy srcrow__copy");
     copy.type = "button";
     copy.title = "复制地址";
     copy.setAttribute("aria-label", "复制地址");
-    copy.innerHTML = ICON_COPY;
+    copy.innerHTML = `${ICON_COPY}<span class="commit__copy-txt">复制</span>`;
     copy.addEventListener("click", async () => {
-      let tipTimer = 0;
-      const flashTip = (text) => {
-        tip.textContent = text;
-        tip.classList.add("is-show");
-        clearTimeout(tipTimer);
-        tipTimer = setTimeout(() => tip.classList.remove("is-show"), 1800);
-      };
-      const done = (ok) => {
-        copy.innerHTML = ok ? ICON_CHECK : ICON_COPY;
-        copy.classList.toggle("is-copied", ok);
-        copy.title = ok ? "已复制" : "复制失败，请手动选择地址";
-        flashTip(ok ? "已复制" : "复制失败，请长按选择地址");
-        if (!ok) {
+      let ok = false;
+      try {
+        if (navigator.clipboard && navigator.clipboard.writeText) {
+          await navigator.clipboard.writeText(CONFIG.INDEX_URL);
+          ok = true;
+        }
+      } catch {
+        ok = false;
+      }
+      if (!ok) {
+        // 和签名串一致：复制不了就把地址选中，用户按 Ctrl+C 即可。
+        try {
           const u = row.querySelector(".srcrow__url");
           if (u) {
             const sel = window.getSelection();
@@ -11032,55 +11044,20 @@ function renderAbout() {
             sel.removeAllRanges();
             sel.addRange(range);
           }
+        } catch {
+          // 选不中也算了：地址就在屏幕上，手动划选复制。
         }
-        setTimeout(() => {
-          copy.innerHTML = ICON_COPY;
-          copy.classList.remove("is-copied");
-          copy.title = "复制地址";
-        }, 1800);
-      };
-      try {
-        await navigator.clipboard.writeText(CONFIG.INDEX_URL);
-        done(true);
-        return;
-      } catch {
-        /* 剪贴板 API 不可用（非安全上下文 / 未授权）时退回 execCommand */
       }
-      try {
-        const ta = document.createElement("textarea");
-        ta.value = CONFIG.INDEX_URL;
-        ta.setAttribute("readonly", "");
-        ta.style.position = "fixed";
-        ta.style.top = "-9999px";
-        ta.style.opacity = "0";
-        document.body.appendChild(ta);
-        ta.select();
-        const ok = document.execCommand("copy");
-        ta.remove();
-        done(ok);
-      } catch {
-        done(false);
-      }
+      flashCopyButton(copy, ok, "复制地址");
     });
-    row.append(copy, tip);
+    row.append(copy);
     add.append(row);
-
-    // 一键加源（实验，未真机验证）：scheme 前缀来自 config，订阅地址由 INDEX_URL 现拼。
-    const schemeHref = safeSchemeAddSource(String(CONFIG.SCHEME_ADD_SOURCE || ""), CONFIG.INDEX_URL);
-    if (schemeHref) {
-      const schemeLink = node("a", "btn btn--ghost btn--sm", "在管理器中一键添加（实验功能）");
-      schemeLink.href = schemeHref;
-      schemeLink.title = "未在真机管理器上验证，点击后请确认加源对话框拿到的地址正确";
-      const row = node("div", "act-row");
-      row.append(schemeLink);
-      add.append(row);
-    }
   } else {
     add.append(
       node(
         "span",
         null,
-        "在 config.js 中配置模块商店地址（INDEX_URL）后，此处将显示订阅地址。"
+        "在 config.js 中配置模块商店地址（INDEX_URL）后，此处将显示商店订阅地址。"
       )
     );
   }
@@ -11089,18 +11066,21 @@ function renderAbout() {
 /* -------------------------------------------------------------------- 启动 */
 
 /**
- * 把「当前生效的三个上限」画到界面上。数字是问后端要的，异步到货，
+ * 把「当前生效的三个上限」画到界面上。数字来自静态文件 data/limits.json，异步到货，
  * 所以三处显示（拖放区提示、上传规格、说明页状态）都必须能从这一个函数重画。
- * 问不到的那一条写「后端没自报」而不是写一个猜出来的数 —— 页面上的数字是用户行动的依据。
+ * 没拿到的那一条写「未提供」而不是写一个猜出来的数 —— 页面上的数字是用户行动的依据。
  */
 function paintLimit() {
   const L = state.limits;
   const one = L.maxBytes === null ? null : Math.round(L.maxBytes / MB);
   const total = L.maxTotalBytes === null ? null : Math.round(L.maxTotalBytes / MB);
+  // 只有还没发起/还在读（pending）才说「正在读取」；读失败或字段缺失要如实说「未获取」，
+  // 不能永远停在「正在读取…」让用户以为还在加载（审查 P2）。
+  const pending = L.from === "pending";
   const hint = $("#drop-hint");
   if (hint) {
     hint.textContent =
-      (one === null ? "单个上限：服务端未提供" : `单个上限 ${one} MB`) +
+      (one === null ? (pending ? "单个上限：正在读取…" : "单个上限：未获取（由服务端判定）") : `单个上限 ${one} MB`) +
       (total === null ? "" : ` · 整次提交 ${total} MB`) +
       (L.maxModules === null ? "" : ` · 一次最多 ${L.maxModules} 个`) +
       " · 请勿额外嵌套文件夹";
@@ -11110,83 +11090,49 @@ function paintLimit() {
   const spec = $("#spec-max");
   if (spec) {
     spec.replaceChildren(
-      one === null ? node("span", null, "正在读取…") : node("b", null, one),
+      one === null ? node("span", null, pending ? "正在读取…" : "未获取") : node("b", null, one),
       one === null ? "" : " MB / 个",
       ...(one === null ? [] : L.maxModules !== null ? [` · 一次最多 `, node("b", null, L.maxModules), ` 个`] : [])
     );
   }
 }
 
-/** 说明页那一行：三个数各自到没到货，逐条说清 —— 「后端自报了上限」这一句在只自报一条时是假的。 */
+/** 说明页那一行：三个数各自有没有，逐条说清 —— 「自报上限」这一句在只给一条时是假的。 */
 function limitsReadout() {
   const L = state.limits;
-  if (L.from !== "backend") {
-    return `未获取到上限（${L.from === "not-configured" ? "地址尚未配置" : L.from === "unreachable" ? "服务端未响应" : "服务端应答中缺少这三个字段"}）。单个、整次提交与模块数量三项前端均不拦截，由服务端判定。`;
+  if (L.from === "pending") return "正在读取静态上限配置（data/limits.json）…";
+  if (L.from !== "static") {
+    return `未获取到上限（${L.from === "no-field" ? "静态文件缺少这三个字段" : "静态文件 data/limits.json 读取失败"}）。单个、整次提交与模块数量三项前端均不拦截，由服务端判定。`;
   }
   const bits = [
-    L.fields.maxBytes ? `单个 ${fmtBytes(L.maxBytes)}` : "服务端未提供单个上限",
-    L.fields.maxTotalBytes ? `整次提交 ${fmtBytes(L.maxTotalBytes)}` : "服务端未提供整次提交上限（前端不拦截）",
-    L.fields.maxModules ? `一次 ${L.maxModules} 个` : "服务端未提供数量上限（前端不拦截）",
+    L.fields.maxBytes ? `单个 ${fmtBytes(L.maxBytes)}` : "静态文件未提供单个上限",
+    L.fields.maxTotalBytes ? `整次提交 ${fmtBytes(L.maxTotalBytes)}` : "静态文件未提供整次提交上限（前端不拦截）",
+    L.fields.maxModules ? `一次 ${L.maxModules} 个` : "静态文件未提供数量上限（前端不拦截）",
   ];
-  return `${bits.join(" · ")}。以上数字仅来自服务端，config.js 中不保存副本。`;
+  return `${bits.join(" · ")}。以上数字来自本站静态配置 data/limits.json，不消耗服务端额度；修改该文件后重新部署即可生效。`;
 }
 
 /**
- * 问后端它自己的三个上限。
+ * 读本站静态 data/limits.json 里的上限（`fetchServiceLimits`，不请求 Worker）。
  *
- * 这一步存在的理由很具体：前端曾经抄了一份 8MB，而后端常量是 2MB，于是用户按页面上的数字
- * 传到一半被 400 拒掉，界面还写着「允许 8MB」。抄来的常量一定会漂移，所以这次连兜底值都删了：
- * 三个数只有 Worker 一份，问到几条算几条，没问到的那条前端**不拦**。
- *
- * 省额度：成功应答在 localStorage 缓存 24 小时（值仍是服务端自报的那一份，不是前端常量）；
- * 只有上传页 / 说明页 / 举报这几屏会触发，其余路由一个请求都不发。
+ * 以前是每次进上传页 / 说明页 / 举报页打一次 Worker `GET /`（再在 localStorage 缓存 24 小时）；
+ * 这些数字几乎不变，改成随站点部署的静态 JSON 后完全不烧 Worker 额度。
+ * 不落 localStorage：改完静态文件部署后刷新页面就能拿到新值，不用等缓存过期。
+ * 仍然只在需要上限的这几屏懒加载，其余路由一个请求都不发。
  */
-const LIMITS_CACHE_KEY = "sukisu-limits-v1";
-const LIMITS_CACHE_TTL = 24 * 60 * 60 * 1000;
 let limitsLoad = null;
-
-function readLimitsCache() {
-  try {
-    const raw = JSON.parse(localStorage.getItem(LIMITS_CACHE_KEY) || "null");
-    if (!raw || !raw.limits || raw.limits.from !== "backend") return null;
-    if (typeof raw.limits.fields !== "object" || !raw.limits.fields) return null;
-    const validLimit = (v) => v === null || (Number.isFinite(v) && v > 0);
-    if (
-      !validLimit(raw.limits.maxBytes) ||
-      !validLimit(raw.limits.maxTotalBytes) ||
-      !validLimit(raw.limits.maxModules)
-    ) {
-      return null;
-    }
-    const at = Number(raw.at) || 0;
-    if (!Number.isFinite(at) || Date.now() - at > LIMITS_CACHE_TTL) return null;
-    return raw.limits;
-  } catch {
-    return null;
-  }
-}
-
-function writeLimitsCache(limits) {
-  if (!limits || limits.from !== "backend") return;
-  try {
-    localStorage.setItem(LIMITS_CACHE_KEY, JSON.stringify({ at: Date.now(), limits }));
-  } catch {
-    // 存不下就下次再问一遍，不影响页面照常使用。
-  }
-}
 
 async function syncLimits() {
   if (limitsLoad) return limitsLoad;
-  if (state.limits.from === "backend") return;
+  if (state.limits.from === "static") return;
   limitsLoad = (async () => {
     const r = await fetchServiceLimits();
-    if (r.from === "backend") writeLimitsCache(r);
     const changed =
       r.maxBytes !== state.limits.maxBytes ||
       r.maxTotalBytes !== state.limits.maxTotalBytes ||
       r.maxModules !== state.limits.maxModules ||
       r.from !== state.limits.from ||
-      // 举报那几格（一次几条、单条几字节起）也走同一个自报：晚到要重画 04，否则条数上限是猜的。
+      // 举报那几格（一次几条、单条几字节起）也走同一份静态文件：晚到要重画 04，否则条数上限是猜的。
       (r.report ? JSON.stringify(r.report) : "") !== (state.limits.report ? JSON.stringify(state.limits.report) : "");
     state.limits = r;
     if (!changed) return;
@@ -11240,9 +11186,7 @@ function init() {
     }
   }
   document.title = `${CONFIG.SITE_NAME} · ${CONFIG.SITE_SUBTITLE}`;
-  // 先用 24 小时内的上限缓存把界面画出来；真正缺缓存时由 renderRoute 按当前路由懒加载。
-  const cachedLimits = readLimitsCache();
-  if (cachedLimits) state.limits = cachedLimits;
+  // 上限来自静态 data/limits.json：先画初始占位，真正读取由 renderRoute 按当前路由懒加载。
   paintLimit();
 
   // 反机器人校验是提交前最后一道，不是首屏的一部分：这里只在没接后端时说清为什么空着，

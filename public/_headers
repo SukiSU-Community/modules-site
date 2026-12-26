@@ -55,6 +55,9 @@
 # 索引 / 公示 / 证据静态同步数据（tools/sync-module-data.mjs）：GitHub Actions 每 15 分钟
 # 或索引更新时立即刷新。索引地址同时是给管理器用的订阅地址，允许跨域读取；预览域名与本地
 # 开发也会跨域取线上这份静态文件。短缓存与原来 Worker 镜像的 60 秒保持一致。
+/data/limits.json
+  Cache-Control: public, max-age=60, must-revalidate
+
 /data/index.json
   Cache-Control: public, max-age=60, must-revalidate
   Access-Control-Allow-Origin: *

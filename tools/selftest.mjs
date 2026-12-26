@@ -1269,7 +1269,7 @@ async function main() {
     CONFIG.TURNSTILE_FIELD
   );
   check("酷安 UID 字段名与后端约定一致", CONFIG.COOLAPK_UID_FIELD === "coolapkUid", CONFIG.COOLAPK_UID_FIELD);
-  check("前端不再自己决定上限：上限改为问后端", typeof fetchServiceLimits === "function");
+  check("前端不再自己写死上限：改由 fetchServiceLimits 读取静态 data/limits.json", typeof fetchServiceLimits === "function");
   check(
     "核实状态里有诚实的 self_reported（不拿「暂时无法核实」糊弄「这条能力没接」）",
     Boolean(USER_STATUS.self_reported) && USER_STATUS.self_reported.tone !== "ok"
@@ -2919,17 +2919,19 @@ async function main() {
     "限流的格数与上限字节都不在前端抄第二份：app.js 里不许出现「每小时几格」这种数",
     !/每小时\s*\d|限流\s*\d|\d+\s*格/.test(appSrc) && /fetchServiceLimits\(\)/.test(appSrc)
   );
-  /* §17.6 末句把这条写成了硬规矩：**三个**上限一律从 `GET ${API_BASE}/` 取，不在 config.js 抄第二份
-     （单枚 maxBytes、整套 maxTotalBytes、枚数 maxModules —— 「8MB / 2MB」那次漂移就是这么来的）。
+  /* 三个上限一律读随站点部署的静态文件 `data/limits.json`（不再每次请求 Worker `GET ${API_BASE}/`，
+     省掉 Worker 额度），不在 config.js 或页面脚本里抄第二份（「8MB / 2MB」那次漂移就是这么来的）。
      批量这一头新增的两个数最容易再漂一次，因为前端要拿它们判「这一套发得出去吗」，
-     而猜出来的那个数在页面上与真上限长得一模一样。所以钉三件事：
-     ① api.js 只从那次 GET 的 JSON 里取这三个键，取不到就是 null（不是 0、不是猜的数）；
-     ② config.js 里连「兜底值」都不许留（本轮已把 MAX_UPLOAD_BYTES 整条删掉，反向钉一次不许回来）；
-     ③ app.js 那两格超限判据读的是 state.limits，而不是任何写死的数字。 */
+     而猜出来的那个数在页面上与真上限长得一模一样。所以钉四件事：
+     ① api.js 请求静态 data/limits.json，不再打 Worker GET /；
+     ② 静态 JSON 里按 maxBytes / maxTotalBytes / maxModules 三个键取值，缺了就是 null（不是 0、不是猜的数）；
+     ③ config.js 里连「兜底值」都不许留（本轮已把 MAX_UPLOAD_BYTES 整条删掉，反向钉一次不许回来）；
+     ④ app.js 那两格超限判据读的是 state.limits，而不是任何写死的数字。 */
   check(
-    "三个上限都只从 GET / 取（maxBytes / maxTotalBytes / maxModules），config.js 里一个数字都不留",
+    "三个上限只从静态 data/limits.json 取（不再请求 Worker GET /），config.js 里一个数字都不留",
     /export async function fetchServiceLimits\(\)/.test(apiSrc) &&
-      /fetchWithTimeout\(url\("\/"\), \{ method: "GET"/.test(apiSrc) &&
+      /data\/limits\.json/.test(apiSrc) &&
+      !/fetchWithTimeout\(url\("\/"\)/.test(apiSrc) &&
       /maxBytes: pick\("maxBytes"\)/.test(apiSrc) &&
       /maxTotalBytes: pick\("maxTotalBytes"\)/.test(apiSrc) &&
       /maxModules: pick\("maxModules"\)/.test(apiSrc) &&
@@ -4904,15 +4906,15 @@ async function main() {
   {
     const initBody = sliceBetween("function init() {", "let turnstileStarted");
     check(
-      "上限 GET / 改成按路由懒加载 + 本地 24 小时缓存，首屏不再无条件问一次",
-      /const LIMITS_CACHE_KEY = "sukisu-limits-v1";/.test(appSrc) &&
-        /const LIMITS_CACHE_TTL = 24 \* 60 \* 60 \* 1000;/.test(appSrc) &&
-        /function readLimitsCache\(\) \{/.test(appSrc) &&
+      "上限改读静态 data/limits.json：按路由懒加载、不再请求 Worker、不再用 localStorage 缓存（改了静态文件即生效）",
+      /data\/limits\.json/.test(apiSrc) &&
+        !/fetchWithTimeout\(url\("\/"\)/.test(apiSrc) &&
+        !/LIMITS_CACHE_KEY/.test(appSrc) &&
+        /let limitsLoad = null;/.test(appSrc) &&
         /name === "submit" \|\| name === "about" \|\| \(name === "moderation" && tab === "report"\)/.test(appSrc) &&
         initBody.length > 0 &&
-        !/syncLimits\(\);/.test(initBody) &&
-        /writeLimitsCache\(r\)/.test(appSrc),
-      "init() 里还留着一进入页面就 syncLimits()，或缓存 / 路由门控没接上"
+        !/syncLimits\(\);/.test(initBody),
+      "上限仍然在打 Worker GET /，或还留着 localStorage 缓存 / 丢了路由门控"
     );
     const preloadBody = sliceBetween("function preloadIndex() {", "async function loadIndex()");
     check(

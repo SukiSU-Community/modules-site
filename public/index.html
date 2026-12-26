@@ -532,10 +532,10 @@
 
         <!-- 两半的切换器：URL 里始终写着在哪一半（?tab=report|ledger），
              刷新、收藏、发给别人都落在同一处；这也是键盘左右箭头要移动的那一组。 -->
-        <div class="seg rise" id="mod-tabs" role="tablist" aria-label="举报与处置">
-          <button type="button" class="seg__btn" id="tab-report" role="tab" aria-selected="false"
+        <div class="dtabs rise" id="mod-tabs" role="tablist" aria-label="举报与处置">
+          <button type="button" class="dtabs__btn" id="tab-report" role="tab" aria-selected="false"
             aria-controls="panel-report" data-tab="report" tabindex="-1">举报</button>
-          <button type="button" class="seg__btn" id="tab-ledger" role="tab" aria-selected="true"
+          <button type="button" class="dtabs__btn" id="tab-ledger" role="tab" aria-selected="true"
             aria-controls="panel-ledger" data-tab="ledger">处置公示</button>
         </div>
         <!-- 公示读数与下架队列读数：跟切换条同一行，贴在它右边；只在公示这一半显示。 -->
@@ -583,9 +583,12 @@
                   这些片段会在归档模块包中逐字匹配：大小写不一致、全角与半角标点不同、
                   被换行拆分，都会视为<b>未找到</b>。匹配要求严格，以确保引用可核验。
                 </p>
-                <p class="field__help">
-                  <button type="button" class="btn btn--ghost btn--sm" id="rp-ev-add">添加一条</button>
-                </p>
+                <div class="rp-ev-foot">
+                  <button type="button" class="rp-add" id="rp-ev-add">
+                    <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" aria-hidden="true"><path d="M12 5v14M5 12h14"></path></svg>
+                    <span>添加一条</span>
+                  </button>
+                </div>
               </div>
               <div class="field">
                 <div class="field__lab"><label for="rp-uid">你的酷安 UID<span class="req">*</span></label></div>
@@ -609,10 +612,15 @@
                   该签名串与<b>被举报模块及模块包校验值</b>绑定，更换模块或版本后会变化。
                   它用于证明该账号归你所有；公示流程仅接受此凭据。
                 </p>
-                <p class="field__help">
-                  <button type="button" class="btn btn--ghost btn--sm" id="rp-nonce-renew">更换签名串</button>
-                  提交成功后该签名串即失效；如需举报其他模块，请点击「更换签名串」重新生成。
-                </p>
+                <div class="rp-renew-row">
+                  <button type="button" class="rp-renew" id="rp-nonce-renew">
+                    <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 11a8 8 0 0 0-14.6-4.2"></path><path d="M4 4v5h5"></path><path d="M4 13a8 8 0 0 0 14.6 4.2"></path><path d="M20 20v-5h-5"></path></svg>
+                    <span>更换签名串</span>
+                  </button>
+                  <p class="rp-renew-note">
+                    提交成功后该签名串即失效；如需举报其他模块，请点击「更换签名串」重新生成。
+                  </p>
+                </div>
               </div>
               <p class="field__err" id="rp-error" hidden></p>
               <div class="btn-row cta-inline">
@@ -779,8 +787,8 @@
             UID 填写正确时，系统会核实账号是否存在，并自动填入昵称。
           </div>
 
-          <h3><span>E</span>如何添加到管理器</h3>
-          <div id="addsrc">模块商店地址尚未配置；配置完成后，这里会显示订阅地址。</div>
+          <h3><span>E</span>如何添加模块商店到管理器</h3>
+          <div id="addsrc">模块商店地址尚未配置；配置完成后，这里会显示商店订阅地址。</div>
 
         </article>
       </section>
@@ -861,9 +869,10 @@
             <p class="panel__note">用于证明所填 UID 归你所有。</p>
             <div class="commit">
               <code class="mono commit__val" id="identity-commit" aria-live="polite">……</code>
-              <div class="commit__acts">
-                <button type="button" class="btn btn--ghost btn--sm" id="identity-copy">复制签名串</button>
-              </div>
+              <button type="button" class="commit__copy" id="identity-copy" title="复制签名串" aria-label="复制签名串">
+                <svg class="commit__copy-ic" viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="9" y="9" width="11" height="12" rx="2"></rect><path d="M5 15V5a2 2 0 0 1 2-2h8"></path></svg>
+                <span class="commit__copy-txt">复制</span>
+              </button>
             </div>
             <p class="field__help" id="identity-commit-cap">
               打开酷安「我 → 编辑资料 → 个性签名」，粘贴并保存该签名串；核实通过后恢复原签名。

@@ -385,7 +385,7 @@ code {
 .nav a::before {
   content: "";
   position: absolute;
-  inset: 0;
+  inset: 4px 0;
   z-index: -1;
   border: 1px solid transparent;
   border-radius: var(--r);
@@ -706,6 +706,14 @@ h1 .hi::after,
 .readout::before {
   content: "> ";
   color: var(--ink-3);
+}
+/* 空读数连「> 」一起收起来，也不留一行空高（如还没提交时的 #rp-readout）。
+   不用 display:none：空元素留在无障碍树里，有内容时 aria-live 照常播报。 */
+.readout:empty {
+  min-height: 0;
+}
+.readout:empty::before {
+  content: none;
 }
 .readout.bad {
   color: var(--amber);
@@ -1196,6 +1204,108 @@ textarea:focus {
   flex: none;
 }
 
+/* —— 举报表单里的两枚次要操作：添加一条引用 / 更换签名串 ——
+   两枚都是琥珀描边的胶囊，跟实心的「提交举报」拉开主次；文字一律用 --amber
+   （深色主题亮橙、浅色主题深棕），不拿 --amber-ink 配 --panel —— 深色下那是深底深字。
+   「添加一条」用虚线，像一截待填的空槽；「更换签名串」实线，点一下就换串。 */
+.rp-ev-foot {
+  margin-top: 10px;
+}
+.rp-add,
+.rp-renew {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  border-radius: 999px;
+  background: var(--amber-wash);
+  color: var(--amber);
+  font: 700 12.5px/1 var(--sans);
+  letter-spacing: 0.02em;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: background 0.16s var(--ease), border-color 0.16s var(--ease),
+    color 0.16s var(--ease), box-shadow 0.16s var(--ease), transform 0.16s var(--ease);
+}
+.rp-add svg,
+.rp-renew svg {
+  display: block;
+  flex: none;
+}
+.rp-add {
+  padding: 9px 15px 9px 12px;
+  border: 1px dashed var(--amber-line);
+}
+.rp-add:hover:not(:disabled) {
+  border-style: solid;
+  border-color: var(--amber-fill);
+  background: var(--amber-fill);
+  color: var(--amber-ink);
+  transform: translateY(-1px);
+  box-shadow: 0 4px 12px -6px var(--amber-glow);
+}
+.rp-add:active:not(:disabled) {
+  transform: translateY(0);
+}
+.rp-add:disabled {
+  border-color: var(--line-2);
+  background: transparent;
+  color: var(--ink-3);
+  opacity: 0.65;
+  cursor: not-allowed;
+}
+/* 一枚按钮 + 右边一段说明：横排、按钮不换行，说明在剩余宽度里自然折行并垂直居中，
+   不再像以前那样塞在 .field__help 里、让文字贴着按钮上沿绕到按钮底下。 */
+.rp-renew-row {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  margin-top: 10px;
+}
+.rp-renew {
+  flex: none;
+  height: 34px;
+  padding: 0 14px 0 11px;
+  border: 1px solid var(--amber-line);
+  box-shadow: 0 2px 8px -4px var(--amber-glow);
+}
+.rp-renew:hover {
+  border-color: var(--amber-fill);
+  background: var(--amber-fill);
+  color: var(--amber-ink);
+  transform: translateY(-1px);
+  box-shadow: 0 5px 14px -6px var(--amber-glow);
+}
+.rp-renew:active {
+  transform: translateY(0);
+}
+.rp-add:focus-visible,
+.rp-renew:focus-visible {
+  outline: 2px solid var(--amber);
+  outline-offset: 2px;
+}
+.rp-renew-note {
+  flex: 1 1 auto;
+  min-width: 0;
+  margin: 0;
+  color: var(--ink-3);
+  font-size: 12.5px;
+  line-height: 1.65;
+}
+@media (max-width: 480px) {
+  .rp-renew-row {
+    gap: 10px;
+  }
+  .rp-add,
+  .rp-renew {
+    font-size: 12px;
+  }
+  .rp-renew {
+    height: 32px;
+    padding: 0 12px 0 9px;
+  }
+}
+
 /* 解析读数 */
 .term {
   margin-top: 14px;
@@ -1225,85 +1335,21 @@ textarea:focus {
   color: var(--ink-3);
 }
 
-/* E 节订阅地址：地址单行显示，右侧一个复制图标 */
+/* E 节订阅地址：外框、地址灰条与复制按钮直接复用身份页签名串那一套
+   （.commit 外框 + .commit__val 灰条 + .commit__copy 琥珀实心胶囊按钮），
+   不再单独写一份灰底细边小框与纯图标按钮。这里只补订阅地址与签名串不同的地方：
+   地址比 24 位签名串长得多，字号与字距收一档，尽量一行显示更多字符。 */
 .srcrow {
   position: relative;
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  margin-top: 12px;
-  padding: 9px 9px 9px 12px;
-  border: 1px solid var(--line);
-  border-radius: var(--r);
-  background: var(--well);
-  min-width: 0;
 }
-.srcrow__url {
-  flex: 1 1 auto;
-  min-width: 0;
-  /* 覆盖站点对 <code> 的默认药丸样式，容器由 .srcrow 提供 */
-  background: transparent;
-  border: 0;
-  padding: 0;
-  border-radius: 0;
-  font: 400 12.5px/1.5 var(--mono);
-  color: var(--ink-2);
-  white-space: nowrap;
-  overflow-x: auto;
-  overflow-y: hidden;
-  scrollbar-width: none;
+.srcrow .commit__val {
+  font-size: 13px;
+  letter-spacing: 0.02em;
 }
-.srcrow__url::-webkit-scrollbar {
-  display: none;
-}
-.srcrow__copy {
-  flex: none;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  width: 32px;
-  height: 32px;
-  padding: 0;
-  border: 1px solid color-mix(in srgb, var(--ink) 24%, var(--line-2));
-  border-radius: var(--r);
-  background: transparent;
-  color: var(--ink-2);
-  cursor: pointer;
-  transition: color 0.16s var(--ease), border-color 0.16s var(--ease),
-    background 0.16s var(--ease);
-}
-.srcrow__copy:hover {
-  color: var(--amber);
-  border-color: var(--amber-line);
-  background: var(--amber-wash);
-}
-.srcrow__copy.is-copied {
-  color: var(--mint);
-  border-color: color-mix(in srgb, var(--mint) 50%, var(--line-2));
-}
-.srcrow__copy svg {
-  display: block;
-}
-/* 复制结果提示气泡：悬在图标左侧，短暂显示 */
-.srcrow__tip {
-  position: absolute;
-  right: 44px;
-  top: 50%;
-  transform: translateY(-50%);
-  padding: 3px 9px;
-  border: 1px solid var(--line-2);
-  border-radius: var(--r);
-  background: var(--panel-2);
-  color: var(--ink);
-  font-size: 12px;
-  line-height: 1.4;
-  white-space: nowrap;
-  pointer-events: none;
-  opacity: 0;
-  transition: opacity 0.16s var(--ease);
-}
-.srcrow__tip.is-show {
-  opacity: 1;
+@media (max-width: 480px) {
+  .srcrow .commit__val {
+    font-size: 12px;
+  }
 }
 
 /* 状态卡 */
@@ -3375,7 +3421,7 @@ mark {
     font-size: 12.5px;
   }
   .nav a::before {
-    inset: 0;
+    inset: 4px 0;
   }
   .nav__more {
     padding: 9px 7px;
@@ -4847,11 +4893,12 @@ mark {
 
 /* —— 「你的验证串」那一格 ——
    24 位十六进制要一位一位抄进酷安签名，所以等宽、字号给足、字距放宽；
-   行尾只剩「复制这串」（原来并排的「换一串」已经删掉：那一下会把签名与这一串绑歪），
-   窄屏时整块折到下一行（代码那行自己横向滚动，不硬折字）。 */
+   复制按钮固定在同一行右端（原来并排的「换一串」已经删掉：那一下会把签名与这一串绑歪），
+   一行的空间不够时只有签名串自己横向滚动，按钮不许被挤到下一行。 */
 .commit {
+  --commit-h: 32px;
   display: flex;
-  flex-wrap: wrap;
+  flex-wrap: nowrap;
   align-items: center;
   gap: 10px;
   margin: 12px 0 8px;
@@ -4860,19 +4907,94 @@ mark {
   border-radius: var(--r);
   background: var(--amber-wash);
 }
+/* 灰底签名串条与右边复制按钮同高（--commit-h）：上下边对齐、文字垂直居中；
+   code 默认的 padding/border 一并覆盖，横向放不下时只滚字不撑高。 */
 .commit__val {
   flex: 1 1 auto;
+  display: flex;
+  align-items: center;
+  box-sizing: border-box;
   min-width: 0;
+  height: var(--commit-h);
+  padding: 0 10px;
   overflow-x: auto;
+  overflow-y: hidden;
+  scrollbar-width: none;
   white-space: nowrap;
   color: var(--amber-ink);
-  font: 600 15px/1.5 var(--mono);
+  font: 600 15px/1 var(--mono);
   letter-spacing: 0.1em;
 }
-.commit__acts {
-  display: flex;
+.commit__val::-webkit-scrollbar {
+  display: none;
+}
+/* 复制按钮：琥珀实心胶囊 + 剪贴板图标，和这一格的主色同系；复制成功切薄荷绿。 */
+.commit__copy {
   flex: none;
-  gap: 8px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  height: var(--commit-h);
+  padding: 0 13px 0 10px;
+  border: 1px solid transparent;
+  border-radius: 999px;
+  background: var(--amber-fill);
+  color: var(--amber-ink);
+  font: 700 12.5px/1 var(--sans);
+  letter-spacing: 0.02em;
+  white-space: nowrap;
+  cursor: pointer;
+  box-shadow: 0 4px 12px -6px var(--amber-glow);
+  transition: background 0.16s var(--ease), color 0.16s var(--ease),
+    border-color 0.16s var(--ease), box-shadow 0.16s var(--ease),
+    transform 0.16s var(--ease);
+}
+.commit__copy svg {
+  display: block;
+  flex: none;
+}
+.commit__copy:hover {
+  background: var(--amber-hot);
+  transform: translateY(-1px);
+  box-shadow: 0 6px 16px -6px var(--amber-glow);
+}
+.commit__copy:active {
+  transform: translateY(0);
+}
+.commit__copy:focus-visible {
+  outline: 2px solid var(--amber);
+  outline-offset: 2px;
+}
+.commit__copy.is-copied {
+  background: var(--mint-wash);
+  border-color: var(--mint-line);
+  color: var(--mint);
+  box-shadow: none;
+  transform: none;
+}
+.commit__copy.is-failed {
+  background: var(--red-wash);
+  border-color: var(--red-line);
+  color: var(--red);
+  box-shadow: none;
+  transform: none;
+}
+/* 窄屏：签名串字号与字距收一点，尽量 24 位仍能一眼看全，不必横向滚动。 */
+@media (max-width: 480px) {
+  .commit {
+    --commit-h: 30px;
+    gap: 8px;
+    padding: 10px;
+  }
+  .commit__val {
+    font-size: 13px;
+    letter-spacing: 0.05em;
+  }
+  .commit__copy {
+    padding: 0 11px 0 9px;
+    font-size: 12px;
+  }
 }
 
 /* 那三条承诺是只读的话、不是可点的控件：不带勾选框，所以也不吃 .tick 的框和底，
@@ -7718,12 +7840,11 @@ a.edit-hist__btn {
   outline-offset: 2px;
 }
 
-/* 自述 tab：酷安原帖内容（对应 APP 端 CoolapkPostContent）
-   酷安桌面网页版正文容器约 600px，这里限制在 620px 居中，避免宽屏下图片被拉得过大。 */
+/* 自述 tab：酷安原帖内容，宽度与上方分段切换条 .dtabs 对齐（以前限制在 620px 居中，
+   宽屏下整块比 tab 栏窄一截，像缩进了一块）。宽屏大图仍由 .cp__img 的 max-height: 640px
+   与 max-width: 100% 控住，不会无限放大。 */
 .cp-wrap {
   width: 100%;
-  max-width: 620px;
-  margin: 0 auto;
   min-width: 0;
 }
 .cp {
