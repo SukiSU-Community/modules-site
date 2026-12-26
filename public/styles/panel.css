@@ -7337,6 +7337,31 @@ a.edit-hist__btn {
   margin: 4px 0 0;
   font-size: 12px;
 }
+/* 上游清掉旧 Release 后标题不再做死链，颜色略收一档；下面这行说明 ZIP 仍由本站兜底。 */
+.ver__nm--archived {
+  color: var(--ink-2);
+}
+.ver__rel-archived {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 8px;
+  margin-top: 9px;
+  padding-top: 9px;
+  border-top: 1px dashed var(--line);
+  color: var(--ink-3);
+  font-size: 12px;
+  line-height: 1.6;
+}
+.ver__arch-tag {
+  flex: none;
+  padding: 1px 7px;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  background: var(--well);
+  color: var(--ink-2);
+  font: 600 11px/1.5 var(--sans);
+}
 .ver__sha {
   display: flex;
   gap: 8px;

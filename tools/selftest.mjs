@@ -4635,13 +4635,18 @@ async function main() {
       "最新版必须是正式版（仓库有 Pre-release 时不能被更高的 versionCode 抢走），每条 Release 都要能带出更新日志"
     );
     check(
-      "版本 tab 每个版本标题都链接到对应 GitHub Release（Release 已删除时按 repoTag 回退）",
-      /function versionReleaseUrl\(/.test(appSrc) &&
-        /const ghUrl = versionReleaseUrl\(v, rel, m\);/.test(appSrc) &&
+      "版本 tab：只有真实存在的 Release 标题才可点；上游清理的旧版本改为归档说明，不做 404 死链",
+      /function versionReleaseUrl\(rel, m\)/.test(appSrc) &&
+        /return rel \? releaseWebUrl\(rel, m\) : "";/.test(appSrc) &&
+        /const ghUrl = versionReleaseUrl\(rel, m\);/.test(appSrc) &&
         /a\.href = ghUrl;/.test(appSrc) &&
+        /releaseCleaned = !rel/.test(appSrc) &&
+        /ver__rel-archived/.test(appSrc) &&
+        /原 GitHub Release 已清理，ZIP 由本站归档，仍可下载/.test(appSrc) &&
         /ver__nm-link/.test(appSrc) &&
-        /\.ver__nm-link\s*\{/.test(cssSrc),
-      "填了 GitHub 仓库的模块，每个版本标题都应能点到该版本的 Release，不能只有更新日志正文的链接"
+        /\.ver__nm-link\s*\{/.test(cssSrc) &&
+        /\.ver__rel-archived\s*\{/.test(cssSrc),
+      "清理过的 Release 在 GitHub 上是 404；标题应退回普通文字，同时明确告知归档 ZIP 仍可下载"
     );
     check(
       "详情页复用评论与共建：评论面板全局按 data-mid 现查，共建表单可挂进详情页",

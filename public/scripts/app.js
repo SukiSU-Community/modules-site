@@ -7470,18 +7470,12 @@ function releaseWebUrl(rel, m) {
 }
 
 /**
- * 版本标题的 GitHub Release 链接：优先用静态同步到的 Release 的 html_url；
- * 若该 Release 已被作者删除（如 LSPosed ci-7984），仍按版本登记的 repoTag 拼出它当初的 Release 地址；
- * 填了仓库但版本没登记 repoTag 的，退到仓库 Releases 列表，保证「有仓库就有可点的版本标题」。
+ * 版本标题的 GitHub Release 链接：只认静态同步到的真实 Release。
+ * 作者清理掉旧 Release 后，不再按 repoTag 拼一个 404 地址；此时标题显示为普通文字，
+ * 卡片改由「原 GitHub Release 已清理，ZIP 由本站归档」说明兜底。
  */
-function versionReleaseUrl(v, rel, m) {
-  const fromRelease = releaseWebUrl(rel, m);
-  if (fromRelease) return fromRelease;
-  const repo = normalizeRepoUrl(m && m.repoUrl);
-  if (!repo) return "";
-  const base = repo.replace(/\/$/, "");
-  const tag = releaseTagOfVersion(v);
-  return tag ? `${base}/releases/tag/${encodeURIComponent(tag)}` : `${base}/releases`;
+function versionReleaseUrl(rel, m) {
+  return rel ? releaseWebUrl(rel, m) : "";
 }
 
 /** 版本 tab：按 versionCode 降序列出每版，有 GitHub Release 时补上标签、更新日志与 Release 链接。 */
@@ -7535,7 +7529,10 @@ function paintVersionsTab(panel, m) {
     const hdMain = node("div", "ver__hd-main");
     const nm = node("h3", "ver__nm");
     const nmText = `v${String(v.version || "?").replace(/^v/i, "")}`;
-    const ghUrl = versionReleaseUrl(v, rel, m);
+    const ghUrl = versionReleaseUrl(rel, m);
+    // 版本登记了 GitHub Release 标签、但静态 Release 列表里已经没有它：上游清理了旧 Release。
+    const releaseCleaned = !rel && Boolean(releases) && Boolean(releaseTagOfVersion(v)) && Boolean(normalizeRepoUrl(m.repoUrl));
+    if (releaseCleaned) nm.classList.add("ver__nm--archived");
     if (ghUrl) {
       const a = node("a", "ver__nm-link", nmText);
       a.href = ghUrl;
@@ -7609,6 +7606,17 @@ function paintVersionsTab(panel, m) {
         relBox.append(row);
       }
       card.append(relBox);
+    } else if (releaseCleaned) {
+      const row = node("div", "ver__rel-archived");
+      row.append(node("span", "ver__arch-tag", "已归档"));
+      row.append(
+        node(
+          "span",
+          null,
+          link ? "原 GitHub Release 已清理，ZIP 由本站归档，仍可下载" : "原 GitHub Release 已清理"
+        )
+      );
+      card.append(row);
     }
 
     const hex = String(v.sha256 || "").replace(/^sha256:/i, "");
