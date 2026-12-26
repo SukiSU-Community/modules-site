@@ -413,10 +413,12 @@ export async function syncModuleExtras({
       const releasesFile = join(releasesOut, `${id}.json`);
       if (rel && rel.ok) {
         const previous = await readJsonMaybe(releasesFile);
-        const mergedReleases = mergeReleaseHistory(
-          rel.releases,
-          previous && Array.isArray(previous.releases) ? previous.releases : []
-        );
+        // 只合并同一仓库的旧快照：模块换了源码仓库时，旧仓库的 Release 不能混进新仓库。
+        const previousReleases =
+          previous && previous.ok !== false && previous.repo === ownerRepo && Array.isArray(previous.releases)
+            ? previous.releases
+            : [];
+        const mergedReleases = mergeReleaseHistory(rel.releases, previousReleases);
         await writeIfChanged(
           releasesFile,
           {

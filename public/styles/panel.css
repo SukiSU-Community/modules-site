@@ -141,7 +141,7 @@
   --arch-bg: #f2eadb;
   --arch-well: #fbf7ee;
   --arch-line: #c9bca4;
-  --arch-ribbon: #85735a;
+  --arch-ribbon: #7e6b53;
   --arch-ribbon-ink: #fffdf8;
 }
 
@@ -7394,8 +7394,9 @@ a.edit-hist__btn {
   font-size: 12px;
   line-height: 1.6;
 }
-.ver--archived .ver__sha {
-  padding-right: 24px;
+.ver--archived .ver__sha,
+.ver--archived .ver__rel-archived {
+  padding-right: 28px;
 }
 .ver__sha {
   display: flex;

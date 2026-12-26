@@ -163,6 +163,23 @@ test("syncModuleExtras 同步时把上游消失的 Release 留成 archived 快�
     await syncModuleExtras({ indexUrl, readmeOut, releasesOut, delayMs: 0, fetchImpl, log: () => {} });
     saved = JSON.parse(await readFile(join(releasesOut, "demo.json"), "utf8"));
     assert.equal(saved.releases.find((r) => r.tag_name === "ci-2").archived, true);
+
+    // 模块换到别的源码仓库后，旧仓库的 Release 快照不能混进新仓库
+    await writeFile(
+      join(releasesOut, "demo.json"),
+      JSON.stringify({
+        ok: true,
+        schema: 2,
+        id: "demo",
+        repo: "old-owner/old-repo",
+        releases: [{ tag_name: "legacy-old-repo", body: "旧仓库日志", prerelease: false }],
+      }),
+      "utf8"
+    );
+    await syncModuleExtras({ indexUrl, readmeOut, releasesOut, delayMs: 0, fetchImpl, log: () => {} });
+    saved = JSON.parse(await readFile(join(releasesOut, "demo.json"), "utf8"));
+    assert.equal(saved.repo, "demo/repo");
+    assert.equal(saved.releases.some((r) => r.tag_name === "legacy-old-repo"), false);
   } finally {
     await rm(dir, { recursive: true, force: true });
   }
