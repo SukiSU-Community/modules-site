@@ -289,12 +289,65 @@ test("pub 文件 sha256 与 manifest 不符时中止且不覆盖任何目标文�
     return res;
   };
   await assert.rejects(
-    () => syncModuleData({ rawBase: RAW_BASE, mirrors: [], outDir, fetchImpl: tampered, log: () => {} }),
+    () =>
+      syncModuleData({
+        rawBase: RAW_BASE,
+        mirrors: [],
+        outDir,
+        fetchImpl: tampered,
+        log: () => {},
+        pubRetryDelayMs: 0,
+      }),
     /sha256\/bytes/
   );
   assert.equal(await readFile(join(outDir, "pub", "manifest.json"), "utf8"), '{"v":1,"old":true}\n');
   // ownership.json 不应被写入（下载在内存校验，全部通过后才落盘）。
   await assert.rejects(readFile(join(outDir, "pub", "ownership.json")));
+  await rm(dir, { recursive: true, force: true });
+});
+
+test("pub-export 合并瞬间 manifest 与文件跨版本：自动重拉 manifest 并成功同步", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "module-data-race-"));
+  const outDir = join(dir, "data");
+  const indexV1 = jsonBytes({ modules: [{ id: "demo", v: 1 }] });
+  const reportsV1 = jsonBytes({ reports: 1 });
+  const reportsV2 = jsonBytes({ reports: 2 });
+  const manifestOf = (reportsBuf) => {
+    const files = {
+      "json/pub/index.json": { sha256: sha256(indexV1), bytes: indexV1.length },
+      "json/pub/reports.json": { sha256: sha256(reportsBuf), bytes: reportsBuf.length },
+    };
+    return jsonBytes({ v: 1, at: "2026-12-26T00:00:00.000Z", files });
+  };
+  const manifestV1 = manifestOf(reportsV1);
+  const manifestV2 = manifestOf(reportsV2);
+  let manifestCalls = 0;
+  const fetchImpl = async (url) => {
+    const path = new URL(String(url)).pathname;
+    if (path.endsWith("/json/dispositions.json")) {
+      return new Response(JSON.stringify({ dispositions: [] }), { status: 200 });
+    }
+    if (path.endsWith("/json/pub/manifest.json")) {
+      manifestCalls += 1;
+      // 第一次读到旧清单，但同一轮里 reports.json 已经换成新提交的字节（跨提交竞态）。
+      return new Response(manifestCalls === 1 ? manifestV1 : manifestV2, { status: 200 });
+    }
+    if (path.endsWith("/json/pub/index.json")) return new Response(indexV1, { status: 200 });
+    if (path.endsWith("/json/pub/reports.json")) return new Response(reportsV2, { status: 200 });
+    return new Response("not found", { status: 404 });
+  };
+  const summary = await syncModuleData({
+    rawBase: RAW_BASE,
+    mirrors: [],
+    outDir,
+    fetchImpl,
+    log: () => {},
+    pubRetryDelayMs: 0,
+  });
+  assert.equal(manifestCalls, 2, "第一轮校验失败后应重拉 manifest");
+  assert.equal(summary.pubUpdated, 2);
+  assert.deepEqual(JSON.parse(await readFile(join(outDir, "pub", "reports.json"), "utf8")), { reports: 2 });
+  assert.deepEqual(JSON.parse(await readFile(join(outDir, "pub", "manifest.json"), "utf8")).files["json/pub/reports.json"].sha256, sha256(reportsV2));
   await rm(dir, { recursive: true, force: true });
 });
 

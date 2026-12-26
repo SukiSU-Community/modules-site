@@ -57,6 +57,9 @@ const PUB_PREFIX = "json/pub/";
 const EVIDENCE_FILE_RE = /^evidence\/[0-9a-f]{64}\.json$/;
 const FETCH_TIMEOUT_MS = 30000;
 const USER_AGENT = "modules-site-data-sync";
+// pub-export 合并期间可能读到跨提交的 manifest/文件组合：整轮重拉清单最多 4 次。
+const PUB_SYNC_ATTEMPTS = 4;
+const PUB_SYNC_RETRY_DELAY_MS = 500;
 const SHA256_RE = /^[0-9a-f]{64}$/;
 
 // pub 目录允许落盘的相对路径白名单（manifest 由可信导出器生成，这里仍做一遍路径消毒，
@@ -265,6 +268,7 @@ export async function syncModuleData({
   outDir = DEFAULT_OUT_DIR,
   fetchImpl = globalThis.fetch,
   log = console.log,
+  pubRetryDelayMs = PUB_SYNC_RETRY_DELAY_MS,
 } = {}) {
   const rBase = String(rawBase).replace(/\/+$/, "");
   const out = resolve(outDir);
@@ -303,26 +307,52 @@ export async function syncModuleData({
   }
 
   // ── 2. pub 投影：manifest 增量同步 ────────────────────────────────────
-  const manifest = await fetchRepoJson(fetchImpl, rBase, mirrors, `${PUB_PREFIX}manifest.json`, "公共投影清单");
-  validateManifest(manifest);
-
+  // pub-export 会把 manifest 与各投影文件放在同一个提交里；如果同步正好跨过这次提交，
+  // 「清单」和「某个文件」可能分别来自提交前后两个版本（或不同镜像缓存进度不同），
+  // 逐文件校验就会失败。这不是数据损坏，而是快照竞态：稍等重拉整份清单再比一次即可；
+  // 连续多次仍不一致才当作真的校验失败（不落盘、保留旧快照）。
+  //
   // 清单里的键都是 json/pub/<rel>；expected 同时包含 manifest.json 自身（本地保留但不在 files）。
-  const expectedRels = new Set(["manifest.json"]);
-  const pendingWrites = [];
+  let manifest;
+  let expectedRels;
+  let pendingWrites;
   let pubUnchanged = 0;
-  for (const [key, entry] of Object.entries(manifest.files)) {
-    const rel = safePubRel(key);
-    expectedRels.add(rel);
-    const target = join(pubDir, rel);
-    if (await localFileMatches(target, entry)) {
-      pubUnchanged += 1;
+  for (let attempt = 1; ; attempt++) {
+    const attemptManifest = await fetchRepoJson(fetchImpl, rBase, mirrors, `${PUB_PREFIX}manifest.json`, "公共投影清单");
+    validateManifest(attemptManifest);
+    const attemptExpected = new Set(["manifest.json"]);
+    const attemptWrites = [];
+    let attemptUnchanged = 0;
+    let mismatch = null;
+    for (const [key, entry] of Object.entries(attemptManifest.files)) {
+      const rel = safePubRel(key);
+      attemptExpected.add(rel);
+      const target = join(pubDir, rel);
+      if (await localFileMatches(target, entry)) {
+        attemptUnchanged += 1;
+        continue;
+      }
+      const { buf } = await fetchRepoBytes(fetchImpl, rBase, mirrors, key, `公共投影 ${rel}`);
+      if (buf.length !== entry.bytes || sha256Hex(buf) !== entry.sha256) {
+        mismatch = `公共投影校验失败（sha256/bytes 与 manifest 不符）：${rel}`;
+        break;
+      }
+      attemptWrites.push({ rel, buf });
+    }
+    if (mismatch) {
+      if (attempt >= PUB_SYNC_ATTEMPTS) throw new Error(mismatch);
+      log(
+        `[retry] 公共投影在同步期间可能刚更新过（${mismatch}），` +
+          `重拉 manifest 再试（${attempt + 1}/${PUB_SYNC_ATTEMPTS}）`
+      );
+      if (pubRetryDelayMs > 0) await new Promise((resolve) => setTimeout(resolve, pubRetryDelayMs * attempt));
       continue;
     }
-    const { buf } = await fetchRepoBytes(fetchImpl, rBase, mirrors, key, `公共投影 ${rel}`);
-    if (buf.length !== entry.bytes || sha256Hex(buf) !== entry.sha256) {
-      throw new Error(`公共投影校验失败（sha256/bytes 与 manifest 不符）：${rel}`);
-    }
-    pendingWrites.push({ rel, buf });
+    manifest = attemptManifest;
+    expectedRels = attemptExpected;
+    pendingWrites = attemptWrites;
+    pubUnchanged = attemptUnchanged;
+    break;
   }
 
   // 下载全部成功后再清理清单外旧文件（导出器只增不删，本地旧分片/旧评论要在这里清掉）。
