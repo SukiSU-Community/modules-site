@@ -67,6 +67,18 @@ function notifyError(message) {
   }
 }
 
+// 页面自身无法恢复的错误（缺少配置 / 未接入站点密钥等）：通知 App 直接关闭并提示，
+// 不再让页面上的「重新校验」按钮变成点不动的摆设。旧版 App 没有 onFatalError 时退回 onError。
+function notifyFatalError(message) {
+  try {
+    const b = window.TurnstileBridge;
+    if (b && typeof b.onFatalError === "function") b.onFatalError(String(message));
+    else if (b && typeof b.onError === "function") b.onError(String(message));
+  } catch (err) {
+    console.error("[turnstile] onFatalError 调用失败", err);
+  }
+}
+
 // --- 界面 -------------------------------------------------------------------
 function setStatus(text, tone) {
   statusEl.textContent = text;
@@ -74,13 +86,17 @@ function setStatus(text, tone) {
   statusEl.classList.toggle("is-bad", tone === "bad");
 }
 
-function fail(message, { retry = true } = {}) {
+function fail(message, { retry = true, code = "" } = {}) {
   setStatus(message, "bad");
   retryBtn.hidden = !retry;
+  // 带上错误码一起上报，App 日志里能直接看到根因（例如 110200 / 300030 等）。
+  const reason = code ? `${code}:${message}` : message;
+  console.warn("[turnstile] fail", reason, "retry=", retry);
   // error-callback 与 timeout-callback 可能连着来；同一条消息只报一次。
-  if (message !== lastError) {
-    lastError = message;
-    notifyError(message);
+  if (reason !== lastError) {
+    lastError = reason;
+    if (retry) notifyError(reason);
+    else notifyFatalError(reason);
   }
 }
 
@@ -142,22 +158,26 @@ function renderWidget() {
         notifyToken(token);
       },
       "error-callback": (code) => {
-        fail(`人机校验失败${code ? `（错误码 ${code}）` : ""}，请重试。`);
+        console.warn("[turnstile] error-callback", code);
+        fail(`人机校验失败${code ? `（错误码 ${code}）` : ""}，请重试。`, { code: code || "" });
       },
       "expired-callback": () => {
-        fail("校验已过期，请重新完成。");
+        console.warn("[turnstile] expired-callback");
+        fail("校验已过期，请重新完成。", { code: "expired" });
       },
       "timeout-callback": () => {
-        fail("校验超时，请重新完成。");
+        console.warn("[turnstile] timeout-callback");
+        fail("校验超时，请重新完成。", { code: "timeout" });
       },
     });
   } catch (err) {
     console.error("[turnstile] render 失败", err);
-    fail("校验组件初始化失败，请重试。");
+    fail("校验组件初始化失败，请重试。", { code: "render" });
   }
 }
 
 async function start() {
+  console.info("[turnstile] start");
   setStatus("正在加载校验组件…");
   retryBtn.hidden = true;
   try {
@@ -168,7 +188,8 @@ async function start() {
     fail(
       err && err.message === "timeout"
         ? "校验组件加载超时，请检查网络后重试。"
-        : "校验组件加载失败，请检查网络后重试。"
+        : "校验组件加载失败，请检查网络后重试。",
+      { code: err && err.message === "timeout" ? "api_timeout" : "api_network" }
     );
   }
 }

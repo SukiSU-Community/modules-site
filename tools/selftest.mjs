@@ -4080,6 +4080,18 @@ async function main() {
         existsSync(resolve(here, "../public/styles/turnstile.css"))
     );
 
+    const turnstileBridge = readFileSync(resolve(here, "../public/scripts/turnstile-bridge.js"), "utf8");
+    check(
+      "Turnstile bridge 透传错误码，并区分可重试错误(onError)与页面无法恢复错误(onFatalError)",
+      /function notifyFatalError\(message\)/.test(turnstileBridge) &&
+        /typeof b\.onFatalError === "function"/.test(turnstileBridge) &&
+        /const reason = code \? `\$\{code\}:\$\{message\}` : message;/.test(turnstileBridge) &&
+        /\{ code: code \|\| "" \}/.test(turnstileBridge) &&
+        /\{ code: "render" \}/.test(turnstileBridge) &&
+        /if \(retry\) notifyError\(reason\);\s*else notifyFatalError\(reason\);/.test(turnstileBridge),
+      "bridge 丢错误码或把致命错误继续走可重试通道 —— App 日志看不到根因，或页面重试按钮变成摆设"
+    );
+
     // Turnstile 脚本只该由 ensureTurnstile() 那一处拉起。首屏无条件加载是本仓库刚改掉的事，
     // 有人把 loadTurnstile() 加回 init() 或模块顶层，这三条断言里第一条会先响。
     const ensureIdx = appSrc.indexOf("function ensureTurnstile()");
