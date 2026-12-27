@@ -28,8 +28,8 @@ export const CONFIG = {
   // 留空时浏览页显示「索引地址待配置」，不影响上传功能。
   //
   // 这里填的是**本站（Cloudflare Pages 静态托管）的静态快照**：GitHub Actions
-  // （.github/workflows/sync-module-data.yml）定时向 Worker 镜像取一次“合并好的索引”
-  // （含点赞 / 评论 / Star / 社区共建字段），写成 public/data/index.json 并随站点部署。
+  // （.github/workflows/sync-all.yml 的 data 段）定时从 modules-repo 的 pub 投影同步
+  // “合并好的索引”（含点赞 / 评论 / Star / 社区共建字段），写成 public/data/index.json 并随站点部署。
   // 静态资源请求免费且不限量，网页每次打开、每台管理器每次轮询订阅地址都不消耗 Worker 请求额度。
   // 注意为什么不用 jsDelivr：实测它对 `@分支` 形式的地址回 `Cache-Control: public, max-age=604800`
   // （七天），源站清完缓存之后浏览器 / 管理器里那份旧的还能留七天 —— 而「这个模块被下架了」
@@ -76,7 +76,10 @@ GH_PROXY_PREFIXES: [
 // 由 GitHub Actions（repo-import.yml）在 import-<ticket> 分支上写出 status.json，
 // 浏览器轮询这个静态 raw 地址读取 prepare/choose/ready/error/done/failed 状态，
 // 不经过 Worker / Pages Functions，省额度。fetchRepoImportStatus 会自动套用上面的
-// GH_PROXY_PREFIXES 镜像前缀（镜像失败再直连 raw），并追加 ?t= 时间戳防缓存。
+// GH_PROXY_PREFIXES 镜像前缀（镜像失败再直连 raw）；由于 raw 前置 Fastly 忽略 query string
+// 且 max-age=300，轮询 URL 会对 import-<ticket>/status.json 路径做 percent-encoding 变体
+// （buildRepoImportStatusUrl，每次尝试换新掩码）绕开缓存，?t= 仅保留给兼容 query 的镜像层；
+// 超时收口前再用一次 GitHub Contents API 兜底。
 // 注意：这是**公开仓库** modules-repo 里的公开分支，status.json 不得放会话令牌等敏感信息。
 REPO_IMPORT_STATUS_RAW:
   "https://raw.githubusercontent.com/SukiSU-Community/modules-repo/import-{ticket}/status.json",

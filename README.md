@@ -154,10 +154,24 @@ Worker，也不经过浏览器**。
    `/session/issue` 签发；令牌 UID 必须与酷安 UID 一致；旧的签名口令方式不支持仓库导入），
    随后创建 `import-<32 位票据>` 分支并派发 Actions。
 2. **轮询状态**：浏览器直接读 GitHub raw 上的 `status.json`
-   （`CONFIG.REPO_IMPORT_STATUS_RAW`，自动套用现有镜像前缀、追加 `?t=<时间戳>` 防缓存、
-   `cache: 'no-store'`；镜像失败再直连 raw；全部候选 404 视为状态文件尚未写出、返回 `null`）。
-   节奏为前 20 秒每 1.5 秒一次、之后每 3 秒一次，最长 120 秒；这部分请求不经过 Worker /
-   Pages Functions，不消耗 Cloudflare 额度。
+   （`CONFIG.REPO_IMPORT_STATUS_RAW`，自动套用现有镜像前缀、`cache: 'no-store'`；镜像失败再直连 raw；
+   全部候选 404 视为状态文件尚未写出、返回 `null`）。节奏为前 20 秒每 1.5 秒一次、之后每 3 秒一次，
+   解析段最长 120 秒、归档段最长 180 秒；这部分请求不经过 Worker / Pages Functions，不消耗 Cloudflare 额度。
+   - **绕开 Fastly 300 秒缓存（路径编码变体）**：raw 前置 Fastly 的缓存键**忽略 query string**
+     （`?t=<时间戳>` 实测无效，随机参数仍 `X-Cache: HIT`），且 `Cache-Control: max-age=300`，
+     明文路径在 300 秒内会一直命中旧对象——归档已合并却读到旧 `status.json`，最终超时误报。
+     `buildRepoImportStatusUrl()` 把 `import-<ticket>` 目录段与 `status.json` 文件名里的
+     `[A-Za-z0-9.]` 字符按 49 个 bit 槽做 percent-encoding 掩码（如 `%69mport-...`、
+     `status%2Ejson`、`im%70ort-...`）：GitHub 解码后内容不变，但 Fastly 视为不同 cache key，
+     每个候选/每次尝试都由 `createRepoImportStatusSeedSource()`（毫秒时间桶 + 单调计数）分配
+     300 秒窗口内不重复的种子，首次请求 `X-Cache: MISS`。`?t=` 仍保留，用于兼容会看 query 的镜像层。
+   - **超时前仅一次 GitHub API 兜底**：到达超时阈值、准备返回前，`pollRepoImport` 只调用一次
+     Contents API `GET /repos/SukiSU-Community/modules-repo/contents/status.json?ref=import-<ticket>`
+     （`Accept: application/vnd.github.raw+json`）做最终确认；未认证 60 次/小时，所以**不进轮询循环、
+     不发 `If-None-Match`**（未认证 304 也扣额度），403 限流 / 404 / 网络失败 / 脏 JSON 一律静默忽略，
+     退回「返回最后状态或 `null`」的原行为。
+   - **超时文案不预设成败**：超时只表示「本页暂未取到最终回执」，不暗示已合并或已失败；提交若已受理，
+     后台归档/同步可能仍在进行，可在「上传记录」（`#/records`）或稍后重试查看。
 3. **选择候选**：状态为 `choose` 时列出 Release 候选资产（tag、是否预发布、资产名、大小），
    点击后 `POST /repo-import/choose` 并继续轮询；`ready` 后把模块信息填入现有表单、自动填入
    规范化后的源码仓库地址，并走与本地 ZIP 相同的 `/check` 查重与门禁，队列墙出现带「仓库」
@@ -204,8 +218,9 @@ Worker，也不经过浏览器**。
    `asset_changed`（Release 资产在归档时被替换，由 Actions 写入状态文件）、`plan_expired`（票据过期或已处理）。
 
 前端对应函数：`api.js` 的 `normalizeRepoInput` / `repoImportPrepare` / `repoImportChoose` /
-`repoImportSubmit` / `fetchRepoImportStatus` / `pollRepoImport` / `decideRepoImportRetry`
-（失败层动作决策纯函数，`tools/selftest.mjs` 直接 import 覆盖全分支）；交互状态机在 `app.js` 的
+`repoImportSubmit` / `fetchRepoImportStatus` / `pollRepoImport` / `buildRepoImportStatusUrl` /
+`buildRepoImportStatusApiUrl` / `createRepoImportStatusSeedSource` / `decideRepoImportRetry`
+（失败层动作决策纯函数，`tools/selftest.mjs` 与 `tools/repo-import-status.test.mjs` 直接 import 覆盖）；交互状态机在 `app.js` 的
 `startRepoImport` / `watchRepoResolve` / `onPickRepoCandidate` / `adoptRemoteReady` /
 `uploadRemoteBatch` / `waitRemoteArchive`（归档轮询，首次提交与「继续查询进度」共用）/
 `resumeRemotePoll`（只读轮询恢复）/ `restartRepoImportFromFailure`（重新 prepare）/ `showFailure`。
@@ -374,7 +389,7 @@ App 端投稿（模块页投稿对话框、模块上传页）用同一套规则�
   源站清完边缘缓存之后，同一个页面里 `fetch(url)` 仍拿到 4 个已下架模块，
   `fetch(url, { cache: 'reload' })` 拿到 0 个。差的就是客户端那一层，而订阅地址一旦被人抄走就改不动了。
 - **站点默认地址（`INDEX_URL`）现在指向 `public/data/index.json` 的 Pages 静态快照**：
-  GitHub Actions（`sync-module-data.yml`）每 15 分钟、以及索引/公示更新后，从 modules-repo
+  GitHub Actions（统一编排工作流 `sync-all.yml` 的 data 段）每 15 分钟、以及索引/公示更新后，从 modules-repo
   `json/pub/manifest.json` 按 sha256 增量同步导出器生成的 `pub/index.json`（含点赞/评论/Star/
   社区共建覆盖等 Worker 合并字段），字节原样落到 `public/data/index.json`，连同公示、证据与
   ownership/mine/reports/comments/edits 等 pub 投影一起提交并部署。
@@ -486,21 +501,21 @@ npx wrangler pages deploy dist --project-name=cool-module --commit-dirty=true
 
 ### 酷安原帖静态同步（不消耗 Worker 额度）
 
-模块详情页「自述」tab 展示的酷安帖子正文不再走 Cloudflare Worker，而是由
-`.github/workflows/sync-coolapk-feeds.yml` 运行 `node tools/sync-coolapk-feeds.mjs`，
+模块详情页「自述」tab 展示的酷安帖子正文不再走 Cloudflare Worker，而是由统一编排工作流
+`.github/workflows/sync-all.yml` 的 coolapk 段运行 `node tools/sync-coolapk-feeds.mjs`，
 把模块索引里登记的酷安帖子抓取清洗后写进 `public/data/coolapk-feeds/<帖子号>.json` 并提交回仓库；
 页面只读取 Pages 上的静态 JSON。脚本直读 GitHub raw 索引、不请求 Cloudflare 镜像；酷安临时抓取失败时保留上一次成功的 JSON。
 
-触发方式有三种：
+触发方式有三种（均由 `sync-all.yml` 统一接收，详见下文「静态数据同步的统一编排」）：
 
 - `modules-repo` 的 `json/modules.json` 更新后立即同步：人工合入时由该仓库的 `Notify Modules Site`
   工作流监听 push 发送 `repository_dispatch`（事件 `coolapk-index-updated`）；索引 PR 由
   `audit.yml` 自动合并时（用 `GITHUB_TOKEN` 合并的 push 不会触发其他 workflow），由
   `audit.yml` 的 `merge-index` 作业在合并后直接发送同一个 `repository_dispatch`；
-- 每 6 小时定时兜底同步一次；
-- 在 Actions 页面手动 `workflow_dispatch` 触发。
+- 每 6 小时定时兜底同步一次（cron `23 */6 * * *`）；
+- 在 Actions 页面手动 `workflow_dispatch` 触发（可选 `segments=coolapk` 只跑本段，默认三段全跑）。
 
-静态数据有变化时，`sync-coolapk-feeds` 会在同一个工作流里提交数据、构建并部署到 Cloudflare Pages。
+静态数据有变化时，`sync-all` 会在同一次运行里完成三段同步与提交，**只构建、部署一次**到 Cloudflare Pages。
 要让自动部署真正执行，需要在 `modules-site` 仓库配置两个 Secrets：`CLOUDFLARE_API_TOKEN`（Pages:Edit）和
 `CLOUDFLARE_ACCOUNT_ID`；可选变量 `PAGES_PROJECT`（默认 `cool-module`）。这不是可选项——本仓库默认
 Actions 权限是 read，工作流里已显式声明 `contents: write` 用于提交数据；而 `GITHUB_TOKEN` 的 push
@@ -514,7 +529,7 @@ Actions 权限是 read，工作流里已显式声明 `contents: write` 用于提
 
 ### 索引 / 公示 / 证据 / pub 投影静态同步（不消耗 Worker 额度）
 
-`.github/workflows/sync-module-data.yml` 运行 `node tools/sync-module-data.mjs`，数据源是
+`.github/workflows/sync-all.yml` 的 data 段运行 `node tools/sync-module-data.mjs`，数据源是
 modules-repo `main` 分支的 `json/` 目录（GitHub raw，失败自动依次尝试 jsDelivr / fastly / gcore
 三个镜像），**脚本不再请求 Worker**（旧的 `--worker-base` / `MODULE_DATA_WORKER_BASE` 与索引
 新鲜度重试已删除）。同步内容分四类：
@@ -541,10 +556,10 @@ modules-repo `main` 分支的 `json/` 目录（GitHub raw，失败自动依次�
 单独配 `max-age=60`；ETag 由 Pages 自动协商，浏览器/CDN 可做条件请求。
 
 触发方式：每 15 分钟定时刷新（cron `9,24,39,54 * * * *`；动态字段会变）、`coolapk-index-updated`
-事件（索引/公示/投影更新后立即同步）、手动 `workflow_dispatch`。任何一项拉取或校验失败都会保留
-旧静态文件不覆盖线上；若 pub 投影恰逢 `pub-export` 合并导致 manifest 与文件跨提交不一致，
-会重拉整份 manifest 再比（最多 4 次，仍不一致才判失败）。数据有变化时在同一个工作流里提交、构建并部署 Pages（所需 Secrets 与酷安原帖
-同步相同）。本地刷新运行 `npm run sync:module-data`，可用 `--raw-base` / `--pub-mirrors` /
+事件（索引/公示/投影更新后立即同步，此时三段全跑）、手动 `workflow_dispatch`（可选 `segments=data`）。
+任何一项拉取或校验失败都会保留旧静态文件不覆盖线上；若 pub 投影恰逢 `pub-export` 合并导致 manifest
+与文件跨提交不一致，会重拉整份 manifest 再比（最多 4 次，仍不一致才判失败）。数据有变化时在
+`sync-all` 同一次运行里提交、构建并部署 Pages（所需 Secrets 与酷安原帖同步相同）。本地刷新运行 `npm run sync:module-data`，可用 `--raw-base` / `--pub-mirrors` /
 `--out-dir` 或对应环境变量（`MODULE_DATA_RAW_BASE` / `MODULE_DATA_PUB_MIRRORS` /
 `MODULE_DATA_OUT_DIR`）覆盖默认地址与输出目录；`--out-dir` 可指向仓库外临时目录做冒烟，不污染工作区。
 
@@ -558,16 +573,39 @@ modules-repo `main` 分支的 `json/` 目录（GitHub raw，失败自动依次�
 
 ### README / Releases 静态同步（不消耗 Worker 额度）
 
-`.github/workflows/sync-module-extras.yml` 运行 `node tools/sync-module-extras.mjs`，把仓库 README 与
+`.github/workflows/sync-all.yml` 的 extras 段运行 `node tools/sync-module-extras.mjs`，把仓库 README 与
 Releases 也写成静态 JSON：
 
 - `public/data/readmes/<模块 id>.json`：模块仓库 README（有 `readmeUrl` 按它读，否则按 HEAD → main → master 顺序试）；
 - `public/data/releases/<模块 id>.json`：该仓库 Releases 列表（每仓库一次 `/releases?per_page=30` 请求，只保留站点需要的字段并裁掉超长正文）。
 
-触发方式与上一节相同：`coolapk-index-updated` 事件、每 6 小时定时兜底（cron `41 */6`，错开酷安同步整点）、
-手动 `workflow_dispatch`。抓到 404（仓库无 README / Releases 不存在）时删掉该模块对应的旧快照；
-网络失败或临时错误保留旧文件不覆盖。本地刷新运行 `npm run sync:extras`，可用
-`--index` / `--readme-out` / `--releases-out` / `--only` 覆盖。
+触发方式与上一节相同：`coolapk-index-updated` 事件（三段全跑）、每 6 小时定时兜底（cron `41 */6`，
+错开酷安同步整点）、手动 `workflow_dispatch`（可选 `segments=extras`）。抓到 404（仓库无 README /
+Releases 不存在）时删掉该模块对应的旧快照；网络失败或临时错误保留旧文件不覆盖。本地刷新运行
+`npm run sync:extras`，可用 `--index` / `--readme-out` / `--releases-out` / `--only` 覆盖。
+
+### 静态数据同步的统一编排（`sync-all.yml`）
+
+早期 data / extras / coolapk-feeds 是三个独立工作流，却共用同一个
+`concurrency.group: pages-sync-deploy`（且 `cancel-in-progress: false`）。GitHub 同一并发组只保留
+**1 个 running + 1 个 pending**：索引更新时三个 `repository_dispatch` 同时到达，新的 pending 会把
+旧 pending 取消（历史上出现过 `cancelled` run，某一段数据因此整轮漏跑）；此外三个工作流各自
+`npm ci` / build / wrangler deploy，还会互相覆盖部署产物。
+
+现在合并为 `.github/workflows/sync-all.yml` 一个工作流、一个 job：
+
+- **三段顺序执行**：`sync-module-data.mjs` → `sync-module-extras.mjs` → `sync-coolapk-feeds.mjs`，
+  各自检测 `git diff` 并生成独立的中文提交（提交信息与旧工作流逐字一致，便于回溯），最后**只做一次**
+  `npm ci` / `node tools/build.mjs` / `wrangler pages deploy`；三段都无变化时不构建、不部署。
+- **不再配置任何公共 `concurrency` 组**：单工作流顺序执行天然不会互相取消；push 撞车由提交步骤的
+  `git pull --rebase` + 最多 3 次重试消化，构建前再 `git merge --ff-only` 吸收并行运行刚推送的提交。
+  手动部署用的 `deploy-pages.yml` 是独立工作流，保留它自己的并发组，不受影响。
+- **对外触发语义不变**：`repository_dispatch` 仍接受 `coolapk-index-updated`（旧三处 `types` 的并集，
+  当前只有这一个类型），收到后三段全跑；三条 cron 原样保留并由 `github.event.schedule` 映射到对应段
+  （data 每 15 分钟、coolapk `23 */6`、extras `41 */6`）；`workflow_dispatch` 新增 `segments`
+  选项（`all` / `data` / `extras` / `coolapk`，默认 `all`），旧的无参手动触发等价于 `all`。
+- 工作流仍显式声明 `permissions.contents: write`，并在数据有变化但缺少
+  `CLOUDFLARE_API_TOKEN` / `CLOUDFLARE_ACCOUNT_ID` 时明确标红，而不是静默成功。
 
 ### 酷安图床 Service Worker
 

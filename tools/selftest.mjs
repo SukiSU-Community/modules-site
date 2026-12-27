@@ -4941,11 +4941,11 @@ async function main() {
       "没有 Service Worker 改 Accept 头，桌面浏览器直连会拿 567；既然已删除 Worker 图片代理，前端不许再保留兜底调用"
     );
     const syncScriptPath = resolve(dirname(fileURLToPath(import.meta.url)), "sync-coolapk-feeds.mjs");
-    const syncWorkflowPath = resolve(dirname(fileURLToPath(import.meta.url)), "../.github/workflows/sync-coolapk-feeds.yml");
+    const syncWorkflowPath = resolve(dirname(fileURLToPath(import.meta.url)), "../.github/workflows/sync-all.yml");
     const syncScriptSrc = existsSync(syncScriptPath) ? readFileSync(syncScriptPath, "utf8") : "";
     const syncWorkflowSrc = existsSync(syncWorkflowPath) ? readFileSync(syncWorkflowPath, "utf8") : "";
     check(
-      "酷安原帖正文由 GitHub Actions 定时/索引更新时抓成静态 JSON：索引直读 GitHub raw、不经过 Cloudflare，失败保留旧数据，有变化时自动部署 Pages",
+      "酷安原帖正文由统一同步工作流定时/索引更新时抓成静态 JSON：索引直读 GitHub raw、不经过 Cloudflare，失败保留旧数据，有变化时统一构建部署一次 Pages",
       syncScriptSrc.length > 0 &&
         /raw\.githubusercontent\.com\/SukiSU-Community\/modules-repo/.test(syncScriptSrc) &&
         !/sukisu-module-api\.pages\.dev/.test(syncScriptSrc) &&
@@ -4953,7 +4953,7 @@ async function main() {
         /public", "data", "coolapk-feeds/.test(syncScriptSrc) &&
         /保留上一次成功的静态 JSON/.test(syncScriptSrc) &&
         syncWorkflowSrc.length > 0 &&
-        /cron:/.test(syncWorkflowSrc) &&
+        /cron: "23 \*\/6 \* \* \*"/.test(syncWorkflowSrc) &&
         /repository_dispatch:/.test(syncWorkflowSrc) &&
         /coolapk-index-updated/.test(syncWorkflowSrc) &&
         /workflow_dispatch:/.test(syncWorkflowSrc) &&
@@ -4962,15 +4962,17 @@ async function main() {
         /wrangler@4(?:\.\d+)* pages deploy dist/.test(syncWorkflowSrc) &&
         /CLOUDFLARE_API_TOKEN/.test(syncWorkflowSrc) &&
         /CLOUDFLARE_ACCOUNT_ID/.test(syncWorkflowSrc) &&
-        /steps\.sync\.outputs\.changed == 'true'/.test(syncWorkflowSrc),
-      "同步脚本不能请求 Cloudflare 镜像，抓取失败不能清掉旧 JSON；索引更新后要能立即触发，数据变化后要在同一工作流里部署（GITHUB_TOKEN 的 push 不会再触发别的 workflow）"
+        /echo "changed=true" >> "\$GITHUB_OUTPUT"/.test(syncWorkflowSrc) &&
+        /steps\.sync-coolapk\.outputs\.changed/.test(syncWorkflowSrc) &&
+        /steps\.commit\.outputs\.any_changed == 'true'/.test(syncWorkflowSrc),
+      "同步脚本不能请求 Cloudflare 镜像，抓取失败不能清掉旧 JSON；索引更新后要能立即触发，数据变化后要在统一工作流里提交并只部署一次（GITHUB_TOKEN 的 push 不会再触发别的 workflow）"
     );
     const extrasScriptPath = resolve(dirname(fileURLToPath(import.meta.url)), "sync-module-extras.mjs");
-    const extrasWorkflowPath = resolve(dirname(fileURLToPath(import.meta.url)), "../.github/workflows/sync-module-extras.yml");
+    const extrasWorkflowPath = resolve(dirname(fileURLToPath(import.meta.url)), "../.github/workflows/sync-all.yml");
     const extrasScriptSrc = existsSync(extrasScriptPath) ? readFileSync(extrasScriptPath, "utf8") : "";
     const extrasWorkflowSrc = existsSync(extrasWorkflowPath) ? readFileSync(extrasWorkflowPath, "utf8") : "";
     check(
-      "README 与 Releases 由 GitHub Actions 同步成静态 JSON：网页只读 Pages 静态文件，不直连 GitHub API、不经过 Worker",
+      "README 与 Releases 由统一同步工作流同步成静态 JSON：网页只读 Pages 静态文件，不直连 GitHub API、不经过 Worker",
       extrasScriptSrc.length > 0 &&
         /join\(ROOT, "public", "data", "readmes"\)/.test(extrasScriptSrc) &&
         /join\(ROOT, "public", "data", "releases"\)/.test(extrasScriptSrc) &&
@@ -4981,14 +4983,16 @@ async function main() {
         /archived: true/.test(extrasScriptSrc) &&
         /for \(const branch of \["HEAD", "main", "master"\]\)/.test(extrasScriptSrc) &&
         extrasWorkflowSrc.length > 0 &&
-        /cron:/.test(extrasWorkflowSrc) &&
+        /cron: "41 \*\/6 \* \* \*"/.test(extrasWorkflowSrc) &&
         /repository_dispatch:/.test(extrasWorkflowSrc) &&
         /workflow_dispatch:/.test(extrasWorkflowSrc) &&
         /contents: write/.test(extrasWorkflowSrc) &&
         /GITHUB_TOKEN: \$\{\{ secrets\.GITHUB_TOKEN \}\}/.test(extrasWorkflowSrc) &&
         /node tools\/sync-module-extras\.mjs/.test(extrasWorkflowSrc) &&
         /wrangler@4(?:\.\d+)* pages deploy dist/.test(extrasWorkflowSrc) &&
-        /steps\.sync\.outputs\.changed == 'true'/.test(extrasWorkflowSrc) &&
+        /echo "changed=true" >> "\$GITHUB_OUTPUT"/.test(extrasWorkflowSrc) &&
+        /steps\.sync-extras\.outputs\.changed/.test(extrasWorkflowSrc) &&
+        /steps\.commit\.outputs\.any_changed == 'true'/.test(extrasWorkflowSrc) &&
         /\.\.\/data\/readmes\//.test(appSrc) &&
         /\.\.\/data\/releases\//.test(appSrc) &&
         !/api\.github\.com\/repos\/\$\{[^}]*\}\/releases/.test(appSrc.slice(appSrc.indexOf("async function fetchModuleReleases"), appSrc.indexOf("async function fetchModuleReleases") + 800)),
@@ -5104,7 +5108,7 @@ async function main() {
     // 索引、公示、证据原来经 Pages 网关（Pages Functions）转 Worker，每次网页打开或管理器轮询都
     // 记一次请求额度；改由 GitHub Actions 同步成 public/data/ 下的静态文件后，静态请求免费且不限量。
     const dataSyncSrc = readFileSync(resolve(repoRoot, "tools/sync-module-data.mjs"), "utf8");
-    const dataSyncWfPath = resolve(repoRoot, ".github/workflows/sync-module-data.yml");
+    const dataSyncWfPath = resolve(repoRoot, ".github/workflows/sync-all.yml");
     const dataSyncWf = existsSync(dataSyncWfPath) ? readFileSync(dataSyncWfPath, "utf8") : "";
     const headersSrc = readFileSync(resolve(repoRoot, "public/_headers"), "utf8");
     check(
@@ -5131,7 +5135,7 @@ async function main() {
       "public/data/index.json 或 dispositions.json 缺失，或 _headers 规则没接上"
     );
     check(
-      "sync-module-data 工作流：定时 + 索引更新触发，从 modules-repo json/pub manifest 增量同步，公示/证据走 GitHub raw，有变化才提交并部署",
+      "sync-all 统一工作流（data 段）：15 分钟定时 + 索引更新触发，从 modules-repo json/pub manifest 增量同步，公示/证据走 GitHub raw，有变化才提交并统一部署",
       dataSyncWf.length > 0 &&
         /cron: "9,24,39,54 \* \* \* \*"/.test(dataSyncWf) &&
         /types: \[coolapk-index-updated\]/.test(dataSyncWf) &&
@@ -5821,18 +5825,29 @@ async function main() {
         /fetchWithTimeout\(url, readCacheOpts\(url\), READ_TIMEOUT_MS\)/.test(apiSrc),
       "又回到每次强制 no-cache，或证据并发去重被删掉"
     );
+    const syncAllWfPath = resolve(perfRoot, ".github/workflows/sync-all.yml");
+    const syncAllWfSrc = existsSync(syncAllWfPath) ? readFileSync(syncAllWfPath, "utf8") : "";
     check(
-      "复审修复：Pages 缺失资源返回真 404、表情通配不再 7 天缓存、同步工作流共用同一部署并发组",
+      "复审修复：Pages 缺失资源返回真 404、表情通配不再 7 天缓存、三个同步工作流合并为统一编排且不再共用会取消 pending 的并发组",
       existsSync(resolve(perfRoot, "public/404.html")) &&
         /\/assets\/coolapk_emojis\/\*\n\s+Cache-Control: public, max-age=86400, must-revalidate/.test(
           readFileSync(resolve(perfRoot, "public/_headers"), "utf8")
         ) &&
-        ["sync-coolapk-feeds.yml", "sync-module-data.yml", "sync-module-extras.yml"].every((f) =>
-          /group: pages-sync-deploy/.test(readFileSync(resolve(perfRoot, ".github/workflows", f), "utf8"))
-        ) &&
+        syncAllWfSrc.length > 0 &&
+        /node tools\/sync-module-data\.mjs/.test(syncAllWfSrc) &&
+        /node tools\/sync-module-extras\.mjs/.test(syncAllWfSrc) &&
+        /node tools\/sync-coolapk-feeds\.mjs/.test(syncAllWfSrc) &&
+        /pages deploy dist/.test(syncAllWfSrc) &&
+        // 只禁止真正的 YAML 配置键（注释里解释历史问题提到旧组名不算）。
+        !/^\s*concurrency\s*:/m.test(syncAllWfSrc) &&
+        !/^\s*group:\s*pages-sync-deploy\s*$/m.test(syncAllWfSrc) &&
+        !/^\s*cancel-in-progress\s*:/m.test(syncAllWfSrc) &&
+        !existsSync(resolve(perfRoot, ".github/workflows/sync-module-data.yml")) &&
+        !existsSync(resolve(perfRoot, ".github/workflows/sync-module-extras.yml")) &&
+        !existsSync(resolve(perfRoot, ".github/workflows/sync-coolapk-feeds.yml")) &&
         /if \(state\.file !== file \|\| !state\.cards\.includes\(card\)\) return;/.test(appSrc) &&
         /state\.pendingSwitch = "";/.test(appSrc),
-      "404.html 缺失、表情仍按 7 天通配缓存、同步工作流并发组不一致，或解析取消竞态修复被回退"
+      "404.html 缺失、表情仍按 7 天通配缓存、统一同步工作流缺失/仍保留 pages-sync-deploy 公共并发组/旧工作流未删除，或解析取消竞态修复被回退"
     );
     check(
       "构建期压缩 HTML：只删注释/行首尾空白并保护 pre/textarea/script/style",
@@ -5906,9 +5921,12 @@ async function main() {
     "repoImportSubmit",
     "fetchRepoImportStatus",
     "pollRepoImport",
+    "buildRepoImportStatusUrl",
+    "buildRepoImportStatusApiUrl",
+    "createRepoImportStatusSeedSource",
   ];
   check(
-    "Task C §7.3：api.js 导出六个仓库导入函数与 REPO_IMPORT_ERROR_TEXT 码表",
+    "Task C §7.3：api.js 导出仓库导入函数（含 raw 缓存绕过变体/API 兜底构造器）与 REPO_IMPORT_ERROR_TEXT 码表",
     repoApiExports.every((name) => new RegExp(`export (async )?function ${name}\\b`).test(apiSrc)) &&
       /export const REPO_IMPORT_ERROR_TEXT = \{/.test(apiSrc) &&
       // 仓库导入专用码一个不少（§4.1~4.3 / §7.4 + Task B 落地后的票据/候选码；
@@ -5934,7 +5952,7 @@ async function main() {
   );
 
   const repoFetchBody = apiSrc.slice(
-    apiSrc.indexOf("function fetchStatusOnce"),
+    apiSrc.indexOf("export function buildRepoImportStatusUrl"),
     apiSrc.indexOf("export async function pollRepoImport")
   );
   const repoPollBody = apiSrc.slice(
@@ -5942,22 +5960,42 @@ async function main() {
     apiSrc.indexOf("export async function fetchMine")
   );
   check(
-    "Task C §7.3：状态读取先镜像后直连、?t= 防缓存、cache:no-store、404→null、自带超时",
+    "Task C §7.3：状态读取先镜像后直连、路径编码变体 + ?t=、cache:no-store、404→null、自带超时",
     /mirrorPrefix/.test(repoFetchBody) &&
+      /buildRepoImportStatusUrl\(/.test(repoFetchBody) &&
+      /seedSource\(\)/.test(repoFetchBody) &&
+      /charCodeAt\(0\)\.toString\(16\)/.test(repoFetchBody) &&
       /\?t=\$\{stamp\}/.test(repoFetchBody) &&
       /cache: "no-store"/.test(repoFetchBody) &&
       /res\.status === 404/.test(repoFetchBody) &&
       /if \(sawNotFound && !lastError\) return null;/.test(repoFetchBody) &&
       /REPO_STATUS_FETCH_TIMEOUT_MS/.test(repoFetchBody),
-    "fetchRepoImportStatus 的镜像/防缓存/404 语义被改动"
+    "fetchRepoImportStatus 的镜像/编码变体/防缓存/404 语义被改动"
   );
   check(
-    "Task C §7.3：轮询前 20s 每 1.5s、之后每 3s、默认 120s，单次错误吞掉继续，超时返回最后状态/null",
+    "Task C §7.3：轮询前 20s 每 1.5s、之后每 3s、默认 120s，单次错误吞掉继续，超时先做一次 API 兜底再返回最后状态/null",
     /timeoutMs = 120000/.test(repoPollBody) &&
       /elapsed < 20000 \? 1500 : 3000/.test(repoPollBody) &&
       /if \(typeof until === "function" && until\(status\)\) return status;/.test(repoPollBody) &&
-      /if \(elapsed >= timeoutMs\) return last;/.test(repoPollBody),
-    "pollRepoImport 节奏/超时/停止条件被改动"
+      /if \(elapsed >= timeoutMs\) \{/.test(repoPollBody) &&
+      /apiStatus = await fetchRepoImportStatusViaApi\(t, signal\)/.test(repoPollBody) &&
+      /if \(typeof until === "function" && until\(apiStatus\)\) return apiStatus;/.test(repoPollBody) &&
+      /return last;/.test(repoPollBody),
+    "pollRepoImport 节奏/超时/兜底/停止条件被改动"
+  );
+  check(
+    "raw 缓存绕过：路径 percent-encoding 纯函数 + 49 槽位种子源；GitHub Contents API 仅超时兜底一次、raw 媒体类型、禁止条件请求",
+    /export function buildRepoImportStatusUrl\(/.test(apiSrc) &&
+      /REPO_STATUS_VARIANT_BITS_MAX = 49/.test(apiSrc) &&
+      /export function createRepoImportStatusSeedSource\(/.test(apiSrc) &&
+      /export function buildRepoImportStatusApiUrl\(/.test(apiSrc) &&
+      /REPO_IMPORT_STATUS_API_URL/.test(apiSrc) &&
+      /application\/vnd\.github\.raw\+json/.test(apiSrc) &&
+      // 只禁止真正配置条件请求头（注释里解释「不带 If-None-Match」不算违规）。
+      !/If-None-Match["']?\s*:/.test(apiSrc) &&
+      !/\.set\(\s*["']If-None-Match["']/.test(apiSrc) &&
+      /async function fetchRepoImportStatusViaApi\(/.test(apiSrc),
+    "编码变体/API 兜底的关键实现缺失，或重新引入了会扣额度的条件请求"
   );
 
   check(

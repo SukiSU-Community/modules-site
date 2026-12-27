@@ -1,0 +1,279 @@
+# 静态数据统一同步编排：data（索引/公示/证据/pub 投影）、extras（README/Releases）、
+# coolapk-feeds（酷安原帖）三段在同一个 job 内顺序执行：各自跑同步脚本、各自检测变更并生成
+# 独立提交，最后只构建、部署一次。
+#
+# 为什么合并（历史问题）：
+#   原来三个工作流（sync-module-data / sync-module-extras / sync-coolapk-feeds）共用
+#   concurrency.group: pages-sync-deploy 且不取消进行中的运行。GitHub 同一并发组只保留
+#   1 个 running + 1 个 pending，三个 repository_dispatch 同时到达时，新的 pending 会取消旧
+#   pending（Actions 历史里出现过 cancelled run，导致某一段数据这一轮根本没跑）。
+#   现在一个工作流一次运行顺序跑完三段，不存在跨工作流互相取消；本文件也不配置任何 concurrency
+#   公共组（push 撞车由提交步骤的 rebase 重试消化）。
+#
+# 触发方式（保留原三个工作流的全部对外语义）：
+#   1. schedule 三条 cron，与原计划逐字一致，由 github.event.schedule 决定本次跑哪一段：
+#        "9,24,39,54 * * * *"  data      每 15 分钟（点赞/评论/Star/社区共建等动态字段会变）
+#        "23 */6 * * *"       coolapk   每 6 小时兜底（:23，错开整点）
+#        "41 */6 * * *"       extras    每 6 小时兜底（:41，错开酷安同步）
+#      三条 cron 写在同一个 workflow 里，GitHub 会分别触发本工作流，每次只跑对应的那一段。
+#   2. repository_dispatch（coolapk-index-updated）：modules-repo 索引/公示更新合入 main 后立即
+#      触发，三段全跑——等价于原来三个工作流同时收到该事件；types 取原三处声明的并集（当前只有
+#      这一个事件类型，保留显式声明以便后续新增类型时在此合并）。
+#   3. workflow_dispatch：Actions 页面手动触发，inputs.segments 可选 all/data/extras/coolapk，
+#      默认 all（三段全跑）。
+#
+# 为什么不靠 push 自动触发部署：本工作流用 GITHUB_TOKEN 提交静态 JSON，而 GitHub 不会让
+# GITHUB_TOKEN 产生的 push 再去触发别的 workflow；所以数据变化后必须在同一个工作流里直接部署。
+#
+# 部署覆盖竞态的处理：单 job 内顺序执行，一次运行只 build/deploy 一次，消除了原先三个工作流
+# 并发部署互相覆盖的主要来源；提交推送后、构建前再 ff-only 拉取一次最新分支，尽量把并行运行
+# （定时与手动/事件重叠）期间别人刚推的提交带进产物。三段写入目录互不相交，push 撞车由 rebase
+# 重试消化；极小概率的「构建期间有更新的运行先部署」窗口会在下一次有变更的运行自愈（data 段
+# 每 15 分钟巡检，且其产物包含全部静态目录）。
+#
+# 自动部署需要在 modules-site 仓库配置（Settings → Secrets and variables → Actions）：
+#   secret CLOUDFLARE_API_TOKEN  含 Cloudflare Pages:Edit 权限的 API Token（CF → My Profile → API Tokens）
+#   secret CLOUDFLARE_ACCOUNT_ID Cloudflare 账号 ID（npx wrangler whoami 可查）
+#   var    PAGES_PROJECT         可选，默认 cool-module
+
+name: sync-all
+
+on:
+  schedule:
+    # 索引 / 公示 / 证据 / pub 投影：每 15 分钟刷新一次；避开整点与其它同步任务，减少排队延迟
+    - cron: "9,24,39,54 * * * *"
+    # 酷安原帖：每 6 小时同步一次；:23 错开整点
+    - cron: "23 */6 * * *"
+    # README / Releases：每 6 小时兜底扫一次；:41 错开酷安同步
+    - cron: "41 */6 * * *"
+  repository_dispatch:
+    types: [coolapk-index-updated]
+  workflow_dispatch:
+    inputs:
+      segments:
+        description: "本次要同步的数据段（all = 三段全跑）"
+        type: choice
+        default: all
+        options:
+          - all
+          - data
+          - extras
+          - coolapk
+
+permissions:
+  contents: write
+
+jobs:
+  sync:
+    runs-on: ubuntu-latest
+    # 三段顺序执行（extras 要按仓库抓 README/Releases，最久），给足上限；正常运行通常几分钟内完成。
+    timeout-minutes: 45
+    env:
+      PAGES_PROJECT: ${{ vars.PAGES_PROJECT || 'cool-module' }}
+      PAGES_BRANCH: ${{ github.event_name == 'workflow_dispatch' && github.ref_name || 'main' }}
+    steps:
+      - name: 检出代码
+        uses: actions/checkout@v4
+
+      - name: 安装 Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+          cache: npm
+
+      - name: 确定本次运行的同步段
+        id: segments
+        shell: bash
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          SCHEDULE_CRON: ${{ github.event.schedule }}
+          DISPATCH_SEGMENTS: ${{ github.event.inputs.segments }}
+        run: |
+          set -euo pipefail
+          run_data=false
+          run_extras=false
+          run_coolapk=false
+          if [ "$EVENT_NAME" = "repository_dispatch" ]; then
+            # 索引更新事件：原三个工作流都会收到，统一编排后三段全跑。
+            run_data=true
+            run_extras=true
+            run_coolapk=true
+          elif [ "$EVENT_NAME" = "workflow_dispatch" ]; then
+            case "${DISPATCH_SEGMENTS:-all}" in
+              data) run_data=true ;;
+              extras) run_extras=true ;;
+              coolapk) run_coolapk=true ;;
+              *) run_data=true; run_extras=true; run_coolapk=true ;;
+            esac
+          else
+            # schedule：按触发本次运行的 cron 字符串映射到原工作流对应的那一段。
+            case "$SCHEDULE_CRON" in
+              "9,24,39,54 * * * *") run_data=true ;;
+              "23 */6 * * *") run_coolapk=true ;;
+              "41 */6 * * *") run_extras=true ;;
+              *) run_data=true; run_extras=true; run_coolapk=true ;;
+            esac
+          fi
+          echo "run_data=$run_data" >> "$GITHUB_OUTPUT"
+          echo "run_extras=$run_extras" >> "$GITHUB_OUTPUT"
+          echo "run_coolapk=$run_coolapk" >> "$GITHUB_OUTPUT"
+          echo "本次同步段：data=$run_data extras=$run_extras coolapk=$run_coolapk"
+
+      - name: 同步索引、公示、证据与 pub 投影为静态 JSON
+        id: sync-data
+        if: steps.segments.outputs.run_data == 'true'
+        shell: bash
+        run: |
+          set -euo pipefail
+          node tools/sync-module-data.mjs
+          if git diff --quiet -- public/data/index.json public/data/dispositions.json public/data/evidence public/data/pub && [ -z "$(git status --porcelain -- public/data/index.json public/data/dispositions.json public/data/evidence public/data/pub)" ]; then
+            echo "changed=false" >> "$GITHUB_OUTPUT"
+            echo "索引 / 公示 / pub 投影静态数据没有变化，不提交也不部署"
+          else
+            echo "changed=true" >> "$GITHUB_OUTPUT"
+            echo "检测到索引 / 公示 / pub 投影静态数据有变化，将提交并部署"
+          fi
+
+      - name: 抓取 README 与 Releases 并生成静态 JSON
+        id: sync-extras
+        if: steps.segments.outputs.run_extras == 'true'
+        shell: bash
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          node tools/sync-module-extras.mjs
+          if git diff --quiet -- public/data/readmes public/data/releases && [ -z "$(git status --porcelain -- public/data/readmes public/data/releases)" ]; then
+            echo "changed=false" >> "$GITHUB_OUTPUT"
+            echo "README / Release 静态数据没有变化，不提交也不部署"
+          else
+            echo "changed=true" >> "$GITHUB_OUTPUT"
+            echo "检测到 README / Release 静态数据有变化，将提交并部署"
+          fi
+
+      - name: 抓取酷安原帖并生成静态 JSON
+        id: sync-coolapk
+        if: steps.segments.outputs.run_coolapk == 'true'
+        shell: bash
+        run: |
+          set -euo pipefail
+          node tools/sync-coolapk-feeds.mjs
+          if git diff --quiet -- public/data/coolapk-feeds && [ -z "$(git status --porcelain -- public/data/coolapk-feeds)" ]; then
+            echo "changed=false" >> "$GITHUB_OUTPUT"
+            echo "酷安原帖静态数据没有变化，不提交也不部署"
+          else
+            echo "changed=true" >> "$GITHUB_OUTPUT"
+            echo "检测到酷安原帖静态数据有变化，将提交并部署"
+          fi
+
+      - name: 分段提交并推送静态数据（每段一个提交，push 撞车 rebase 重试）
+        id: commit
+        shell: bash
+        env:
+          DATA_CHANGED: ${{ steps.sync-data.outputs.changed }}
+          EXTRAS_CHANGED: ${{ steps.sync-extras.outputs.changed }}
+          COOLAPK_CHANGED: ${{ steps.sync-coolapk.outputs.changed }}
+        run: |
+          set -euo pipefail
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          committed=0
+          if [ "${DATA_CHANGED:-false}" = "true" ]; then
+            git add public/data/index.json public/data/dispositions.json public/data/evidence public/data/pub
+            git commit -m "chore: 同步索引、公示、证据与 pub 投影静态数据"
+            committed=1
+          fi
+          if [ "${EXTRAS_CHANGED:-false}" = "true" ]; then
+            git add public/data/readmes public/data/releases
+            git commit -m "chore: 同步 README 与 Release 静态数据"
+            committed=1
+          fi
+          if [ "${COOLAPK_CHANGED:-false}" = "true" ]; then
+            git add public/data/coolapk-feeds
+            git commit -m "chore: 同步酷安原帖静态数据"
+            committed=1
+          fi
+          if [ "$committed" -eq 0 ]; then
+            echo "any_changed=false" >> "$GITHUB_OUTPUT"
+            echo "三段静态数据均无变化，不提交、不构建、不部署"
+            exit 0
+          fi
+          echo "any_changed=true" >> "$GITHUB_OUTPUT"
+          # 并行运行（定时与手动/事件重叠）或外部 push 可能让远端前进：
+          # 失败就 rebase 到最新分支再试，确保这次变更不丢；最后还是失败才标红。
+          for i in 1 2 3; do
+            if git push origin "HEAD:${GITHUB_REF_NAME}"; then
+              break
+            fi
+            if [ "$i" = "3" ]; then
+              echo "::error::推送静态数据到 ${GITHUB_REF_NAME} 连续失败"
+              exit 1
+            fi
+            sleep 3
+            git pull --rebase origin "${GITHUB_REF_NAME}"
+          done
+
+      - name: 检查 Cloudflare 自动部署凭据
+        id: cf
+        if: steps.commit.outputs.any_changed == 'true'
+        shell: bash
+        env:
+          CF_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CF_ACCOUNT: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+        run: |
+          set -euo pipefail
+          if [ -n "${CF_TOKEN:-}" ] && [ -n "${CF_ACCOUNT:-}" ]; then
+            echo "ready=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "ready=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: 数据有变化但缺少部署凭据时标红提示
+        if: steps.commit.outputs.any_changed == 'true' && steps.cf.outputs.ready != 'true'
+        shell: bash
+        run: |
+          echo "::error::静态数据已更新并提交，但 modules-site 仓库缺少 CLOUDFLARE_API_TOKEN 或 CLOUDFLARE_ACCOUNT_ID，网页没有自动部署。请补上这两个 Secrets 后重跑本工作流。"
+          exit 1
+
+      - name: 构建前同步最新分支（吸收并行运行刚推送的提交，降低部署覆盖竞态）
+        if: steps.commit.outputs.any_changed == 'true' && steps.cf.outputs.ready == 'true'
+        shell: bash
+        run: |
+          set -euo pipefail
+          git fetch origin "${GITHUB_REF_NAME}"
+          git merge --ff-only "origin/${GITHUB_REF_NAME}"
+
+      - name: 安装依赖
+        if: steps.commit.outputs.any_changed == 'true' && steps.cf.outputs.ready == 'true'
+        run: npm ci
+
+      - name: 构建站点（三段数据共用一次构建）
+        if: steps.commit.outputs.any_changed == 'true' && steps.cf.outputs.ready == 'true'
+        run: node tools/build.mjs
+
+      - name: 自动部署到 Cloudflare Pages（本次运行唯一一次部署）
+        if: steps.commit.outputs.any_changed == 'true' && steps.cf.outputs.ready == 'true'
+        shell: bash
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+        run: |
+          set -euo pipefail
+          npx --yes wrangler@4.177.0 pages deploy dist \
+            --project-name="$PAGES_PROJECT" \
+            --branch="$PAGES_BRANCH" \
+            --commit-dirty=true
+
+      - name: 记录失败摘要
+        if: failure()
+        shell: bash
+        run: |
+          set -euo pipefail
+          echo "::error::统一同步工作流有步骤失败，请查看上方日志定位原因"
+          {
+            echo "### 同步失败摘要"
+            echo "- 工作流：${GITHUB_WORKFLOW}"
+            echo "- 触发事件：${GITHUB_EVENT_NAME}"
+            echo "- 分支：${GITHUB_REF_NAME}"
+            echo "- 运行详情：${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}"
+          } >> "$GITHUB_STEP_SUMMARY"

@@ -734,7 +734,7 @@ export const REPO_IMPORT_ERROR_TEXT = {
   },
   ticket_unreadable: {
     owner: "us",
-    text: "暂时读不到后台生成的票据状态文件（GitHub raw 或加速镜像都不可达，或状态文件还没写出来）。已发起的解析不会重复占用额度，请稍后重试或等待片刻；也可以直接访问仓库的 import-<票据> 分支查看。",
+    text: "暂时没读到后台生成的票据状态文件（GitHub raw 或加速镜像不可达、中间缓存同步延迟，或状态文件还没写出来）。这只表示本页暂未取到回执，不代表导入失败，也不代表已经合并：已受理的解析或归档可能仍在后台进行，不会因为这次读取失败而重复发起。请稍后点「继续查询进度」重试，或在右上角头像菜单的「上传记录」查看；也可以直接访问 modules-repo 仓库的 import-<票据> 分支确认。",
   },
   asset_changed: {
     owner: "you",
@@ -1864,7 +1864,9 @@ export async function issueIdentitySession(body) {
  *
  * 浏览器只做三类事：
  *   1. POST /repo-import/prepare|choose|submit（JSON，走本站 /api 转发，统一 BackendError）；
- *   2. 轮询 GitHub raw 上的票据状态文件 status.json（镜像前缀 + ?t= 防缓存，404 视为尚未写出）；
+ *   2. 轮询 GitHub raw 上的票据状态文件 status.json（镜像前缀 + 路径 percent-encoding 变体绕开
+ *      Fastly 对 query string 的忽略式缓存，404 视为尚未写出）；超时收口前再用一次 GitHub Contents
+ *      API 做最终确认（仅此一次，不参与高频轮询）；
  *   3. 把 ready 的 module 形状交给 app.js 复用既有表单回填 / 查重 / 结果展示链路。
  * ZIP 字节始终不经过浏览器：Actions 从 Release 取包、校验、归档到 modules-repo。
  * =========================================================================== */
@@ -1874,6 +1876,15 @@ const REPO_IMPORT_PREPARE_TIMEOUT_MS = 8000;
 const REPO_IMPORT_CHOOSE_TIMEOUT_MS = 8000;
 const REPO_IMPORT_SUBMIT_TIMEOUT_MS = 20000;
 const REPO_STATUS_FETCH_TIMEOUT_MS = 8000;
+// 超时收口前的最后一次确认走 GitHub Contents API（未认证 60 次/小时，所以全程只调一次，
+// 绝不放进高频轮询；也不带 If-None-Match——未认证请求的 304 同样扣额度）。
+const REPO_IMPORT_STATUS_API_URL =
+  "https://api.github.com/repos/SukiSU-Community/modules-repo/contents/status.json?ref=import-{ticket}";
+// Fastly 对 raw 路径的缓存键不含 query string（?t= 时间戳被忽略，实测随机 cb 仍 X-Cache: HIT），
+// 但路径里的 percent-encoding 会计入缓存键：同一文件的不同编码掩码首次请求均 X-Cache: MISS、
+// 重复同一掩码才 HIT，且 GitHub 解码后返回完全相同的内容。编码槽位 = import(6) + ticket(32)
+// + status.json(11) = 49 个 [A-Za-z0-9.] 字符，2^49 种掩码足以保证 300s（max-age=300）窗口不重复。
+const REPO_STATUS_VARIANT_BITS_MAX = 49;
 const REPO_STATUS_STATES = new Set([
   "queued",
   "choose",
@@ -2125,14 +2136,14 @@ export function decideRepoImportRetry(err, context = {}) {
       return answer(
         REPO_IMPORT_RETRY_ACTION.POLL,
         "继续查询进度",
-        "提交已被服务端受理，后台归档可能仍在进行。此操作只读取 status.json 查询进度，不会重新提交；查到 done / failed 后会自动给出结果。",
+        "提交已被服务端受理，后台归档可能仍在进行；暂时没取到最终回执（状态文件缓存或同步延迟）不代表失败，也不代表已经合并。此操作只读取 status.json 查询进度，不会重新提交；查到 done / failed 后会自动给出结果，也可稍后在右上角头像菜单的「上传记录」查看归档与审核 PR 结果。",
         "accepted_pending"
       );
     }
     return answer(
       REPO_IMPORT_RETRY_ACTION.POLL,
       "继续查询进度",
-      "提交请求超时或网络中断，但服务端可能已经受理并开始归档。请先点「继续查询进度」读取后台状态，不要重复提交；若后台始终停在 ready，再重新获取。",
+      "提交请求超时或网络中断，但服务端可能已经受理并开始归档；暂未取到最终回执不代表失败。请先点「继续查询进度」读取后台状态，不要重复提交；若后台始终停在 ready，再重新获取，或稍后在「上传记录」查看。",
       "ambiguous_submit"
     );
   }
@@ -2243,7 +2254,7 @@ export function decideRepoImportRetry(err, context = {}) {
     return answer(
       REPO_IMPORT_RETRY_ACTION.RESUBMIT,
       "重试提交",
-      "服务端暂时读不到后台状态文件（GitHub raw 或加速镜像抖动，ticket_unreadable）。票据仍然有效，稍后重试提交即可。",
+      "服务端暂时读不到后台状态文件（GitHub raw 或加速镜像抖动、缓存延迟，ticket_unreadable）。票据仍然有效，稍后重试提交即可；若提交其实已被受理，也可改用「继续查询进度」只读查询，不要重复提交。",
       "status_unreadable"
     );
   }
@@ -2469,6 +2480,112 @@ function sleepAbort(ms, signal) {
   });
 }
 
+/**
+ * 构造带路径 percent-encoding 变体的 status.json URL（纯函数），绕开 Fastly 对 query string
+ * 的忽略式缓存。
+ *
+ * 实测背景（2026-12，raw.githubusercontent.com 前置 Fastly，Cache-Control: max-age=300）：
+ *   - `?t=<时间戳>` 被缓存键忽略：随机 cb 参数的两个请求都 X-Cache: HIT（同一个旧对象）；
+ *   - 路径编码变体是不同 cache key：`status%2Ejson`、`%69mport-<ticket>/status.json`、
+ *     `im%70ort-...` 首次请求均 X-Cache: MISS，重复同一编码才 HIT；GitHub 解码后返回内容与
+ *     明文路径逐字节一致（200，真实票据状态文件同样验证）。
+ *
+ * 编码空间：把 `import-<ticket>` 目录段与 `status.json` 文件名里的每个 [A-Za-z0-9.] 字符按
+ * 固定顺序当作一个 bit 槽（共 49 个），variantSeed 第 j 位为 1 就把第 j 个字符编码成 `%XX`
+ * （点号编码为 `%2E`）。seed 在 [0, 2^49) 内与编码掩码一一对应，不同 seed 必产生不同 URL；
+ * 调用方用 createRepoImportStatusSeedSource() 保证 300s 窗口内不重复（含跨页面刷新的时间桶）。
+ *
+ * @param {string} template CONFIG.REPO_IMPORT_STATUS_RAW 模板（含 {ticket} 占位）
+ * @param {string} ticket 32 位 hex 票据；非法返回空串
+ * @param {number} variantSeed 变体种子（非负整数）；相同 seed 必得相同 URL，便于测试与复现
+ * @param {{mirrorPrefix?: string}} [options] 传镜像前缀时返回「前缀 + 完整 raw URL」
+ *   （本项目镜像约定为「前缀 + 原 URL」，如 https://v4.gh-proxy.org/https://raw.githubusercontent.com/...）
+ * @returns {string} 编码后的完整 URL（不含 query；`?t=` 由调用方追加）
+ */
+export function buildRepoImportStatusUrl(template, ticket, variantSeed, options = {}) {
+  const t = repoTicketOf(ticket);
+  const tpl = repoAsStr(template);
+  if (!t || !tpl.includes("{ticket}")) return "";
+  const raw = tpl.replace("{ticket}", t);
+  // 拆出最后两级路径：<目录段 import-<ticket>>/<文件名 status.json>，其余部分（协议/主机/owner/repo）原样保留。
+  const m = /^(.*\/)([^/]+)\/([^/?#]+)([?#].*)?$/.exec(raw);
+  if (!m) return "";
+  const dirSeg = m[2];
+  const fileSeg = m[3];
+
+  // 槽位按「先目录段、后文件名」排序，记录每个字符对应的 bit 位。
+  const slotBit = new Map();
+  let slotCount = 0;
+  for (const segName of ["dir", "file"]) {
+    const seg = segName === "dir" ? dirSeg : fileSeg;
+    for (let i = 0; i < seg.length; i += 1) {
+      if (/[A-Za-z0-9.]/.test(seg[i])) {
+        slotBit.set(`${segName}:${i}`, slotCount);
+        slotCount += 1;
+      }
+    }
+  }
+  const seed = normalizeVariantSeed(variantSeed, slotCount);
+  const encodeSeg = (seg, segName) => {
+    let out = "";
+    for (let i = 0; i < seg.length; i += 1) {
+      const ch = seg[i];
+      const bit = slotBit.get(`${segName}:${i}`);
+      if (bit !== undefined && seedBitSet(seed, bit)) {
+        out += `%${ch.charCodeAt(0).toString(16).toUpperCase()}`;
+      } else {
+        out += ch;
+      }
+    }
+    return out;
+  };
+  const encodedPath = `${m[1]}${encodeSeg(dirSeg, "dir")}/${encodeSeg(fileSeg, "file")}`;
+  const mirror = repoAsStr(options.mirrorPrefix).trim();
+  if (!mirror) return encodedPath;
+  // 镜像前缀统一成「以 / 结尾再拼完整 URL」，兼容配置里漏写结尾斜杠的情况。
+  return `${mirror.replace(/\/+$/, "")}/${encodedPath}`;
+}
+
+function normalizeVariantSeed(seed, slotCount) {
+  const bits = Math.max(1, Math.min(slotCount, REPO_STATUS_VARIANT_BITS_MAX));
+  const max = 2 ** bits;
+  const n = Number(seed);
+  if (!Number.isFinite(n) || n < 0) return 0;
+  return Math.floor(n) % max;
+}
+
+function seedBitSet(seed, bit) {
+  return Math.floor(seed / 2 ** bit) % 2 === 1;
+}
+
+/**
+ * 变体种子源（有状态小工厂；buildRepoImportStatusUrl 本身保持纯函数）。
+ * 布局：毫秒时间桶 × 256 + 同毫秒内 8bit 单调计数（初始随机，降低同一毫秒刷新页面撞种子的概率）。
+ * 时间桶让页面刷新后也不会从 0 复用旧掩码；计数保证同一毫秒内镜像/直连/重试多个候选不撞车。
+ * 当前毫秒时间戳约 1.8e12，×256 后约 4.6e14，小于 2^49，不会被掩码截断。
+ */
+export function createRepoImportStatusSeedSource(now = () => Date.now()) {
+  let counter = Math.floor(Math.random() * 256);
+  return function nextRepoStatusSeed() {
+    counter = (counter + 1) & 0xff;
+    return Math.floor(now()) * 256 + counter;
+  };
+}
+
+let sharedRepoStatusSeedSource = null;
+function getRepoStatusSeedSource() {
+  if (!sharedRepoStatusSeedSource) {
+    sharedRepoStatusSeedSource = createRepoImportStatusSeedSource();
+  }
+  return sharedRepoStatusSeedSource;
+}
+
+/** 超时兜底用的 GitHub Contents API 地址（Accept: raw 时直接返回 status.json 文件正文）。 */
+export function buildRepoImportStatusApiUrl(ticket) {
+  const t = repoTicketOf(ticket);
+  return t ? REPO_IMPORT_STATUS_API_URL.replace("{ticket}", t) : "";
+}
+
 /** 单次状态文件 GET：自带 8s 超时，并与调用方 signal 联动；cache:'no-store' 防中间层缓存。 */
 function fetchStatusOnce(target, externalSignal) {
   const ctl = new AbortController();
@@ -2493,8 +2610,10 @@ function fetchStatusOnce(target, externalSignal) {
  * 读一次票据状态文件。
  *
  * 候选 URL 顺序：选中的镜像前缀（app.js 传入 mirrorPrefix，且 state.mirror 开启时）
- * + raw 地址 + `?t=<Date.now()>`，随后直连 raw 同参。镜像前缀机制与下载共用同一份
- * CONFIG.GH_PROXY_PREFIXES 与探测缓存，不在本文件复制第二份列表。
+ * + raw 地址，随后直连 raw；每个候选的每次尝试都用 buildRepoImportStatusUrl 生成一个新的
+ * 路径 percent-encoding 变体并追加 `?t=<Date.now()>`（query 对 Fastly 缓存键无效，保留只为
+ * 兼容会看 query 的镜像层；真正绕开 Fastly 300s 缓存的是路径编码变体）。镜像前缀机制与下载
+ * 共用同一份 CONFIG.GH_PROXY_PREFIXES 与探测缓存，不在本文件复制第二份列表。
  *
  * 404 的语义是「状态文件还没被 Actions 写出来」（分支/文件尚未 push）：所有候选都 404
  * 时返回 null，交给轮询继续等。镜像可能对不存在的文件误回 404，所以先试镜像再试直连。
@@ -2504,19 +2623,28 @@ function fetchStatusOnce(target, externalSignal) {
 export async function fetchRepoImportStatus(ticket, options = {}) {
   const t = repoTicketOf(ticket);
   if (!t || !CONFIG.REPO_IMPORT_STATUS_RAW) return null;
-  const raw = CONFIG.REPO_IMPORT_STATUS_RAW.replace("{ticket}", t);
   const stamp = Date.now();
-  const targets = [];
   const prefix = repoAsStr(options.mirrorPrefix).trim();
-  if (options.useMirror !== false && prefix) {
-    targets.push(`${prefix}${raw}?t=${stamp}`);
-  }
-  targets.push(`${raw}?t=${stamp}`);
+  const mirrorEnabled = options.useMirror !== false && Boolean(prefix);
+  // options.seedSource 仅供测试注入确定性种子；生产用模块内共享的时间桶种子源。
+  const seedSource =
+    typeof options.seedSource === "function" ? options.seedSource : getRepoStatusSeedSource();
+  const candidates = [];
+  if (mirrorEnabled) candidates.push({ mirrorPrefix: prefix });
+  candidates.push({ mirrorPrefix: "" });
 
   let lastError = null;
   let sawNotFound = false;
-  for (const target of targets) {
+  for (const candidate of candidates) {
     for (let attempt = 0; attempt < 2; attempt += 1) {
+      // 每次尝试都换一个新编码掩码：重试也不重复上一次的 Fastly 缓存键（镜像错误页同理）。
+      const encodedUrl = buildRepoImportStatusUrl(
+        CONFIG.REPO_IMPORT_STATUS_RAW,
+        t,
+        seedSource(),
+        candidate.mirrorPrefix ? { mirrorPrefix: candidate.mirrorPrefix } : {}
+      );
+      const target = `${encodedUrl}?t=${stamp}`;
       try {
         const res = await fetchStatusOnce(target, options.signal);
         if (res.status === 404) {
@@ -2569,11 +2697,60 @@ export async function fetchRepoImportStatus(ticket, options = {}) {
 }
 
 /**
+ * 超时收口前的「最后一次确认」：用 GitHub Contents API 读同一个 status.json（raw 媒体类型）。
+ *
+ * 与高频轮询严格分开：pollRepoImport 只在到达超时阈值时调用本函数一次，不进轮询循环。
+ * 未认证 GitHub API 只有 60 次/小时额度，因此：
+ *   · 只在超时兜底时调用一次（一次 poll 生命周期最多一次）；
+ *   · 不发 If-None-Match 条件请求——未认证请求即使 304 也照样扣额度；
+ *   · 403 限流 / 404 / 5xx / 网络失败 / 超时 / 脏 JSON 一律静默返回 null，
+ *     调用方退回「返回最后状态 / null」的原行为，不因为兜底失败而制造新的报错。
+ * 外部 signal 中止（用户离开页面）时抛 AbortError，与其他读取路径保持一致。
+ */
+async function fetchRepoImportStatusViaApi(ticket, externalSignal) {
+  const url = buildRepoImportStatusApiUrl(ticket);
+  if (!url) return null;
+  const ctl = new AbortController();
+  const timer = setTimeout(() => ctl.abort(), REPO_STATUS_FETCH_TIMEOUT_MS);
+  const onAbort = () => ctl.abort();
+  if (externalSignal) {
+    if (externalSignal.aborted) ctl.abort();
+    else externalSignal.addEventListener("abort", onAbort, { once: true });
+  }
+  try {
+    const res = await fetch(url, {
+      method: "GET",
+      // 显式要 raw 正文：Contents API 默认回 JSON 信封（内容 base64），raw 媒体类型直接给文件字节。
+      headers: { Accept: "application/vnd.github.raw+json" },
+      cache: "no-store",
+      signal: ctl.signal,
+    });
+    if (res.status === 404 || !res.ok) return null;
+    const text = await res.text();
+    let json = null;
+    try {
+      json = text ? JSON.parse(text) : null;
+    } catch {
+      json = null;
+    }
+    // 形状不对（脏 JSON / 错误页）同样按「没拿到可信状态」处理。
+    return normalizeRepoStatus(json);
+  } catch (err) {
+    if (err && err.name === "AbortError") throw err;
+    return null;
+  } finally {
+    clearTimeout(timer);
+    if (externalSignal) externalSignal.removeEventListener("abort", onAbort);
+  }
+}
+
+/**
  * 轮询票据状态。节奏（计划 §7.3）：开始后前 20 秒每 1.5 秒一次，之后每 3 秒一次；
  * 直到 `until(status)` 命中、外部 signal 中止，或超过 timeoutMs（默认 120s；归档段传 180s）。
  *
  * 单次读取失败（网络抖动 / 镜像不可达 / 解析失败）不中断轮询，下一拍继续；
- * 超时返回最后一次有效状态，一次都没读到时返回 null（调用方给中文超时提示；提交被受理后可在网页「上传记录」#/records 查看，提交前/回滚后可能暂无记录；Worker GET /progress 是会话 UID 维度的收录进度台账，不按票据查询）。
+ * 到达超时阈值时，先用 GitHub Contents API 做仅一次的最终确认（见 fetchRepoImportStatusViaApi），
+ * 仍无终态才返回最后一次有效状态（一次都没读到时返回 null；调用方给中文超时提示；提交被受理后可在网页「上传记录」#/records 查看，提交前/回滚后可能暂无记录；Worker GET /progress 是会话 UID 维度的收录进度台账，不按票据查询）。
  * onState 在每次拿到有效状态时回调（界面可据此刷新进度文案）。
  */
 export async function pollRepoImport(ticket, options = {}) {
@@ -2586,13 +2763,20 @@ export async function pollRepoImport(ticket, options = {}) {
     signal = null,
     mirrorPrefix = "",
     useMirror = true,
+    // 仅供测试注入确定性变体种子源；生产不传，使用模块内共享的时间桶种子源。
+    seedSource = null,
   } = options;
   const started = Date.now();
   let last = null;
   for (;;) {
     if (signal && signal.aborted) throw new DOMException("Aborted", "AbortError");
     try {
-      const status = await fetchRepoImportStatus(t, { mirrorPrefix, useMirror, signal });
+      const status = await fetchRepoImportStatus(t, {
+        mirrorPrefix,
+        useMirror,
+        signal,
+        seedSource,
+      });
       if (status) {
         last = status;
         if (typeof onState === "function") {
@@ -2609,7 +2793,29 @@ export async function pollRepoImport(ticket, options = {}) {
       // 单次读取失败：吞掉，按节奏进入下一拍；超时由下面的 elapsed 判定收口。
     }
     const elapsed = Date.now() - started;
-    if (elapsed >= timeoutMs) return last;
+    if (elapsed >= timeoutMs) {
+      // 超时收口前仅一次的 GitHub API 最终确认：raw 可能被 Fastly 300s 缓存卡住，
+      // 而归档其实已完成。API 失败/限流/脏数据静默忽略，行为退回「返回最后状态」。
+      let apiStatus = null;
+      try {
+        apiStatus = await fetchRepoImportStatusViaApi(t, signal);
+      } catch (err) {
+        if (err && err.name === "AbortError") throw err;
+        apiStatus = null;
+      }
+      if (apiStatus) {
+        last = apiStatus;
+        if (typeof onState === "function") {
+          try {
+            onState(apiStatus);
+          } catch {
+            /* 界面回调抛错不能杀掉轮询 */
+          }
+        }
+        if (typeof until === "function" && until(apiStatus)) return apiStatus;
+      }
+      return last;
+    }
     const delay = elapsed < 20000 ? 1500 : 3000;
     await sleepAbort(delay, signal);
   }
