@@ -17,33 +17,33 @@
           "name": "LSPosed-v2.2.3-7982-release.zip",
           "browser_download_url": "https://github.com/LSPosed/LSPosed/releases/download/v2.2.3/LSPosed-v2.2.3-7982-release.zip",
           "size": 6155062,
-          "download_count": 76375,
+          "download_count": 78498,
           "digest": "sha256:1851c6e7a7decdb08620ee51377c2afc7051facfcd9a31d385bc7f8097190d31"
         }
       ]
     },
     {
-      "tag_name": "ci-7997",
-      "name": "CI Pre-Release — v2.2.3 (7997)",
-      "body": "Rolling automated CI pre-release of LSPosed. Historical CI builds are archived on [@LSPosedArchives](https://t.me/LSPosedArchives).\n\n| Field | Value |\n| --- | --- |\n| **Version** | `v2.2.3` |\n| **Build Number** | `7997` |\n| **Published (UTC)** | 2026-12-30 12:54 UTC |\n\n## Packages & SHA-256 Checksums\n\n| File | Size | SHA-256 |\n| --- | --- | --- |\n| `LSPosed-v2.2.3-7997-release.zip` | 5.91 MiB | `7cfe034ed247e20e0c1b7d6b729b4428a50719aa0514bb9af5e5a1dd4dcb68a2` |\n| `LSPosed-v2.2.3-7997-release-log.zip` | 6.16 MiB | `5ab40163612c93452e86704024713ad2b87cd09648b34c304fb67851509fba62` |",
+      "tag_name": "ci-7998",
+      "name": "CI Pre-Release — v2.2.3 (7998)",
+      "body": "Rolling automated CI pre-release of LSPosed. Historical CI builds are archived on [@LSPosedArchives](https://t.me/LSPosedArchives).\n\n| Field | Value |\n| --- | --- |\n| **Version** | `v2.2.3` |\n| **Build Number** | `7998` |\n| **Published (UTC)** | 2026-12-31 01:34 UTC |\n\n## Packages & SHA-256 Checksums\n\n| File | Size | SHA-256 |\n| --- | --- | --- |\n| `LSPosed-v2.2.3-7998-release.zip` | 5.95 MiB | `f813898532f1dfbf281b5c6e6969c9014d2e5ed534a47dd04e172e0deadf7ecb` |\n| `LSPosed-v2.2.3-7998-release-log.zip` | 6.20 MiB | `5d195510fa51e1b6810f612ed1966099e73a0cff717c07b298090d7f7ac01cf4` |",
       "prerelease": true,
-      "published_at": "2026-12-30T12:54:59Z",
+      "published_at": "2026-12-31T01:35:05Z",
       "created_at": "2026-12-18T15:09:57Z",
-      "html_url": "https://github.com/LSPosed/LSPosed/releases/tag/ci-7997",
+      "html_url": "https://github.com/LSPosed/LSPosed/releases/tag/ci-7998",
       "assets": [
         {
-          "name": "LSPosed-v2.2.3-7997-release-log.zip",
-          "browser_download_url": "https://github.com/LSPosed/LSPosed/releases/download/ci-7997/LSPosed-v2.2.3-7997-release-log.zip",
-          "size": 6460898,
-          "download_count": 33,
-          "digest": "sha256:5ab40163612c93452e86704024713ad2b87cd09648b34c304fb67851509fba62"
+          "name": "LSPosed-v2.2.3-7998-release-log.zip",
+          "browser_download_url": "https://github.com/LSPosed/LSPosed/releases/download/ci-7998/LSPosed-v2.2.3-7998-release-log.zip",
+          "size": 6505678,
+          "download_count": 15,
+          "digest": "sha256:5d195510fa51e1b6810f612ed1966099e73a0cff717c07b298090d7f7ac01cf4"
         },
         {
-          "name": "LSPosed-v2.2.3-7997-release.zip",
-          "browser_download_url": "https://github.com/LSPosed/LSPosed/releases/download/ci-7997/LSPosed-v2.2.3-7997-release.zip",
-          "size": 6195546,
-          "download_count": 52,
-          "digest": "sha256:7cfe034ed247e20e0c1b7d6b729b4428a50719aa0514bb9af5e5a1dd4dcb68a2"
+          "name": "LSPosed-v2.2.3-7998-release.zip",
+          "browser_download_url": "https://github.com/LSPosed/LSPosed/releases/download/ci-7998/LSPosed-v2.2.3-7998-release.zip",
+          "size": 6238843,
+          "download_count": 41,
+          "digest": "sha256:f813898532f1dfbf281b5c6e6969c9014d2e5ed534a47dd04e172e0deadf7ecb"
         }
       ]
     },
@@ -60,7 +60,7 @@
           "name": "LSPosed-v2.2.2-7954-release.zip",
           "browser_download_url": "https://github.com/LSPosed/LSPosed/releases/download/v2.2.2/LSPosed-v2.2.2-7954-release.zip",
           "size": 5942906,
-          "download_count": 10555,
+          "download_count": 10614,
           "digest": "sha256:ecbb8070ef7e8cf3b4fda7fdb0d9c514407bec2edbaa24dde984a3d61ed7e935"
         }
       ]
@@ -78,14 +78,14 @@
           "name": "LSPosed-v1.9.2-7024-riru-release.zip",
           "browser_download_url": "https://github.com/LSPosed/LSPosed/releases/download/v1.9.2/LSPosed-v1.9.2-7024-riru-release.zip",
           "size": 2456753,
-          "download_count": 3618888,
+          "download_count": 3618913,
           "digest": ""
         },
         {
           "name": "LSPosed-v1.9.2-7024-zygisk-release.zip",
           "browser_download_url": "https://github.com/LSPosed/LSPosed/releases/download/v1.9.2/LSPosed-v1.9.2-7024-zygisk-release.zip",
           "size": 2462055,
-          "download_count": 12999397,
+          "download_count": 12999565,
           "digest": ""
         }
       ]
@@ -103,14 +103,14 @@
           "name": "LSPosed-v1.9.1-6990-riru-release.zip",
           "browser_download_url": "https://github.com/LSPosed/LSPosed/releases/download/v1.9.1/LSPosed-v1.9.1-6990-riru-release.zip",
           "size": 2461422,
-          "download_count": 190278,
+          "download_count": 190286,
           "digest": ""
         },
         {
           "name": "LSPosed-v1.9.1-6990-zygisk-release.zip",
           "browser_download_url": "https://github.com/LSPosed/LSPosed/releases/download/v1.9.1/LSPosed-v1.9.1-6990-zygisk-release.zip",
           "size": 2466485,
-          "download_count": 515194,
+          "download_count": 515211,
           "digest": ""
         }
       ]
@@ -138,14 +138,14 @@
           "name": "LSPosed-v1.8.6-6712-riru-release.zip",
           "browser_download_url": "https://github.com/LSPosed/LSPosed/releases/download/v1.8.6/LSPosed-v1.8.6-6712-riru-release.zip",
           "size": 2358618,
-          "download_count": 920995,
+          "download_count": 920999,
           "digest": ""
         },
         {
           "name": "LSPosed-v1.8.6-6712-zygisk-release.zip",
           "browser_download_url": "https://github.com/LSPosed/LSPosed/releases/download/v1.8.6/LSPosed-v1.8.6-6712-zygisk-release.zip",
           "size": 2362560,
-          "download_count": 2037765,
+          "download_count": 2037772,
           "digest": ""
         }
       ]
@@ -163,14 +163,14 @@
           "name": "LSPosed-v1.8.5-6649-riru-release.zip",
           "browser_download_url": "https://github.com/LSPosed/LSPosed/releases/download/v1.8.5/LSPosed-v1.8.5-6649-riru-release.zip",
           "size": 2375349,
-          "download_count": 278294,
+          "download_count": 278300,
           "digest": ""
         },
         {
           "name": "LSPosed-v1.8.5-6649-zygisk-release.zip",
           "browser_download_url": "https://github.com/LSPosed/LSPosed/releases/download/v1.8.5/LSPosed-v1.8.5-6649-zygisk-release.zip",
           "size": 2379381,
-          "download_count": 697585,
+          "download_count": 697592,
           "digest": ""
         }
       ]
@@ -188,14 +188,14 @@
           "name": "LSPosed-v1.8.4-6609-riru-release.zip",
           "browser_download_url": "https://github.com/LSPosed/LSPosed/releases/download/v1.8.4/LSPosed-v1.8.4-6609-riru-release.zip",
           "size": 2365260,
-          "download_count": 244412,
+          "download_count": 244414,
           "digest": ""
         },
         {
           "name": "LSPosed-v1.8.4-6609-zygisk-release.zip",
           "browser_download_url": "https://github.com/LSPosed/LSPosed/releases/download/v1.8.4/LSPosed-v1.8.4-6609-zygisk-release.zip",
           "size": 2369463,
-          "download_count": 513972,
+          "download_count": 513975,
           "digest": ""
         }
       ]
@@ -213,14 +213,14 @@
           "name": "LSPosed-v1.8.3-6552-riru-release.zip",
           "browser_download_url": "https://github.com/LSPosed/LSPosed/releases/download/v1.8.3/LSPosed-v1.8.3-6552-riru-release.zip",
           "size": 2353735,
-          "download_count": 408404,
+          "download_count": 408407,
           "digest": ""
         },
         {
           "name": "LSPosed-v1.8.3-6552-zygisk-release.zip",
           "browser_download_url": "https://github.com/LSPosed/LSPosed/releases/download/v1.8.3/LSPosed-v1.8.3-6552-zygisk-release.zip",
           "size": 2357751,
-          "download_count": 676650,
+          "download_count": 676653,
           "digest": ""
         }
       ]
@@ -238,14 +238,14 @@
           "name": "LSPosed-v1.8.2-6519-riru-release.zip",
           "browser_download_url": "https://github.com/LSPosed/LSPosed/releases/download/v1.8.2/LSPosed-v1.8.2-6519-riru-release.zip",
           "size": 2330672,
-          "download_count": 91948,
+          "download_count": 91950,
           "digest": ""
         },
         {
           "name": "LSPosed-v1.8.2-6519-zygisk-release.zip",
           "browser_download_url": "https://github.com/LSPosed/LSPosed/releases/download/v1.8.2/LSPosed-v1.8.2-6519-zygisk-release.zip",
           "size": 2335347,
-          "download_count": 142416,
+          "download_count": 142418,
           "digest": ""
         }
       ]
@@ -263,14 +263,14 @@
           "name": "LSPosed-v1.8.1-6499-riru-release.zip",
           "browser_download_url": "https://github.com/LSPosed/LSPosed/releases/download/v1.8.1/LSPosed-v1.8.1-6499-riru-release.zip",
           "size": 2258652,
-          "download_count": 33788,
+          "download_count": 33790,
           "digest": ""
         },
         {
           "name": "LSPosed-v1.8.1-6499-zygisk-release.zip",
           "browser_download_url": "https://github.com/LSPosed/LSPosed/releases/download/v1.8.1/LSPosed-v1.8.1-6499-zygisk-release.zip",
           "size": 2262812,
-          "download_count": 49245,
+          "download_count": 49247,
           "digest": ""
         }
       ]
@@ -288,14 +288,14 @@
           "name": "LSPosed-v1.8.0-6482-riru-release.zip",
           "browser_download_url": "https://github.com/LSPosed/LSPosed/releases/download/v1.8.0/LSPosed-v1.8.0-6482-riru-release.zip",
           "size": 2238156,
-          "download_count": 83827,
+          "download_count": 83829,
           "digest": ""
         },
         {
           "name": "LSPosed-v1.8.0-6482-zygisk-release.zip",
           "browser_download_url": "https://github.com/LSPosed/LSPosed/releases/download/v1.8.0/LSPosed-v1.8.0-6482-zygisk-release.zip",
           "size": 2242426,
-          "download_count": 107612,
+          "download_count": 107614,
           "digest": ""
         }
       ]
@@ -313,14 +313,14 @@
           "name": "LSPosed-v1.7.2-6379-riru-release.zip",
           "browser_download_url": "https://github.com/LSPosed/LSPosed/releases/download/v1.7.2/LSPosed-v1.7.2-6379-riru-release.zip",
           "size": 2090163,
-          "download_count": 148217,
+          "download_count": 148219,
           "digest": ""
         },
         {
           "name": "LSPosed-v1.7.2-6379-zygisk-release.zip",
           "browser_download_url": "https://github.com/LSPosed/LSPosed/releases/download/v1.7.2/LSPosed-v1.7.2-6379-zygisk-release.zip",
           "size": 2095315,
-          "download_count": 161724,
+          "download_count": 161727,
           "digest": ""
         }
       ]
@@ -338,14 +338,14 @@
           "name": "LSPosed-v1.7.1-6358-riru-release.zip",
           "browser_download_url": "https://github.com/LSPosed/LSPosed/releases/download/v1.7.1/LSPosed-v1.7.1-6358-riru-release.zip",
           "size": 2152843,
-          "download_count": 28593,
+          "download_count": 28595,
           "digest": ""
         },
         {
           "name": "LSPosed-v1.7.1-6358-zygisk-release.zip",
           "browser_download_url": "https://github.com/LSPosed/LSPosed/releases/download/v1.7.1/LSPosed-v1.7.1-6358-zygisk-release.zip",
           "size": 2157848,
-          "download_count": 30854,
+          "download_count": 30856,
           "digest": ""
         }
       ]
@@ -363,14 +363,14 @@
           "name": "LSPosed-v1.7.0-6353-riru-release.zip",
           "browser_download_url": "https://github.com/LSPosed/LSPosed/releases/download/v1.7.0/LSPosed-v1.7.0-6353-riru-release.zip",
           "size": 2149759,
-          "download_count": 9950,
+          "download_count": 9952,
           "digest": ""
         },
         {
           "name": "LSPosed-v1.7.0-6353-zygisk-release.zip",
           "browser_download_url": "https://github.com/LSPosed/LSPosed/releases/download/v1.7.0/LSPosed-v1.7.0-6353-zygisk-release.zip",
           "size": 2154796,
-          "download_count": 13847,
+          "download_count": 13849,
           "digest": ""
         }
       ]
@@ -388,7 +388,7 @@
           "name": "LSPosed-v1.6.5-6272-riru-release.zip",
           "browser_download_url": "https://github.com/LSPosed/LSPosed/releases/download/v1.6.5/LSPosed-v1.6.5-6272-riru-release.zip",
           "size": 2073642,
-          "download_count": 188690,
+          "download_count": 188693,
           "digest": ""
         }
       ]
@@ -406,7 +406,7 @@
           "name": "LSPosed-v1.6.3-6212-riru-release.zip",
           "browser_download_url": "https://github.com/LSPosed/LSPosed/releases/download/v1.6.3/LSPosed-v1.6.3-6212-riru-release.zip",
           "size": 2067864,
-          "download_count": 88526,
+          "download_count": 88528,
           "digest": ""
         }
       ]
@@ -424,7 +424,7 @@
           "name": "LSPosed-v1.6.2-6152-release.zip",
           "browser_download_url": "https://github.com/LSPosed/LSPosed/releases/download/v1.6.2/LSPosed-v1.6.2-6152-release.zip",
           "size": 1968023,
-          "download_count": 82645,
+          "download_count": 82647,
           "digest": ""
         }
       ]
@@ -442,7 +442,7 @@
           "name": "LSPosed-v1.6.1-6132-release.zip",
           "browser_download_url": "https://github.com/LSPosed/LSPosed/releases/download/v1.6.1/LSPosed-v1.6.1-6132-release.zip",
           "size": 1963179,
-          "download_count": 15710,
+          "download_count": 15712,
           "digest": ""
         }
       ]
@@ -460,7 +460,7 @@
           "name": "LSPosed-v1.6.0-6089-release.zip",
           "browser_download_url": "https://github.com/LSPosed/LSPosed/releases/download/v1.6.0/LSPosed-v1.6.0-6089-release.zip",
           "size": 1943905,
-          "download_count": 20658,
+          "download_count": 20660,
           "digest": ""
         }
       ]
@@ -478,7 +478,7 @@
           "name": "LSPosed-v1.5.3-5984-release.zip",
           "browser_download_url": "https://github.com/LSPosed/LSPosed/releases/download/v1.5.3/LSPosed-v1.5.3-5984-release.zip",
           "size": 1739477,
-          "download_count": 37046,
+          "download_count": 37049,
           "digest": ""
         }
       ]
@@ -496,7 +496,7 @@
           "name": "LSPosed-v1.5.2-5964-release.zip",
           "browser_download_url": "https://github.com/LSPosed/LSPosed/releases/download/v1.5.2/LSPosed-v1.5.2-5964-release.zip",
           "size": 1738856,
-          "download_count": 14178,
+          "download_count": 14180,
           "digest": ""
         }
       ]
@@ -514,7 +514,7 @@
           "name": "LSPosed-v1.5.1-5898-release.zip",
           "browser_download_url": "https://github.com/LSPosed/LSPosed/releases/download/v1.5.1/LSPosed-v1.5.1-5898-release.zip",
           "size": 1841104,
-          "download_count": 8691,
+          "download_count": 8693,
           "digest": ""
         }
       ]
@@ -532,7 +532,7 @@
           "name": "LSPosed-v1.5.0-5880-release.zip",
           "browser_download_url": "https://github.com/LSPosed/LSPosed/releases/download/v1.5.0/LSPosed-v1.5.0-5880-release.zip",
           "size": 1847799,
-          "download_count": 5804,
+          "download_count": 5806,
           "digest": ""
         }
       ]
@@ -550,7 +550,7 @@
           "name": "LSPosed-v1.4.7-5803-release.zip",
           "browser_download_url": "https://github.com/LSPosed/LSPosed/releases/download/v1.4.7/LSPosed-v1.4.7-5803-release.zip",
           "size": 1844207,
-          "download_count": 22253,
+          "download_count": 22256,
           "digest": ""
         }
       ]
@@ -568,7 +568,7 @@
           "name": "LSPosed-v1.4.6-5800-release.zip",
           "browser_download_url": "https://github.com/LSPosed/LSPosed/releases/download/v1.4.6/LSPosed-v1.4.6-5800-release.zip",
           "size": 1841310,
-          "download_count": 3051,
+          "download_count": 3053,
           "digest": ""
         }
       ]
@@ -586,7 +586,7 @@
           "name": "LSPosed-v1.4.5-5767-release.zip",
           "browser_download_url": "https://github.com/LSPosed/LSPosed/releases/download/v1.4.5/LSPosed-v1.4.5-5767-release.zip",
           "size": 1923532,
-          "download_count": 7730,
+          "download_count": 7732,
           "digest": ""
         }
       ]
@@ -604,7 +604,7 @@
           "name": "LSPosed-v1.4.4-5737-release.zip",
           "browser_download_url": "https://github.com/LSPosed/LSPosed/releases/download/v1.4.4/LSPosed-v1.4.4-5737-release.zip",
           "size": 1868940,
-          "download_count": 5962,
+          "download_count": 5964,
           "digest": ""
         }
       ]
@@ -622,7 +622,7 @@
           "name": "LSPosed-v1.4.3-5728-release.zip",
           "browser_download_url": "https://github.com/LSPosed/LSPosed/releases/download/v1.4.3/LSPosed-v1.4.3-5728-release.zip",
           "size": 1839194,
-          "download_count": 3278,
+          "download_count": 3280,
           "digest": ""
         }
       ]
@@ -640,7 +640,7 @@
           "name": "LSPosed-v1.4.2-5711-release.zip",
           "browser_download_url": "https://github.com/LSPosed/LSPosed/releases/download/v1.4.2/LSPosed-v1.4.2-5711-release.zip",
           "size": 1843766,
-          "download_count": 4073,
+          "download_count": 4076,
           "digest": ""
         }
       ]
@@ -658,7 +658,7 @@
           "name": "LSPosed-v1.4.1-5698-release.zip",
           "browser_download_url": "https://github.com/LSPosed/LSPosed/releases/download/v1.4.1/LSPosed-v1.4.1-5698-release.zip",
           "size": 1844105,
-          "download_count": 2169,
+          "download_count": 2171,
           "digest": ""
         }
       ]
@@ -676,7 +676,7 @@
           "name": "LSPosed-v1.4.0-5666-release.zip",
           "browser_download_url": "https://github.com/LSPosed/LSPosed/releases/download/v1.4.0/LSPosed-v1.4.0-5666-release.zip",
           "size": 1834698,
-          "download_count": 4491,
+          "download_count": 4493,
           "digest": ""
         }
       ]
@@ -694,7 +694,7 @@
           "name": "LSPosed-v1.3.5-5551-release.zip",
           "browser_download_url": "https://github.com/LSPosed/LSPosed/releases/download/v1.3.5/LSPosed-v1.3.5-5551-release.zip",
           "size": 1863749,
-          "download_count": 21999,
+          "download_count": 22001,
           "digest": ""
         }
       ]
@@ -712,7 +712,7 @@
           "name": "LSPosed-v1.3.4-5501-release.zip",
           "browser_download_url": "https://github.com/LSPosed/LSPosed/releases/download/v1.3.4/LSPosed-v1.3.4-5501-release.zip",
           "size": 2189720,
-          "download_count": 13268,
+          "download_count": 13270,
           "digest": ""
         }
       ]
@@ -730,7 +730,7 @@
           "name": "LSPosed-v1.2.2-5420-release.zip",
           "browser_download_url": "https://github.com/LSPosed/LSPosed/releases/download/v1.2.2/LSPosed-v1.2.2-5420-release.zip",
           "size": 2434628,
-          "download_count": 10286,
+          "download_count": 10288,
           "digest": ""
         }
       ]
@@ -748,7 +748,7 @@
           "name": "LSPosed-v1.1.0-5368-release.zip",
           "browser_download_url": "https://github.com/LSPosed/LSPosed/releases/download/v1.1.0/LSPosed-v1.1.0-5368-release.zip",
           "size": 2337318,
-          "download_count": 6536,
+          "download_count": 6538,
           "digest": ""
         }
       ]
@@ -766,7 +766,7 @@
           "name": "LSPosed-v1.0.2-5367-release.zip",
           "browser_download_url": "https://github.com/LSPosed/LSPosed/releases/download/v1.0.2/LSPosed-v1.0.2-5367-release.zip",
           "size": 2337297,
-          "download_count": 4965,
+          "download_count": 4967,
           "digest": ""
         }
       ]
@@ -784,7 +784,7 @@
           "name": "LSPosed-v0.5.4.1-5175-release.zip",
           "browser_download_url": "https://github.com/LSPosed/LSPosed/releases/download/v0.5.4.1/LSPosed-v0.5.4.1-5175-release.zip",
           "size": 2301151,
-          "download_count": 10381,
+          "download_count": 10383,
           "digest": ""
         }
       ]
@@ -802,7 +802,7 @@
           "name": "LSPosed-v0.5.4.0-5135-release.zip",
           "browser_download_url": "https://github.com/LSPosed/LSPosed/releases/download/v0.5.4.0/LSPosed-v0.5.4.0-5135-release.zip",
           "size": 2305259,
-          "download_count": 7960,
+          "download_count": 7962,
           "digest": ""
         }
       ]
@@ -820,7 +820,7 @@
           "name": "LSPosed-v0.5.3.0-5109-release.zip",
           "browser_download_url": "https://github.com/LSPosed/LSPosed/releases/download/v0.5.3.0/LSPosed-v0.5.3.0-5109-release.zip",
           "size": 2292343,
-          "download_count": 5099,
+          "download_count": 5100,
           "digest": ""
         }
       ]
@@ -838,10 +838,21 @@
           "name": "LSPosed-v0.5.2.0-5105-release.zip",
           "browser_download_url": "https://github.com/LSPosed/LSPosed/releases/download/v0.5.2.0/LSPosed-v0.5.2.0-5105-release.zip",
           "size": 2287006,
-          "download_count": 4446,
+          "download_count": 4449,
           "digest": ""
         }
       ]
+    },
+    {
+      "tag_name": "ci-7997",
+      "name": "CI Pre-Release — v2.2.3 (7997)",
+      "body": "Rolling automated CI pre-release of LSPosed. Historical CI builds are archived on [@LSPosedArchives](https://t.me/LSPosedArchives).\n\n| Field | Value |\n| --- | --- |\n| **Version** | `v2.2.3` |\n| **Build Number** | `7997` |\n| **Published (UTC)** | 2026-12-30 12:54 UTC |\n\n## Packages & SHA-256 Checksums\n\n| File | Size | SHA-256 |\n| --- | --- | --- |\n| `LSPosed-v2.2.3-7997-release.zip` | 5.91 MiB | `7cfe034ed247e20e0c1b7d6b729b4428a50719aa0514bb9af5e5a1dd4dcb68a2` |\n| `LSPosed-v2.2.3-7997-release-log.zip` | 6.16 MiB | `5ab40163612c93452e86704024713ad2b87cd09648b34c304fb67851509fba62` |",
+      "prerelease": true,
+      "published_at": "2026-12-30T12:54:59Z",
+      "created_at": "2026-12-18T15:09:57Z",
+      "html_url": "https://github.com/LSPosed/LSPosed/releases/tag/ci-7997",
+      "assets": [],
+      "archived": true
     },
     {
       "tag_name": "ci-7995",
@@ -954,5 +965,5 @@
       "assets": []
     }
   ],
-  "syncedAt": "2026-12-30T19:54:38.259Z"
+  "syncedAt": "2026-12-31T07:23:21.170Z"
 }
