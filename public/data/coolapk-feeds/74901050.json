@@ -24,6 +24,10 @@
     },
     {
       "type": "text",
+      "text": "自v5.6.1版本开始最低要求Magisk 31.1+ ；KernelSU 内核 UAPI 7+ （3.3.2+）"
+    },
+    {
+      "type": "text",
       "text": "下载模块方式"
     },
     {
@@ -43,7 +47,7 @@
     },
     {
       "type": "text",
-      "text": "第一步\n刷入模块后选择搞机版或者游戏版\n🔧搞机版：刷入lsp模块，安装隐藏应用列表\n🎮游戏版：刷入zygisk-HMA-OSS\n这两种都是为了隐藏应用看个人想不想用lsp框架，如果追求完美环境就用游戏版 ，追求搞机便捷就用搞机版\n后续的各种判定可以选择自动检测或者手动选择"
+      "text": "第一步\n刷入模块后选择搞机版或者游戏版\n🔧搞机版只比🎮游戏版多一个LSP模块\n这两种都是为了隐藏应用看个人想不想用lsp框架，如果追求完美环境就用游戏版，追求搞机便捷就用搞机版\n后续的各种判定可以选择自动检测或者手动选择"
     },
     {
       "type": "image",
@@ -55,11 +59,7 @@
     },
     {
       "type": "text",
-      "text": "第二步\n不是越狱模式且是🎮游戏版就直接跳到第三步"
-    },
-    {
-      "type": "text",
-      "text": "🔧搞机版需要去lsp框架里激活隐藏应用列表再次重启（❗越狱模式不要重启）\n(❗越狱模式搞机版/游戏版都需要在一键隐藏模块中软重启功能再看第三步，软重启功能可以激活zygisk/lsp模块)"
+      "text": "第二步\n⚠️不是越狱模式且就直接跳到第三步\n(❗越狱模式搞机版/游戏版都需要在一键隐藏模块中软重启功能再看第三步，软重启功能可以激活zygisk/lsp模块)"
     },
     {
       "type": "image",
@@ -91,7 +91,7 @@
     },
     {
       "type": "image",
-      "url": "https://image.coolapk.com/feed/2026/1107/07/29413028_51456964_6046_3373_786@1264x2780.jpg"
+      "url": "https://image.coolapk.com/feed/2027/0102/03/29413028_1bc59c4c_2670_1003_840@1264x2780.jpg"
     },
     {
       "type": "text",
@@ -99,7 +99,7 @@
     },
     {
       "type": "image",
-      "url": "https://image.coolapk.com/feed/2026/1107/07/29413028_d2cdd6bd_6046_3369_760@1080x2400.jpg"
+      "url": "https://image.coolapk.com/feed/2027/0102/03/29413028_91ae0ffe_2670_0994_36@1264x2780.jpg"
     },
     {
       "type": "text",
@@ -107,37 +107,19 @@
     },
     {
       "type": "text",
-      "text": "#月虹一键隐藏# #KernelSU# #APatch#",
+      "text": "#月虹一键隐藏#",
       "runs": [
         {
           "text": "#月虹一键隐藏#",
           "href": "https://www.coolapk.com/t/%E6%9C%88%E8%99%B9%E4%B8%80%E9%94%AE%E9%9A%90%E8%97%8F?type=12",
-          "kind": "topic"
-        },
-        {
-          "text": " "
-        },
-        {
-          "text": "#KernelSU#",
-          "href": "https://www.coolapk.com/t/KernelSU?type=12",
-          "kind": "topic"
-        },
-        {
-          "text": " "
-        },
-        {
-          "text": "#APatch#",
-          "href": "https://www.coolapk.com/t/APatch?type=12",
           "kind": "topic"
         }
       ]
     }
   ],
   "tags": [
-    "月虹一键隐藏",
-    "KernelSU",
-    "APatch"
+    "月虹一键隐藏"
   ],
   "truncated": false,
-  "syncedAt": "2026-12-23T13:38:40.315Z"
+  "syncedAt": "2027-01-01T20:05:57.707Z"
 }
